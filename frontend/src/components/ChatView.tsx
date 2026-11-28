@@ -63,7 +63,9 @@ interface ChatViewProps {
   harnesses: HarnessStatus[]
   threads: ChatThread[]
   activeThreadId: string | null
-  onSelectThread: (id: string | null) => void
+  showThreadList: boolean
+  onShowThreadList: () => void
+  onSelectThread: (id: string | null, keepListOpen?: boolean) => void
   onRefreshThreads: () => Promise<void>
   onAttachTerminalSession: (sessionName: string) => void
 }
@@ -222,6 +224,8 @@ export const ChatView = memo(function ChatView({
   harnesses,
   threads,
   activeThreadId,
+  showThreadList,
+  onShowThreadList,
   onSelectThread,
   onRefreshThreads,
   onAttachTerminalSession,
@@ -229,7 +233,7 @@ export const ChatView = memo(function ChatView({
   const [filterHarness, setFilterHarness] = useState<string>('all')
   const [showNewForm, setShowNewForm] = useState(false)
   // Below lg the thread list and the conversation each take the full page; this picks which.
-  const [showMobileList, setShowMobileList] = useState(() => !activeThreadId)
+  const showMobileList = showThreadList || !activeThreadId
   const [listCollapsed, setListCollapsed] = useState(readListCollapsed)
 
   const [newHarness, setNewHarness] = useState<string>('claude')
@@ -323,13 +327,6 @@ export const ChatView = memo(function ChatView({
 
   useEffect(() => {
     setHandoffMode(activeThreadId ? terminalHandoffs.get(activeThreadId) ?? null : null)
-  }, [activeThreadId])
-
-  // Mobile: explicit opens (list, new chat, resume) switch to the conversation themselves; a
-  // cleared selection falls back to the list. Other selection changes (archive/delete picking a
-  // neighbour) leave the current page alone so the list doesn't jump away mid-tidy.
-  useEffect(() => {
-    if (!activeThreadId) setShowMobileList(true)
   }, [activeThreadId])
 
   const setCollapsed = (value: boolean) => {
@@ -665,7 +662,6 @@ export const ChatView = memo(function ChatView({
       await onRefreshThreads()
       onSelectThread(res.thread.id)
       setShowNewForm(false)
-      setShowMobileList(false)
     } catch (err) {
       setError(errorText(err))
     } finally {
@@ -696,7 +692,7 @@ export const ChatView = memo(function ChatView({
       await onRefreshThreads()
       if (nextArchived && activeThreadId === target.id && !showArchived) {
         const nextActive = threads.find((t) => t.id !== target.id && !t.archived)
-        onSelectThread(nextActive?.id ?? null)
+        onSelectThread(nextActive?.id ?? null, showThreadList)
       }
     } catch (err) {
       setError(errorText(err))
@@ -779,7 +775,6 @@ export const ChatView = memo(function ChatView({
   const handleResumeAdopted = async (threadId: string) => {
     await onRefreshThreads()
     onSelectThread(threadId)
-    setShowMobileList(false)
   }
 
   const sendPrompt = () => {
@@ -849,12 +844,10 @@ export const ChatView = memo(function ChatView({
   const openThread = (id: string) => {
     setRevealedThreadId(null)
     onSelectThread(id)
-    setShowMobileList(false)
   }
 
   const startNewChat = () => {
     setShowNewForm(true)
-    setShowMobileList(true)
     setCollapsed(false)
   }
 
@@ -1421,7 +1414,7 @@ export const ChatView = memo(function ChatView({
         <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 px-2 py-2 sm:px-4 sm:py-3">
           <div className="flex items-center gap-2 sm:gap-2.5 min-w-0 flex-1 basis-56">
             <button
-              onClick={() => setShowMobileList(true)}
+              onClick={onShowThreadList}
               className={`lg:hidden min-h-11 min-w-11 shrink-0 inline-flex items-center justify-center gap-1 rounded-lg border border-slate-800 bg-slate-900 hover:bg-slate-800 px-2 py-1.5 text-xs text-slate-300 hover:text-slate-100 transition-colors ${FOCUS_RING}`}
               aria-label="Back to thread list"
               title="Back to thread list"

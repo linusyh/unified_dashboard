@@ -57,6 +57,7 @@ export default function App() {
   const sessionsRef = useRef<TmuxSession[]>([])
   const [threads, setThreads] = useState<ChatThread[]>([])
   const [activeThreadId, setActiveThreadId] = useState<string | null>(initialRoute.threadId)
+  const [chatListOpen, setChatListOpen] = useState(initialRoute.tab === 'chat' && !initialRoute.threadId)
   const [bannerError, setBannerError] = useState<string | null>(null)
 
   // Theme & Accent state (persisted in localStorage; neutral dark + green default)
@@ -110,14 +111,18 @@ export default function App() {
   }
 
   useEffect(() => {
-    replacePath(buildPath(activeTab, activeThreadId, activeSession))
-  }, [activeTab, activeThreadId, activeSession])
+    // The list has its own history entry even when desktop has a selected thread.
+    replacePath(buildPath(activeTab, chatListOpen ? null : activeThreadId, activeSession))
+  }, [activeTab, activeThreadId, activeSession, chatListOpen])
 
   useEffect(() => {
     const onPopState = () => {
       const route = parseRoute(window.location.pathname)
       setActiveTab(route.tab)
-      if (route.threadId) setActiveThreadId(route.threadId)
+      if (route.tab === 'chat') {
+        setChatListOpen(!route.threadId)
+        if (route.threadId) setActiveThreadId(route.threadId)
+      }
       if (route.session) {
         setRouteSession(route.session)
         if (sessionsRef.current.some((s) => s.name === route.session)) setActiveSession(route.session)
@@ -130,14 +135,22 @@ export default function App() {
   const navigateTab = (tab: NavTab) => {
     // Terminal gets a bare /terminal: TerminalView may restore the remembered
     // session on first open, and the URL is then filled in with replaceState.
-    pushPath(tab === 'terminal' ? '/terminal' : buildPath(tab, activeThreadId, activeSession))
+    const showChatList = tab === 'chat' && window.matchMedia('(width < 64rem)').matches
+    if (tab === 'chat') setChatListOpen(showChatList)
+    pushPath(tab === 'terminal' ? '/terminal' : buildPath(tab, showChatList ? null : activeThreadId, activeSession))
     setActiveTab(tab)
   }
 
   const openChatThread = (threadId: string) => {
     pushPath(buildPath('chat', threadId, null))
+    setChatListOpen(false)
     setActiveThreadId(threadId)
     setActiveTab('chat')
+  }
+
+  const openChatList = () => {
+    pushPath('/chat')
+    setChatListOpen(true)
   }
 
   const openTerminalSession = (name: string) => {
@@ -149,11 +162,13 @@ export default function App() {
 
   // Selecting a thread inside Unified Chat. Clearing it (e.g. the open thread
   // was deleted) is an automatic adjustment, so it replaces the entry.
-  const selectThread = (id: string | null) => {
+  const selectThread = (id: string | null, keepListOpen = false) => {
     if (activeTab === 'chat') {
-      const path = buildPath('chat', id, null)
-      if (id) pushPath(path)
+      const showList = !id || keepListOpen
+      const path = buildPath('chat', showList ? null : id, null)
+      if (!showList) pushPath(path)
       else replacePath(path)
+      setChatListOpen(showList)
     }
     setActiveThreadId(id)
   }
@@ -539,6 +554,8 @@ export default function App() {
                 harnesses={harnesses}
                 threads={threads}
                 activeThreadId={activeThreadId}
+                showThreadList={chatListOpen}
+                onShowThreadList={openChatList}
                 onSelectThread={selectThread}
                 onRefreshThreads={refreshThreads}
                 onAttachTerminalSession={attachSession}
