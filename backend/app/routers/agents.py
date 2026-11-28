@@ -59,6 +59,7 @@ class SendAgentMessageRequest(BaseModel):
     from_thread_id: str | None = None
     # Hints for identifying the sender when it doesn't know its own thread id.
     from_harness: str | None = None
+    from_session_id: str | None = None  # the caller's own provider session id, if it knows it
     from_cwd: str | None = None
     auto_reply: bool = False
 
@@ -88,6 +89,10 @@ def resolve_sender(req: SendAgentMessageRequest) -> tuple[dict[str, Any] | None,
     hint = (req.from_harness or "").strip().lower() or None
     if hint is None:
         return None, None
+    if req.from_session_id:
+        bound = chat_store.find_thread_by_session(hint, req.from_session_id)
+        if bound is not None:
+            return chat_store.get_thread(bound["id"]), hint
     running = [
         t
         for t in chat_store.list_threads(harness_id=hint, include_archived=False)

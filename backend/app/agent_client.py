@@ -97,23 +97,39 @@ def _tmux_thread_tag() -> str | None:
     return out or None
 
 
-def _harness_from_ancestry() -> str | None:
+def _harness_from_ancestry() -> tuple[str | None, int | None]:
+    """(harness, pid of the harness process) from the nearest matching ancestor."""
     pid = os.getppid()
     for _ in range(25):
         if pid <= 1:
-            return None
+            return None, None
         proc = Path(f"/proc/{pid}")
         try:
             cmd = (proc / "cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace").lower()
             stat = (proc / "stat").read_text()
         except OSError:
-            return None
+            return None, None
         argv0 = Path(cmd.split(" ", 1)[0]).name if cmd else ""
         head = " ".join([argv0, *cmd.split(" ")[1:2]])
         for marker, harness in HARNESS_MARKERS:
             if marker in argv0 or (argv0 in ("node", "bun", "python", "python3") and marker in head):
-                return harness
+                return harness, pid
         pid = int(stat.rsplit(")", 1)[1].split()[1])
+    return None, None
+
+
+def _native_session_id(harness: str | None, harness_pid: int | None) -> str | None:
+    """The calling agent's own provider session id, from what each CLI exposes to tools:
+    Codex exports CODEX_THREAD_ID; Claude Code lists running TUIs in ~/.claude/sessions/<pid>.json
+    (a plain registry; the *.key files next to it are never read)."""
+    if harness == "codex":
+        return os.environ.get("CODEX_THREAD_ID") or None
+    if harness == "claude" and harness_pid:
+        try:
+            data = json.loads((Path.home() / ".claude" / "sessions" / f"{harness_pid}.json").read_text())
+            return str(data.get("sessionId") or "") or None
+        except (OSError, ValueError):
+            return None
     return None
 
 
@@ -122,8 +138,11 @@ def sender_hints(explicit_thread: str | None = None) -> dict[str, Any]:
     and otherwise the harness from our process ancestry + cwd so the backend can match the
     thread that is mid-turn right now."""
     thread = explicit_thread or os.environ.get("AOD_THREAD_ID") or _tmux_thread_tag()
+    harness, harness_pid = _harness_from_ancestry()
+    harness = os.environ.get("AOD_HARNESS") or harness
     return {
         "from_thread_id": thread or None,
-        "from_harness": os.environ.get("AOD_HARNESS") or _harness_from_ancestry(),
+        "from_harness": harness,
+        "from_session_id": None if thread else _native_session_id(harness, harness_pid),
         "from_cwd": os.getcwd(),
     }

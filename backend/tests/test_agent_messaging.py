@@ -153,3 +153,15 @@ def test_list_agents_and_cancel(c, tmp_path):
         assert c.post(f"/api/agents/messages/{mid}/cancel").json()["message"]["status"] == "rejected"
         ws.send_json({"type": "cancel"})
         _until(ws, "turn_completed")
+
+
+def test_sender_detected_from_native_session_id(c, tmp_path):
+    a = _thread(c, tmp_path)
+    from app.services.chat_store import chat_store
+
+    chat_store.update_thread(a["id"], provider_session_id="native-abc")
+    data = c.post(
+        "/api/agents/whoami",
+        json={"to_thread_id": "", "body": "", "from_harness": "claude", "from_session_id": "native-abc"},
+    ).json()
+    assert data["thread"]["thread_id"] == a["id"]
