@@ -1,4 +1,4 @@
-"""Shared plumbing for TUI-in-tmux engines (Claude Code, Antigravity `agy`).
+"""Shared plumbing for TUI-in-tmux engines (Claude Code, Antigravity `agy`, Hermes).
 
 Design: the harness's normal interactive TUI, running in its own detached tmux session, IS
 the thread's agent session. The dashboard never owns the process:
@@ -249,18 +249,20 @@ def strip_ansi(s: str) -> str:
     return _OTHER_ESC_RE.sub("", _CSI_RE.sub("", _OSC_RE.sub("", s)))
 
 
-def styled_chars(line: str) -> list[tuple[str, bool]]:
+def styled_chars(line: str, italic_placeholder: bool = False) -> list[tuple[str, bool]]:
     """(char, is_placeholder_styled) for each visible char. Placeholder = dim (SGR 2) or the
-    "bright black" grey (SGR 90) that TUIs use for hint text."""
+    "bright black" grey (SGR 90) that TUIs use for hint text; with `italic_placeholder` also
+    italic (SGR 3), which Hermes uses for its hints."""
     line = _OSC_RE.sub("", line)
     out: list[tuple[str, bool]] = []
     dim = False
     grey = False
+    italic = False
     pos = 0
     for m in _CSI_RE.finditer(line):
         for ch in line[pos : m.start()]:
             if ch != "\x1b":
-                out.append((ch, dim or grey))
+                out.append((ch, dim or grey or italic))
         pos = m.end()
         if m.group(2) != "m":
             continue
@@ -270,9 +272,13 @@ def styled_chars(line: str) -> list[tuple[str, bool]]:
             p = params[i]
             n = int(p) if p.isdigit() else 0
             if n == 0:
-                dim = grey = False
+                dim = grey = italic = False
             elif n == 2:
                 dim = True
+            elif n == 3:
+                italic = italic_placeholder
+            elif n == 23:
+                italic = False
             elif n == 22:
                 dim = False
             elif n == 90:
@@ -287,7 +293,7 @@ def styled_chars(line: str) -> list[tuple[str, bool]]:
             i += 1
     for ch in line[pos:]:
         if ch != "\x1b":
-            out.append((ch, dim or grey))
+            out.append((ch, dim or grey or italic))
     return out
 
 
@@ -548,6 +554,25 @@ class TmuxHostedEngine(SessionEngine):
     @abstractmethod
     def make_tracker(self, prompt: str, queued: bool) -> TurnTracker: ...
 
+    def parse_box(self, ansi: str) -> InputBox | None:
+        """The TUI's input box in a pane capture (subclasses with a different box override)."""
+        return parse_input_box(ansi, self.prompt_chars)
+
+    def open_tail(self, provider_session_id: str | None) -> Any:
+        """A transcript reader positioned at the current end: `read_new()` returns new records,
+        `path` is None until the transcript is known (see `bind_tail`)."""
+        return JsonlTail(self.transcript_path(provider_session_id) if provider_session_id else None, from_end=True)
+
+    def bind_tail(self, tail: Any, provider_session_id: str) -> None:
+        """The transcript appeared after the paste: point the tail at its start (all ours)."""
+        path = self.transcript_path(provider_session_id)
+        if path is not None:
+            tail.set_path(path, 0)
+
+    def submit_keys(self, ansi: str, box: InputBox) -> list[str]:
+        """Keys that send the pasted draft (the capture is taken with the draft in the box)."""
+        return ["Enter"]
+
     def launch_env(self) -> dict[str, str]:
         env = {"PATH": _clean_shell_env().get("PATH", os.defpath)}
         env.update(self.extra_env)
@@ -792,7 +817,7 @@ class TmuxHostedEngine(SessionEngine):
         # 2. submit
         queued = st.state == "busy"
         sid = host.provider_session_id or session.provider_session_id
-        tail = JsonlTail(self.transcript_path(sid) if sid else None, from_end=True)
+        tail = self.open_tail(sid)
         try:
             await self._submit(host, prompt)
         except HostError as exc:
@@ -815,9 +840,8 @@ class TmuxHostedEngine(SessionEngine):
                     session.provider_session_id = sid
                     host.provider_session_id = sid
                     yield {"type": "session_bound", "provider_session_id": sid}
-                path = self.transcript_path(sid) if sid else None
-                if path is not None:
-                    tail.set_path(path, 0)  # file appeared after the paste: everything is ours
+                if sid:
+                    self.bind_tail(tail, sid)  # transcript appeared after the paste: all ours
             for rec in tail.read_new():
                 for evt in tracker.feed(rec):
                     yield evt
@@ -874,7 +898,7 @@ class TmuxHostedEngine(SessionEngine):
     async def _submit(self, host: Host, prompt: str) -> None:
         """Paste (after the draft guard) and press Enter."""
         ansi = await capture_pane(host.pane_id)
-        box = parse_input_box(ansi or "", self.prompt_chars)
+        box = self.parse_box(ansi or "")
         if box is None:
             raise HostError("The agent's terminal is showing a dialog; answer it in the terminal first.")
         if box.has_draft:
@@ -886,13 +910,14 @@ class TmuxHostedEngine(SessionEngine):
         deadline = time.monotonic() + 3.0
         while time.monotonic() < deadline:
             await asyncio.sleep(0.1)
-            box = parse_input_box(await capture_pane(host.pane_id) or "", self.prompt_chars)
+            ansi = await capture_pane(host.pane_id) or ""
+            box = self.parse_box(ansi)
             if box is not None and box.has_draft:
                 break
         else:
             raise HostError("The pasted message did not show up in the agent's input box.")
         await asyncio.sleep(0.15)
-        await send_keys(host.pane_id, "Enter")
+        await send_keys(host.pane_id, *self.submit_keys(ansi, box))
 
     async def interrupt(self, session: EngineSession) -> None:
         self._interrupts[session.thread_id] = True

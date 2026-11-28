@@ -1,4 +1,5 @@
-"""Registry of live session engines (one module per harness: opencode, codex, claude, antigravity)."""
+"""Registry of live session engines (one module per harness: opencode, codex, claude, antigravity,
+hermes)."""
 
 from __future__ import annotations
 
@@ -11,6 +12,7 @@ _MODULES = {
     "codex": "app.engines.codex",
     "claude": "app.engines.claude_tmux",  # TUI-in-tmux (claude.py keeps parsing helpers)
     "antigravity": "app.engines.antigravity_tmux",  # TUI-in-tmux
+    "hermes": "app.engines.hermes_tmux",  # TUI-in-tmux (hermes.py reads state.db)
 }
 _instances: dict[str, SessionEngine] = {}
 
