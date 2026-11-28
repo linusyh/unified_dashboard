@@ -1,0 +1,153 @@
+export interface GpuMetric {
+  index: number
+  name: string
+  utilization_percent: number | null
+  memory_used_mb: number
+  memory_total_mb: number
+  memory_percent: number
+  temperature_c: number | null
+  power_draw_w: number | null
+}
+
+export interface DiskMetric {
+  device: string
+  mountpoint: string
+  fstype: string
+  total_bytes: number
+  used_bytes: number
+  free_bytes: number
+  percent: number
+}
+
+export interface TempMetric {
+  chip: string
+  label: string
+  current_c: number
+  high_c: number | null
+  critical_c: number | null
+}
+
+export interface ProcessMetric {
+  pid: number
+  name: string
+  username: string
+  cpu_percent: number
+  memory_percent: number
+  status: string
+}
+
+export interface SystemSnapshot {
+  timestamp: number
+  host: {
+    hostname: string
+    system: string
+    release: string
+    machine: string
+    uptime_seconds: number
+    load_avg: [number, number, number]
+  }
+  cpu: {
+    percent: number
+    per_core: number[]
+    logical_cores: number
+    physical_cores: number
+    freq_mhz: number | null
+  }
+  memory: {
+    total_bytes: number
+    used_bytes: number
+    available_bytes: number
+    percent: number
+  }
+  swap: {
+    total_bytes: number
+    used_bytes: number
+    percent: number
+  }
+  network: {
+    bytes_sent: number
+    bytes_recv: number
+    tx_bytes_per_sec: number
+    rx_bytes_per_sec: number
+  }
+  disks: DiskMetric[]
+  temperatures: TempMetric[]
+  gpus: GpuMetric[]
+  top_processes: ProcessMetric[]
+}
+
+export interface TailscaleStatus {
+  installed: boolean
+  running: boolean
+  backend_state: string
+  hostname: string | null
+  dns_name: string | null
+  tailscale_ips: string[]
+  serve_status: string | null
+  hint: string | null
+}
+
+export interface DockerContainer {
+  id: string
+  full_id: string
+  name: string
+  image: string
+  status: string
+  health: string | null
+  started_at: string | null
+  ports: string[]
+}
+
+export interface DockerListResponse {
+  available: boolean
+  error: string | null
+  hint: string | null
+  containers: DockerContainer[]
+}
+
+export interface DockerStats {
+  id: string
+  name: string
+  cpu_percent: number
+  memory_usage_bytes: number
+  memory_limit_bytes: number
+  memory_percent: number
+}
+
+export interface HarnessStatus {
+  id: string
+  name: string
+  vendor: string
+  description: string
+  installed: boolean
+  binary_path: string | null
+  version: string | null
+  authenticated: boolean
+  status_label: string
+  account: string | null
+  subscription: string | null
+  login_command: string | null
+  launch_command: string | null
+  supports_terminal: boolean
+  message: string
+  details: Record<string, unknown>
+}
+
+export interface TmuxSession {
+  name: string
+  windows: number
+  attached: boolean
+  created: number
+  current_command: string
+  current_path: string
+}
+
+export interface HealthInfo {
+  status: string
+  app: string
+  version: string
+  phase: number
+  tailscale_user: string | null
+}
+
+export type NavTab = 'overview' | 'terminal' | 'harnesses' | 'docker' | 'system'

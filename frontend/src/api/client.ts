@@ -1,0 +1,82 @@
+import type {
+  DockerListResponse,
+  DockerStats,
+  HarnessStatus,
+  HealthInfo,
+  SystemSnapshot,
+  TailscaleStatus,
+  TmuxSession,
+} from '../types/api'
+
+async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const resp = await fetch(url, {
+    headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
+    ...init,
+  })
+  if (!resp.ok) {
+    const text = await resp.text()
+    throw new Error(text || `HTTP ${resp.status}`)
+  }
+  return resp.json() as Promise<T>
+}
+
+export function wsUrl(path: string): string {
+  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
+  return `${proto}//${window.location.host}${path}`
+}
+
+export const api = {
+  health: () => fetchJson<HealthInfo>('/api/health'),
+  systemSnapshot: () => fetchJson<SystemSnapshot>('/api/system/snapshot'),
+  tailscaleStatus: () => fetchJson<TailscaleStatus>('/api/system/tailscale'),
+
+  dockerContainers: () => fetchJson<DockerListResponse>('/api/docker/containers'),
+  dockerStats: (id: string) => fetchJson<DockerStats>(`/api/docker/containers/${encodeURIComponent(id)}/stats`),
+  dockerAction: (id: string, action: 'start' | 'stop' | 'restart') =>
+    fetchJson<{ ok: boolean; status: string }>(
+      `/api/docker/containers/${encodeURIComponent(id)}/${action}`,
+      { method: 'POST' },
+    ),
+
+  harnesses: () => fetchJson<{ harnesses: HarnessStatus[] }>('/api/harnesses'),
+  launchHarnessTerminal: (
+    harnessId: string,
+    mode: 'cli' | 'login' = 'cli',
+    sessionName?: string,
+  ) =>
+    fetchJson<{ session: TmuxSession; command: string }>(
+      `/api/harnesses/${encodeURIComponent(harnessId)}/terminal`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ mode, session_name: sessionName }),
+      },
+    ),
+
+  terminalSessions: () => fetchJson<{ sessions: TmuxSession[] }>('/api/terminal/sessions'),
+  createTerminalSession: (name: string, command?: string, cwd?: string) =>
+    fetchJson<{ session: TmuxSession }>('/api/terminal/sessions', {
+      method: 'POST',
+      body: JSON.stringify({ name, command, cwd }),
+    }),
+  killTerminalSession: (name: string) =>
+    fetchJson<{ ok: boolean }>(`/api/terminal/sessions/${encodeURIComponent(name)}`, {
+      method: 'DELETE',
+    }),
+}
+
+export function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'
+  const units = ['B', 'KB', 'MB', 'GB', 'TB']
+  const idx = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1)
+  const val = bytes / 1024 ** idx
+  return `${val.toFixed(val >= 100 || idx === 0 ? 0 : 1)} ${units[idx]}`
+}
+
+export function formatUptime(seconds: number): string {
+  const days = Math.floor(seconds / 86400)
+  const hours = Math.floor((seconds % 86400) / 3600)
+  const mins = Math.floor((seconds % 3600) / 60)
+  if (days > 0) return `${days}d ${hours}h ${mins}m`
+  if (hours > 0) return `${hours}h ${mins}m`
+  return `${mins}m`
+}

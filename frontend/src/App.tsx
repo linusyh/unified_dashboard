@@ -1,0 +1,209 @@
+import { Menu } from 'lucide-react'
+import { useCallback, useEffect, useState } from 'react'
+import { api, wsUrl } from './api/client'
+import { DockerView } from './components/DockerView'
+import { HarnessesView } from './components/HarnessesView'
+import { OverviewView } from './components/OverviewView'
+import { Sidebar } from './components/Sidebar'
+import { SystemView } from './components/SystemView'
+import { TerminalView } from './components/TerminalView'
+import type {
+  DockerListResponse,
+  HarnessStatus,
+  NavTab,
+  SystemSnapshot,
+  TailscaleStatus,
+  TmuxSession,
+} from './types/api'
+
+export default function App() {
+  const [activeTab, setActiveTab] = useState<NavTab>('overview')
+  const [mobileOpen, setMobileOpen] = useState(false)
+  const [wsConnected, setWsConnected] = useState(false)
+
+  const [snapshot, setSnapshot] = useState<SystemSnapshot | null>(null)
+  const [cpuHistory, setCpuHistory] = useState<number[]>([])
+  const [memHistory, setMemHistory] = useState<number[]>([])
+  const [tailscale, setTailscale] = useState<TailscaleStatus | null>(null)
+  const [docker, setDocker] = useState<DockerListResponse | null>(null)
+  const [harnesses, setHarnesses] = useState<HarnessStatus[]>([])
+  const [harnessesLoading, setHarnessesLoading] = useState(false)
+  const [sessions, setSessions] = useState<TmuxSession[]>([])
+  const [activeSession, setActiveSession] = useState<string | null>(null)
+  const [bannerError, setBannerError] = useState<string | null>(null)
+
+  const refreshDocker = useCallback(async () => {
+    try {
+      const data = await api.dockerContainers()
+      setDocker(data)
+    } catch {
+      // keep previous state
+    }
+  }, [])
+
+  const refreshHarnesses = useCallback(async () => {
+    setHarnessesLoading(true)
+    try {
+      const res = await api.harnesses()
+      setHarnesses(res.harnesses)
+    } finally {
+      setHarnessesLoading(false)
+    }
+  }, [])
+
+  const refreshSessions = useCallback(async () => {
+    try {
+      const res = await api.terminalSessions()
+      setSessions(res.sessions)
+      setActiveSession((prev) => {
+        if (prev && res.sessions.some((s) => s.name === prev)) return prev
+        return res.sessions[0]?.name ?? null
+      })
+    } catch {
+      // ignore
+    }
+  }, [])
+
+  useEffect(() => {
+    api.systemSnapshot().then(setSnapshot).catch(() => {})
+    api.tailscaleStatus().then(setTailscale).catch(() => {})
+    refreshDocker()
+    refreshHarnesses()
+    refreshSessions()
+
+    const poll = setInterval(() => {
+      refreshDocker()
+      refreshSessions()
+      api.tailscaleStatus().then(setTailscale).catch(() => {})
+    }, 15000)
+    return () => clearInterval(poll)
+  }, [refreshDocker, refreshHarnesses, refreshSessions])
+
+  useEffect(() => {
+    let ws: WebSocket | null = null
+    let timer: number | null = null
+    let cancelled = false
+
+    const connect = () => {
+      if (cancelled) return
+      ws = new WebSocket(wsUrl('/ws/system'))
+      ws.onopen = () => setWsConnected(true)
+      ws.onmessage = (evt) => {
+        try {
+          const data = JSON.parse(String(evt.data)) as SystemSnapshot
+          setSnapshot(data)
+          setCpuHistory((prev) => [...prev.slice(-29), data.cpu.percent])
+          setMemHistory((prev) => [...prev.slice(-29), data.memory.percent])
+        } catch {
+          // ignore malformed frame
+        }
+      }
+      ws.onclose = () => {
+        setWsConnected(false)
+        if (!cancelled) {
+          timer = window.setTimeout(connect, 2500)
+        }
+      }
+    }
+
+    connect()
+    return () => {
+      cancelled = true
+      if (timer !== null) clearTimeout(timer)
+      ws?.close()
+    }
+  }, [])
+
+  const openHarnessTerminal = async (harnessId: string, mode: 'cli' | 'login') => {
+    setBannerError(null)
+    try {
+      const res = await api.launchHarnessTerminal(harnessId, mode)
+      await refreshSessions()
+      setActiveSession(res.session.name)
+      setActiveTab('terminal')
+    } catch (err) {
+      setBannerError(err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  const attachSession = (name: string) => {
+    setActiveSession(name)
+    setActiveTab('terminal')
+  }
+
+  const runningContainers = docker?.containers.filter((c) => c.status === 'running').length ?? 0
+
+  return (
+    <div className="flex h-screen w-screen overflow-hidden bg-slate-950 text-slate-100">
+      <Sidebar
+        activeTab={activeTab}
+        onSelect={setActiveTab}
+        mobileOpen={mobileOpen}
+        onCloseMobile={() => setMobileOpen(false)}
+        wsConnected={wsConnected}
+        tailscale={tailscale}
+        sessionCount={sessions.length}
+        runningContainers={runningContainers}
+      />
+
+      <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
+        {/* Mobile top header */}
+        <header className="flex md:hidden items-center justify-between px-4 py-3 border-b border-slate-800/80 bg-slate-950">
+          <button
+            onClick={() => setMobileOpen(true)}
+            className="rounded-md p-1.5 text-slate-300 hover:bg-slate-800"
+            aria-label="Open navigation"
+          >
+            <Menu className="h-5 w-5" />
+          </button>
+          <span className="text-sm font-semibold text-slate-100">Agent Ops</span>
+          <span className={`h-2.5 w-2.5 rounded-full ${wsConnected ? 'bg-emerald-400' : 'bg-amber-400'}`} />
+        </header>
+
+        <main className="flex-1 overflow-y-auto p-4 md:p-6">
+          <div className="mx-auto max-w-7xl">
+            {bannerError && (
+              <div className="mb-4 flex items-center justify-between rounded-lg bg-rose-500/10 border border-rose-500/30 px-4 py-2.5 text-xs text-rose-200">
+                <span>{bannerError}</span>
+                <button onClick={() => setBannerError(null)} className="text-rose-300 hover:text-rose-100 ml-4">
+                  Dismiss
+                </button>
+              </div>
+            )}
+            {activeTab === 'overview' && (
+              <OverviewView
+                snapshot={snapshot}
+                cpuHistory={cpuHistory}
+                memHistory={memHistory}
+                harnesses={harnesses}
+                docker={docker}
+                sessions={sessions}
+                onNavigate={setActiveTab}
+                onOpenHarnessTerminal={openHarnessTerminal}
+                onAttachSession={attachSession}
+              />
+            )}
+            {activeTab === 'terminal' && (
+              <TerminalView
+                sessions={sessions}
+                activeSession={activeSession}
+                onSelectSession={setActiveSession}
+                onRefreshSessions={refreshSessions}
+              />
+            )}
+            {activeTab === 'harnesses' && (
+              <HarnessesView
+                harnesses={harnesses}
+                loading={harnessesLoading}
+                onRefresh={refreshHarnesses}
+                onOpenHarnessTerminal={openHarnessTerminal}
+              />
+            )}
+            {activeTab === 'docker' && <DockerView docker={docker} onRefresh={refreshDocker} />}
+            {activeTab === 'system' && <SystemView snapshot={snapshot} tailscale={tailscale} />}
+          </div>
+        </main>
+      </div>
+    </div>
+  )
+}
