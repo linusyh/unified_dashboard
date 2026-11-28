@@ -129,6 +129,21 @@
   }
 }
 
+/*
+ * iOS Safari zooms the page whenever a focused field's font-size is below
+ * 16px, which pushes the composer and other inputs out of view. Keep every
+ * text-entry control at 16px on touch devices. Unlayered so it beats the
+ * Tailwind text-xs/text-sm utilities.
+ */
+@media (hover: none) and (pointer: coarse) {
+  input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"]),
+  textarea,
+  select,
+  [contenteditable]:not([contenteditable="false"]) {
+    font-size: 16px;
+  }
+}
+
 .tabular-nums {
   font-variant-numeric: tabular-nums;
 }
