@@ -64,6 +64,14 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ name, command, cwd }),
     }),
+  renameTerminalSession: (oldName: string, newName: string) =>
+    fetchJson<{ ok: boolean; old_name: string; new_name: string; session: TmuxSession }>(
+      `/api/terminal/sessions/${encodeURIComponent(oldName)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ new_name: newName }),
+      },
+    ),
   killTerminalSession: (name: string) =>
     fetchJson<{ ok: boolean }>(`/api/terminal/sessions/${encodeURIComponent(name)}`, {
       method: 'DELETE',

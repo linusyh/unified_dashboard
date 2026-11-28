@@ -1,7 +1,7 @@
 import { FitAddon } from '@xterm/addon-fit'
 import { WebLinksAddon } from '@xterm/addon-web-links'
 import { Terminal as XTerm } from '@xterm/xterm'
-import { Plus, RefreshCw, Terminal as TerminalIcon, Trash2 } from 'lucide-react'
+import { Check, Maximize2, Minimize2, Pencil, Plus, RefreshCw, Terminal as TerminalIcon, Trash2, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { api, wsUrl } from '../api/client'
 import type { AccentColor, TmuxSession } from '../types/api'
@@ -60,12 +60,16 @@ export function TerminalView({
 }: TerminalViewProps) {
   const containerRef = useRef<HTMLDivElement | null>(null)
   const termRef = useRef<XTerm | null>(null)
+  const fitRef = useRef<FitAddon | null>(null)
   const wsRef = useRef<WebSocket | null>(null)
   const [newName, setNewName] = useState('')
   const [creating, setCreating] = useState(false)
   const [reconnectSeq, setReconnectSeq] = useState(0)
   const [status, setStatus] = useState<'idle' | 'connecting' | 'connected' | 'closed'>('idle')
   const [error, setError] = useState<string | null>(null)
+  const [isFullscreen, setIsFullscreen] = useState(false)
+  const [renaming, setRenaming] = useState(false)
+  const [renameDraft, setRenameDraft] = useState('')
 
   const createPreset = async (prefix: string, command?: string) => {
     setError(null)
@@ -110,6 +114,31 @@ export function TerminalView({
     }
   }
 
+  const startRename = () => {
+    if (!activeSession) return
+    setRenameDraft(activeSession)
+    setRenaming(true)
+    setError(null)
+  }
+
+  const commitRename = async () => {
+    if (!activeSession) return
+    const cleaned = renameDraft.trim().replace(/[^a-zA-Z0-9_-]/g, '-')
+    if (!cleaned || cleaned === activeSession) {
+      setRenaming(false)
+      return
+    }
+    setError(null)
+    try {
+      const res = await api.renameTerminalSession(activeSession, cleaned)
+      setRenaming(false)
+      await onRefreshSessions()
+      onSelectSession(res.new_name)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    }
+  }
+
   const sendRaw = (seq: string) => {
     if (wsRef.current?.readyState === WebSocket.OPEN) {
       wsRef.current.send(JSON.stringify({ type: 'input', data: seq }))
@@ -132,6 +161,7 @@ export function TerminalView({
     })
 
     const fitAddon = new FitAddon()
+    fitRef.current = fitAddon
     term.loadAddon(fitAddon)
     term.loadAddon(new WebLinksAddon())
     term.open(containerRef.current)
@@ -197,8 +227,27 @@ export function TerminalView({
       term.dispose()
       wsRef.current = null
       termRef.current = null
+      fitRef.current = null
     }
   }, [activeSession, reconnectSeq])
+
+  // Refit terminal immediately when entering/exiting fullscreen
+  useEffect(() => {
+    const t = window.setTimeout(() => {
+      try {
+        fitRef.current?.fit()
+        if (termRef.current && wsRef.current?.readyState === WebSocket.OPEN) {
+          wsRef.current.send(
+            JSON.stringify({ type: 'resize', rows: termRef.current.rows, cols: termRef.current.cols }),
+          )
+        }
+        termRef.current?.focus()
+      } catch {
+        // ignore
+      }
+    }, 60)
+    return () => window.clearTimeout(t)
+  }, [isFullscreen])
 
   // Keep terminal dark even in light mode; live-update cursor accent color
   useEffect(() => {
@@ -299,16 +348,71 @@ export function TerminalView({
       </div>
 
       {/* Terminal Viewport (always dark surface even in light mode) */}
-      <div className="flex-1 min-h-0 rounded-xl bg-[#050507] border border-slate-800/90 flex flex-col overflow-hidden">
-        <div className="flex items-center justify-between px-3 py-1.5 bg-[#0d0d10] border-b border-[#1a1a20] text-[11px] text-[#9b9ba8]">
-          <span className="font-mono">
-            {activeSession ? `tmux attach -t ${activeSession}` : 'No session selected'}
-          </span>
-          <div className="flex items-center gap-2">
+      <div
+        className={
+          isFullscreen
+            ? 'fixed inset-0 z-[58] bg-[#050507] flex flex-col overflow-hidden'
+            : 'flex-1 min-h-0 rounded-xl bg-[#050507] border border-slate-800/90 flex flex-col overflow-hidden'
+        }
+      >
+        <div className="flex items-center justify-between gap-2 px-3 py-1.5 bg-[#0d0d10] border-b border-[#1a1a20] text-[11px] text-[#9b9ba8]">
+          <div className="flex items-center gap-2 min-w-0">
+            {activeSession && renaming ? (
+              <div className="flex items-center gap-1">
+                <span className="font-mono text-[#71717e]">tmux:</span>
+                <input
+                  autoFocus
+                  value={renameDraft}
+                  onChange={(e) => setRenameDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault()
+                      commitRename()
+                    } else if (e.key === 'Escape') {
+                      setRenaming(false)
+                    }
+                  }}
+                  className="w-40 rounded bg-[#050507] border border-cyan-500/60 px-2 py-0.5 text-[11px] font-mono text-[#f4f4f6] focus:outline-none"
+                />
+                <button
+                  onClick={commitRename}
+                  className="rounded p-0.5 text-emerald-400 hover:bg-[#1a1a20]"
+                  title="Save session name"
+                >
+                  <Check className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  onClick={() => setRenaming(false)}
+                  className="rounded p-0.5 text-[#9b9ba8] hover:bg-[#1a1a20]"
+                  title="Cancel rename"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            ) : (
+              <>
+                <span className="font-mono truncate">
+                  {activeSession ? `tmux attach -t ${activeSession}` : 'No session selected'}
+                </span>
+                {activeSession && (
+                  <button
+                    onClick={startRename}
+                    className="rounded p-1 text-[#9b9ba8] hover:bg-[#1a1a20] hover:text-[#f4f4f6] transition-colors"
+                    title="Rename tmux session"
+                    aria-label="Rename tmux session"
+                  >
+                    <Pencil className="h-3 w-3" />
+                  </button>
+                )}
+              </>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
             {status === 'closed' && activeSession && (
               <button
                 onClick={() => setReconnectSeq((n) => n + 1)}
-                className="rounded bg-slate-800 hover:bg-slate-700 px-2 py-0.5 text-[11px] text-cyan-300"
+                className="rounded bg-[#1a1a20] hover:bg-[#292932] px-2 py-0.5 text-[11px] text-cyan-300"
               >
                 Reconnect
               </button>
@@ -319,11 +423,20 @@ export function TerminalView({
                   ? 'text-emerald-400'
                   : status === 'connecting'
                     ? 'text-amber-400'
-                    : 'text-slate-500'
+                    : 'text-[#71717e]'
               }
             >
               {status}
             </span>
+            <button
+              onClick={() => setIsFullscreen((v) => !v)}
+              className="inline-flex items-center gap-1 rounded bg-[#1a1a20] hover:bg-[#292932] px-2 py-0.5 text-[11px] text-[#e5e5ea] transition-colors"
+              title={isFullscreen ? 'Exit fullscreen' : 'Fullscreen terminal'}
+              aria-label={isFullscreen ? 'Exit fullscreen' : 'Fullscreen terminal'}
+            >
+              {isFullscreen ? <Minimize2 className="h-3 w-3" /> : <Maximize2 className="h-3 w-3" />}
+              <span className="hidden sm:inline">{isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}</span>
+            </button>
           </div>
         </div>
 

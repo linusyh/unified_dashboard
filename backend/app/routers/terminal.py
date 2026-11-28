@@ -11,6 +11,7 @@ from app.services.tmux_pty import (
     ensure_tmux_session,
     kill_tmux_session,
     list_tmux_sessions,
+    rename_tmux_session,
 )
 
 
@@ -21,6 +22,10 @@ class CreateSessionRequest(BaseModel):
     name: str
     cwd: str | None = None
     command: str | None = None
+
+
+class RenameSessionRequest(BaseModel):
+    new_name: str
 
 
 @router.get("/api/terminal/sessions")
@@ -36,6 +41,21 @@ async def create_session(req: CreateSessionRequest) -> dict:
         return {"session": session}
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@router.patch("/api/terminal/sessions/{session_name}")
+async def rename_session(session_name: str, req: RenameSessionRequest) -> dict:
+    try:
+        session = await rename_tmux_session(session_name, req.new_name.strip())
+        return {"ok": True, "old_name": session_name, "new_name": session["name"], "session": session}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except FileExistsError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 

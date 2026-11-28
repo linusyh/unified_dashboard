@@ -65,7 +65,12 @@ def test_terminal_session_validation_and_lifecycle():
     assert listed.status_code == 200
     assert any(s["name"] == session_name for s in listed.json()["sessions"])
 
-    deleted = client.delete(f"/api/terminal/sessions/{session_name}")
+    renamed_name = "aod-pytest-renamed"
+    renamed = client.patch(f"/api/terminal/sessions/{session_name}", json={"new_name": renamed_name})
+    assert renamed.status_code == 200
+    assert renamed.json()["session"]["name"] == renamed_name
+
+    deleted = client.delete(f"/api/terminal/sessions/{renamed_name}")
     assert deleted.status_code == 200
     assert deleted.json()["ok"] is True
 

@@ -153,6 +153,40 @@ async def kill_tmux_session(name: str) -> None:
         raise RuntimeError(f"Failed to kill tmux session '{name}': {err}")
 
 
+async def rename_tmux_session(old_name: str, new_name: str) -> dict[str, Any]:
+    validate_session_name(old_name)
+    validate_session_name(new_name)
+    if old_name == new_name:
+        sessions = await list_tmux_sessions()
+        match = next((s for s in sessions if s["name"] == old_name), None)
+        if not match:
+            raise KeyError(f"Session not found: {old_name}")
+        return match
+
+    has_old, _, _ = await _run_tmux(["has-session", "-t", old_name])
+    if has_old != 0:
+        raise KeyError(f"Session not found: {old_name}")
+
+    has_new, _, _ = await _run_tmux(["has-session", "-t", new_name])
+    if has_new == 0:
+        raise FileExistsError(f"Session '{new_name}' already exists.")
+
+    code, _, err = await _run_tmux(["rename-session", "-t", old_name, new_name])
+    if code != 0:
+        raise RuntimeError(f"Failed to rename tmux session '{old_name}' -> '{new_name}': {err}")
+
+    sessions = await list_tmux_sessions()
+    match = next((s for s in sessions if s["name"] == new_name), None)
+    return match or {
+        "name": new_name,
+        "windows": 1,
+        "attached": False,
+        "created": 0,
+        "current_command": "shell",
+        "current_path": settings.default_cwd,
+    }
+
+
 class TmuxPtyBridge:
     """Attaches a live Linux PTY to a persistent tmux session for WebSocket streaming."""
 
