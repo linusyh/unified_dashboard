@@ -520,6 +520,10 @@ export default function App() {
                 initialSession={routeSession}
                 onSessionChange={handleTerminalSessionChange}
                 onRefreshSessions={refreshSessions}
+                onOpenThread={(tid) => {
+                  void refreshThreads()
+                  openChatThread(tid)
+                }}
                 accentColor={accentColor}
               />
             )}
