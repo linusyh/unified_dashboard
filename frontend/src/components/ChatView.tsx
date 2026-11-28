@@ -102,8 +102,8 @@ function writeListCollapsed(collapsed: boolean) {
 const FOCUS_RING = 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500/60'
 
 // Chat header actions share one look so none reads as dimmed or disabled by accident.
-const HEADER_BTN_BASE = `inline-flex min-h-11 items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors sm:min-h-0 ${FOCUS_RING}`
-const HEADER_BTN = `${HEADER_BTN_BASE} bg-slate-900 hover:bg-slate-800 border-slate-800 text-slate-300 hover:text-slate-100 disabled:opacity-60 disabled:cursor-not-allowed`
+const HEADER_BTN_BASE = `inline-flex min-h-11 items-center gap-2 rounded-lg border px-2.5 py-1.5 text-sm font-medium transition-colors max-sm:w-full max-sm:justify-start max-sm:border-transparent sm:min-h-0 sm:gap-1.5 sm:text-xs ${FOCUS_RING}`
+const HEADER_BTN = `${HEADER_BTN_BASE} hover:bg-slate-800 border-slate-800 text-slate-300 hover:text-slate-100 disabled:opacity-60 disabled:cursor-not-allowed sm:bg-slate-900`
 
 /** The assistant message a sync snapshot's pending permissions belong to (the streaming one). */
 function pendingPermissionTarget(msgs: ChatMessage[]): string | null {
@@ -288,7 +288,14 @@ export const ChatView = memo(function ChatView({
   // Archive, inline rename, and live model/effort catalog state
   const [showArchived, setShowArchived] = useState(false)
   const [revealedThreadId, setRevealedThreadId] = useState<string | null>(null)
-  const threadSwipe = useRef<{ pointerId: number; x: number; y: number } | null>(null)
+  const threadSwipe = useRef<{
+    pointerId: number
+    x: number
+    y: number
+    width: number
+    initialReveal: number
+    horizontal: boolean
+  } | null>(null)
   const suppressThreadClick = useRef(false)
   const [renamingThreadId, setRenamingThreadId] = useState<string | null>(null)
   const [renameDraft, setRenameDraft] = useState('')
@@ -1061,21 +1068,47 @@ export const ChatView = memo(function ChatView({
                     window.matchMedia('(min-width: 64rem)').matches ||
                     (e.target as Element).closest('button, input')
                   ) return
-                  threadSwipe.current = { pointerId: e.pointerId, x: e.clientX, y: e.clientY }
+                  const width = e.currentTarget.querySelector<HTMLElement>('[data-thread-actions]')?.offsetWidth ?? 0
+                  if (!width) return
+                  threadSwipe.current = {
+                    pointerId: e.pointerId,
+                    x: e.clientX,
+                    y: e.clientY,
+                    width,
+                    initialReveal: actionsRevealed ? width : 0,
+                    horizontal: false,
+                  }
                   e.currentTarget.setPointerCapture(e.pointerId)
+                }}
+                onPointerMove={(e) => {
+                  const start = threadSwipe.current
+                  if (start?.pointerId !== e.pointerId) return
+                  const dx = e.clientX - start.x
+                  const dy = e.clientY - start.y
+                  if (!start.horizontal) {
+                    if (Math.abs(dx) < 6 || Math.abs(dx) <= Math.abs(dy) * 1.3) return
+                    start.horizontal = true
+                    e.currentTarget.dataset.swiping = ''
+                  }
+                  const reveal = Math.max(0, Math.min(start.width, start.initialReveal - dx))
+                  e.currentTarget.style.setProperty('--thread-reveal', `${reveal}px`)
                 }}
                 onPointerUp={(e) => {
                   const start = threadSwipe.current
                   if (start?.pointerId !== e.pointerId) return
                   threadSwipe.current = null
-                  const dx = e.clientX - start.x
-                  const dy = e.clientY - start.y
-                  if (Math.abs(dx) < 40 || Math.abs(dx) <= Math.abs(dy) * 1.5) return
+                  delete e.currentTarget.dataset.swiping
+                  e.currentTarget.style.removeProperty('--thread-reveal')
+                  if (!start.horizontal) return
                   suppressThreadClick.current = true
+                  const dx = e.clientX - start.x
+                  if (Math.abs(dx) < 36) return
                   setRevealedThreadId(dx < 0 ? t.id : null)
                 }}
-                onPointerCancel={() => {
+                onPointerCancel={(e) => {
                   threadSwipe.current = null
+                  delete e.currentTarget.dataset.swiping
+                  e.currentTarget.style.removeProperty('--thread-reveal')
                 }}
                 onClick={(e) => {
                   if (isRenamingThis || (e.detail > 0 && suppressThreadClick.current)) return
@@ -1094,13 +1127,15 @@ export const ChatView = memo(function ChatView({
                     openThread(t.id)
                   }
                 }}
-                className={`group relative touch-pan-y touch-pinch-zoom overflow-hidden rounded-lg p-2.5 cursor-pointer border transition-colors select-none lg:touch-auto ${FOCUS_RING} ${
+                className={`group relative touch-pan-y touch-pinch-zoom overflow-hidden rounded-lg p-2.5 cursor-pointer border transition-colors select-none [--thread-action-width:9rem] lg:touch-auto ${FOCUS_RING} ${
+                  actionsRevealed ? '[--thread-reveal:var(--thread-action-width)]' : '[--thread-reveal:0px]'
+                } ${
                   active
                     ? 'bg-cyan-500/10 border-cyan-500/30'
                     : 'bg-transparent border-transparent hover:bg-slate-800/50'
                 }`}
               >
-                <div className={`min-w-0 transition-transform motion-reduce:transition-none ${actionsRevealed ? 'max-lg:-translate-x-48' : ''}`}>
+                <div className="min-w-0 transition-transform group-data-[swiping]:transition-none motion-reduce:transition-none max-lg:-translate-x-[var(--thread-reveal)]">
                   <div className="flex min-h-11 flex-wrap items-center gap-1.5 lg:min-h-0 lg:flex-nowrap lg:pr-16">
                     <span
                       className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium uppercase border ${
@@ -1169,7 +1204,10 @@ export const ChatView = memo(function ChatView({
                 {!isRenamingThis && (
                   <div
                     id={actionId}
-                    className={`${actionsRevealed ? 'flex' : 'hidden'} absolute inset-y-0 right-0 w-48 items-center justify-center gap-0.5 bg-slate-900 lg:bottom-auto lg:right-2.5 lg:top-1.5 lg:flex lg:w-auto lg:bg-transparent lg:opacity-0 lg:transition-opacity lg:group-hover:opacity-100 lg:group-focus-within:opacity-100`}
+                    data-thread-actions
+                    className={`absolute inset-y-0 right-0 flex w-[var(--thread-action-width)] items-stretch bg-slate-900 max-lg:[clip-path:inset(0_0_0_calc(var(--thread-action-width)_-_var(--thread-reveal)))] max-lg:transition-[clip-path] group-data-[swiping]:transition-none motion-reduce:transition-none lg:visible lg:pointer-events-auto lg:bottom-auto lg:right-2.5 lg:top-1.5 lg:w-auto lg:items-center lg:gap-0.5 lg:bg-transparent lg:opacity-0 lg:transition-opacity lg:group-hover:opacity-100 lg:group-focus-within:opacity-100 ${
+                      actionsRevealed ? '' : 'invisible pointer-events-none group-data-[swiping]:visible'
+                    }`}
                   >
                     <button
                       onClick={(e) => {
@@ -1178,11 +1216,10 @@ export const ChatView = memo(function ChatView({
                         setRenamingThreadId(t.id)
                         setRenameDraft(t.title)
                       }}
-                      className="inline-flex min-h-11 items-center gap-1 rounded-md px-1.5 text-xs text-slate-300 hover:bg-slate-800 hover:text-cyan-300 lg:min-h-0 lg:p-1 lg:text-slate-500"
+                      className="grid min-h-11 flex-1 place-items-center bg-sky-500/20 text-sky-300 hover:bg-sky-500/30 lg:min-h-0 lg:bg-transparent lg:p-1 lg:text-slate-500 lg:hover:text-sky-300"
                       title="Rename thread"
                     >
-                      <Pencil className="h-3 w-3" />
-                      <span className="lg:hidden">Rename</span>
+                      <Pencil className="size-[18px] lg:size-3" />
                     </button>
                     <button
                       onClick={(e) => {
@@ -1190,15 +1227,17 @@ export const ChatView = memo(function ChatView({
                         setRevealedThreadId(null)
                         handleToggleArchive(t)
                       }}
-                      className="inline-flex min-h-11 items-center gap-1 rounded-md px-1.5 text-xs text-slate-300 hover:bg-slate-800 hover:text-amber-300 lg:min-h-0 lg:p-1 lg:text-slate-500"
+                      className={`grid min-h-11 flex-1 place-items-center lg:min-h-0 lg:bg-transparent lg:p-1 lg:text-slate-500 ${
+                        t.archived ? 'bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30 lg:hover:text-emerald-300'
+                          : 'bg-amber-500/20 text-amber-300 hover:bg-amber-500/30 lg:hover:text-amber-300'
+                      }`}
                       title={t.archived ? 'Unarchive thread' : 'Archive thread'}
                     >
                       {t.archived ? (
-                        <ArchiveRestore className="h-3.5 w-3.5" />
+                        <ArchiveRestore className="size-[18px] lg:size-3.5" />
                       ) : (
-                        <Archive className="h-3.5 w-3.5" />
+                        <Archive className="size-[18px] lg:size-3.5" />
                       )}
-                      <span className="lg:hidden">{t.archived ? 'Restore' : 'Archive'}</span>
                     </button>
                     <button
                       onClick={(e) => {
@@ -1206,10 +1245,10 @@ export const ChatView = memo(function ChatView({
                         setRevealedThreadId(null)
                         handleDeleteThread(t.id)
                       }}
-                      className="grid size-11 place-items-center rounded-md text-slate-400 hover:bg-slate-800 hover:text-rose-400 lg:size-auto lg:p-1 lg:text-slate-500"
+                      className="grid min-h-11 flex-1 place-items-center bg-rose-500/20 text-rose-300 hover:bg-rose-500/30 lg:min-h-0 lg:bg-transparent lg:p-1 lg:text-slate-500 lg:hover:text-rose-300"
                       title="Delete thread"
                     >
-                      <Trash2 className="h-3.5 w-3.5" />
+                      <Trash2 className="size-[18px] lg:size-3.5" />
                     </button>
                   </div>
                 )}
@@ -1496,9 +1535,11 @@ export const ChatView = memo(function ChatView({
               </button>
               <div
                 id="chat-mobile-header-panel"
-                className={`${mobileActionsOpen ? 'flex' : 'hidden'} max-sm:absolute max-sm:right-0 max-sm:top-full max-sm:z-30 max-sm:mt-1 max-sm:w-64 max-sm:max-w-[calc(100vw-1rem)] max-sm:flex-col max-sm:gap-2 max-sm:rounded-xl max-sm:border max-sm:border-slate-700 max-sm:bg-slate-950 max-sm:p-2 max-sm:shadow-xl sm:flex`}
+                className={`${mobileActionsOpen ? 'flex' : 'hidden'} max-sm:absolute max-sm:right-0 max-sm:top-full max-sm:z-30 max-sm:mt-1 max-sm:w-56 max-sm:max-h-[calc(var(--dashboard-height,100dvh)-7rem)] max-sm:max-w-[calc(100vw-1rem)] max-sm:flex-col max-sm:gap-2 max-sm:overflow-y-auto max-sm:rounded-xl max-sm:border max-sm:border-slate-700 max-sm:bg-slate-950 max-sm:p-2 max-sm:shadow-xl sm:flex`}
               >
-                <div className="flex flex-wrap items-center gap-1.5">{headerActions}</div>
+                <div className="flex flex-col gap-1 sm:flex-row sm:flex-wrap sm:items-center sm:gap-1.5 max-sm:[&_[role=radiogroup]]:w-full max-sm:[&_[role=radio]]:min-h-10 max-sm:[&_[role=radio]]:flex-1 max-sm:[&_[role=radio]]:justify-center max-sm:[&_[role=radio]]:text-sm">
+                  {headerActions}
+                </div>
                 {terminalBlocked && (
                   <p className="px-1 text-[11px] text-amber-300/90 sm:hidden">
                     Wait for this turn to finish or press Stop to use the terminal.
