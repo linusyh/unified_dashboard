@@ -115,11 +115,19 @@ export function OverviewView({
           </div>
         </div>
 
-        <div className="rounded-xl bg-slate-900/75 border border-slate-800/80 p-4">
+        <div
+          onClick={() => onNavigate('system')}
+          className="rounded-xl bg-slate-900/75 border border-slate-800/80 hover:border-slate-700 p-4 cursor-pointer transition-colors"
+          title="Open System Health to view all GPUs"
+        >
           <div className="flex items-center justify-between text-xs text-slate-400">
             <span className="flex items-center gap-1.5">
               <Microchip className="h-3.5 w-3.5 text-violet-400" />
-              {primaryGpu ? 'GPU' : 'Root Disk'}
+              {primaryGpu
+                ? snapshot && snapshot.gpus.length > 1
+                  ? `GPUs (${snapshot.gpus.length})`
+                  : 'GPU'
+                : 'Root Disk'}
             </span>
             <span className="truncate max-w-[140px]">
               {primaryGpu ? primaryGpu.name : rootDisk?.mountpoint ?? '--'}

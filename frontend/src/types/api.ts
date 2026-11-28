@@ -1,5 +1,6 @@
 export interface GpuMetric {
   index: number
+  vendor?: 'nvidia' | 'amd' | string
   name: string
   utilization_percent: number | null
   memory_used_mb: number
