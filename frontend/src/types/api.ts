@@ -1,5 +1,6 @@
 export interface GpuMetric {
   index: number
+  vendor?: 'nvidia' | 'amd' | string
   name: string
   utilization_percent: number | null
   memory_used_mb: number
@@ -170,6 +171,20 @@ export interface TmuxSession {
   created: number
   current_command: string
   current_path: string
+  /** Unix seconds of the last pane output (tmux `session_activity`); 0 if unknown. */
+  activity?: number
+  /** Unix seconds of the last client attach (tmux `session_last_attached`); 0 if never. */
+  last_attached?: number
+  /** max(activity, last_attached): when the session was last used. */
+  last_used?: number
+  /** tmux session id (`$N`), stable across renames. */
+  session_id?: string | null
+  /** Resolved harness: `@aod_harness` tag, else the CLI running in the pane, else the name prefix. */
+  harness?: 'claude' | 'codex' | 'opencode' | 'antigravity' | 'shell' | null
+  /** Chat thread this session belongs to (`@aod_thread` tag, or matched by provider session). */
+  thread_id?: string | null
+  /** Provider session id of the agent CLI running in the pane, when it can be determined. */
+  provider_session_id?: string | null
 }
 
 export interface HealthInfo {
@@ -200,14 +215,71 @@ export interface ChatMessage {
   created_at: number
 }
 
+export type PermissionMode = 'auto' | 'acceptEdits' | 'plan' | 'bypass'
+export type EffortLevel = '' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
+
+export interface ChatModelOption {
+  id: string
+  label: string
+}
+
+export interface ChatModelsResponse {
+  models: Record<string, ChatModelOption[]>
+  efforts: string[]
+}
+
+export type ChatEngine = 'legacy' | 'live'
+export type PermissionDecision = 'allow_once' | 'allow_always' | 'deny'
+
+export interface EngineCapabilities {
+  shared_terminal: boolean
+  permission_prompts: boolean
+  token_streaming: boolean
+  list_sessions: boolean
+}
+
+export interface ChatEnginesResponse {
+  engines: Record<string, EngineCapabilities>
+}
+
+export interface PendingPermission {
+  request_id: string
+  tool: string
+  summary: string
+  options: string[]
+}
+
+export interface NativeSessionInfo {
+  harness_id: string
+  provider_session_id: string
+  title: string
+  workspace: string | null
+  updated_at: number | null
+  message_count: number | null
+  thread_id: string | null
+}
+
+export interface NativeSessionsResponse {
+  sessions: NativeSessionInfo[]
+  errors: Record<string, string>
+}
+
 export interface ChatThread {
   id: string
   harness_id: string
   title: string
   workspace_path: string
   model: string | null
+  effort?: string | null
+  permission_mode: PermissionMode
+  archived?: boolean
   provider_session_id: string | null
+  forked_from_thread_id?: string | null
+  forked_from_message_id?: string | null
   status: 'idle' | 'running'
+  engine?: ChatEngine
+  /** Present on WebSocket `sync` snapshots while a live turn waits on a permission answer. */
+  pending_permissions?: PendingPermission[]
   total_cost_usd: number
   input_tokens: number
   output_tokens: number
@@ -264,7 +336,76 @@ export interface CommentSetDetail {
   comments: UiComment[]
 }
 
+export interface BrainMemory {
+  id: string
+  title: string
+  scope: 'global' | 'machine' | 'project'
+  project: string | null
+  author: string
+  status: 'approved' | 'pending_review'
+  tags: string[]
+  content: string
+  file_path: string
+  created_at: number
+  updated_at: number
+}
+
+export interface BrainSkill {
+  slug: string
+  name: string
+  description: string
+  body: string
+  enabled: boolean
+  targets: string[]
+  file_path: string
+  updated_at: number
+  sync_status: Record<string, 'synced' | 'pending' | 'disabled' | 'stale' | 'conflict'>
+}
+
+export interface ContextSearchHit {
+  id: string
+  harness_id: string
+  title: string
+  workspace_path: string
+  provider_session_id: string | null
+  message_count: number
+  updated_at: number
+  snippet: string
+  score: number
+}
+
+export interface HandoffBrief {
+  thread_id: string
+  harness_id: string
+  title: string
+  workspace_path: string
+  message_count: number
+  brief_markdown: string
+}
+
+export interface DiscoveredSession {
+  harness_id: string
+  provider_session_id: string
+  title: string
+  workspace_path: string
+  message_count: number
+  updated_at: number
+  already_imported: boolean
+}
+
+export interface McpStatusResponse {
+  spec: {
+    server_name: string
+    command: string
+    args: string[]
+    cwd: string
+    env: Record<string, string>
+  }
+  tools: Array<{ name: string; description: string }>
+  harnesses: Array<{ id: string; name: string; config_path: string; registered: boolean }>
+}
+
 export type ThemeMode = 'dark' | 'light'
 export type AccentColor = 'green' | 'orange' | 'purple' | 'cyan'
 
-export type NavTab = 'overview' | 'chat' | 'terminal' | 'harnesses' | 'docker' | 'system'
+export type NavTab = 'overview' | 'chat' | 'brain' | 'terminal' | 'harnesses' | 'docker' | 'system'

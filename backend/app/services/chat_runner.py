@@ -3,7 +3,11 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import shutil
+import subprocess
+import time
+from pathlib import Path
 from typing import Any, AsyncIterator
 
 import httpx
@@ -22,15 +26,67 @@ class ChatRunHandle:
     async def cancel(self) -> None:
         self.cancelled = True
         if self.proc is not None and self.proc.returncode is None:
-            try:
-                self.proc.terminate()
-                await asyncio.wait_for(self.proc.wait(), timeout=2.0)
-            except Exception:
-                try:
-                    self.proc.kill()
-                except Exception:
-                    pass
+            await _stop_process(self.proc)
 
+
+# Grace periods for turn shutdown (module-level so tests can shrink them).
+PIPE_EOF_GRACE_S = 1.5
+FINAL_EVENT_EXIT_GRACE_S = 5.0
+
+
+async def _wait_exited(proc: asyncio.subprocess.Process, timeout: float | None = None) -> bool:
+    """Wait for the process itself to exit. Unlike `proc.wait()` — which on CPython only
+    resolves once every pipe is disconnected — this ignores grandchildren holding the pipes."""
+    loop = asyncio.get_running_loop()
+    deadline = None if timeout is None else loop.time() + timeout
+    while proc.returncode is None:
+        if deadline is not None and loop.time() >= deadline:
+            return False
+        await asyncio.sleep(0.05)
+    return True
+
+
+def _close_pipes(proc: asyncio.subprocess.Process) -> None:
+    """Detach from the CLI's pipes: readers get EOF and `proc.wait()` can resolve."""
+    transport = getattr(proc, "_transport", None)
+    for fd in (0, 1, 2):
+        pipe = transport.get_pipe_transport(fd) if transport is not None else None
+        if pipe is not None and not pipe.is_closing():
+            pipe.close()
+    for stream in (proc.stdout, proc.stderr):
+        if stream is not None and not stream.at_eof():
+            stream.feed_eof()
+
+
+async def _force_eof_after_exit(proc: asyncio.subprocess.Process) -> None:
+    """Once the CLI exits, give its pipes a moment to drain, then detach from them.
+
+    A background job the agent started (e.g. a `run_in_background` shell) inherits the CLI's
+    stdout/stderr and keeps them open long after the CLI is gone. Then `readline()` never sees
+    EOF and `proc.wait()` never resolves, so Unified Chat showed the turn running forever.
+    """
+    await _wait_exited(proc)
+    await asyncio.sleep(PIPE_EOF_GRACE_S)
+    _close_pipes(proc)
+
+
+async def _stop_process(proc: asyncio.subprocess.Process, term_timeout: float = 2.0) -> None:
+    for action, wait_s in (("terminate", term_timeout), ("kill", 2.0)):
+        if proc.returncode is not None:
+            return
+        try:
+            getattr(proc, action)()
+        except ProcessLookupError:
+            return
+        if await _wait_exited(proc, wait_s):
+            return
+
+
+async def _reap_after_final_event(proc: asyncio.subprocess.Process) -> None:
+    """The harness reported the turn finished: allow a clean exit, then stop the process so
+    a lingering CLI can never hold the turn (or the provider session's writer lock) open."""
+    if not await _wait_exited(proc, FINAL_EVENT_EXIT_GRACE_S):
+        await _stop_process(proc)
 
 def _summarize_tool_input(tool_input: Any) -> str:
     if isinstance(tool_input, str):
@@ -43,11 +99,21 @@ def _summarize_tool_input(tool_input: Any) -> str:
     return str(tool_input)[:260]
 
 
+def _claude_perm_flag(permission_mode: str) -> str:
+    if permission_mode == "bypass":
+        return "bypassPermissions"
+    if permission_mode in ("auto", "acceptEdits", "plan"):
+        return permission_mode
+    return "auto"
+
+
 async def stream_claude_turn(
     prompt: str,
     workspace: str,
     provider_session_id: str | None,
     model: str | None,
+    effort: str | None,
+    permission_mode: str,
     handle: ChatRunHandle,
 ) -> AsyncIterator[dict[str, Any]]:
     binary = shutil.which("claude")
@@ -55,6 +121,7 @@ async def stream_claude_turn(
         yield {"type": "error", "message": "Claude Code CLI (`claude`) is not installed."}
         return
 
+    claude_perm = _claude_perm_flag(permission_mode)
     cmd = [
         binary,
         "-p",
@@ -62,11 +129,18 @@ async def stream_claude_turn(
         "--output-format",
         "stream-json",
         "--include-partial-messages",
+        "--permission-mode",
+        claude_perm,
     ]
+    if claude_perm == "bypassPermissions":
+        cmd.append("--allow-dangerously-skip-permissions")
     if provider_session_id:
         cmd.extend(["--resume", provider_session_id])
     if model:
         cmd.extend(["--model", model])
+    if effort:
+        claude_effort = "high" if effort == "xhigh" else effort
+        cmd.extend(["--effort", claude_effort])
     cmd.append(prompt)
 
     env = _clean_shell_env()
@@ -86,6 +160,7 @@ async def stream_claude_turn(
     saw_deltas_in_current_msg = False
     emitted_any_text = False
     stderr_lines: list[str] = []
+    final_seen = False
 
     async def _drain_stderr() -> None:
         while True:
@@ -95,6 +170,7 @@ async def stream_claude_turn(
             stderr_lines.append(line.decode("utf-8", errors="replace").rstrip())
 
     stderr_task = asyncio.create_task(_drain_stderr())
+    eof_task = asyncio.create_task(_force_eof_after_exit(proc))
 
     try:
         while True:
@@ -187,17 +263,24 @@ async def stream_claude_turn(
                         "input_tokens": int(usage.get("input_tokens") or 0),
                         "output_tokens": int(usage.get("output_tokens") or 0),
                     }
+                # `result` is Claude's end-of-turn marker: finish now instead of waiting on
+                # process/pipe exit, which background jobs can delay indefinitely.
+                final_seen = True
+                break
 
+        if final_seen:
+            await _reap_after_final_event(proc)
         code = await proc.wait()
         await stderr_task
         if handle.cancelled:
             yield {"type": "cancelled"}
-        elif code != 0:
+        elif code != 0 and not final_seen:
             err_text = "\n".join(stderr_lines[-8:]).strip() or f"claude exited with status {code}"
             yield {"type": "error", "message": err_text}
     finally:
         if not stderr_task.done():
             stderr_task.cancel()
+        eof_task.cancel()
 
 
 async def stream_codex_turn(
@@ -205,6 +288,8 @@ async def stream_codex_turn(
     workspace: str,
     provider_session_id: str | None,
     model: str | None,
+    effort: str | None,
+    permission_mode: str,
     handle: ChatRunHandle,
 ) -> AsyncIterator[dict[str, Any]]:
     binary = shutil.which("codex")
@@ -212,13 +297,26 @@ async def stream_codex_turn(
         yield {"type": "error", "message": "Codex CLI (`codex`) is not installed."}
         return
 
+    perm_flags: list[str] = []
+    if permission_mode == "plan":
+        perm_flags = ["-c", 'sandbox_mode="read-only"', "-c", 'approval_policy="never"']
+    elif permission_mode == "bypass":
+        perm_flags = ["--dangerously-bypass-approvals-and-sandbox"]
+    else:
+        # "auto" / "acceptEdits": allow workspace edits & shell commands cleanly without blocking on TTY approvals
+        perm_flags = ["-c", 'sandbox_mode="workspace-write"', "-c", 'approval_policy="never"']
+
+    if effort:
+        codex_effort = "xhigh" if effort == "max" else effort
+        perm_flags.extend(["-c", f'model_reasoning_effort="{codex_effort}"'])
+
     if provider_session_id:
-        cmd = [binary, "exec", "resume", "--json", "--skip-git-repo-check"]
+        cmd = [binary, "exec", "resume", "--json", "--skip-git-repo-check", *perm_flags]
         if model:
             cmd.extend(["-m", model])
         cmd.extend([provider_session_id, prompt])
     else:
-        cmd = [binary, "exec", "--json", "--skip-git-repo-check"]
+        cmd = [binary, "exec", "--json", "--skip-git-repo-check", *perm_flags]
         if model:
             cmd.extend(["-m", model])
         cmd.append(prompt)
@@ -239,6 +337,7 @@ async def stream_codex_turn(
 
     emitted_blocks = 0
     stderr_lines: list[str] = []
+    final_seen = False
 
     async def _drain_stderr() -> None:
         while True:
@@ -248,6 +347,7 @@ async def stream_codex_turn(
             stderr_lines.append(line.decode("utf-8", errors="replace").rstrip())
 
     stderr_task = asyncio.create_task(_drain_stderr())
+    eof_task = asyncio.create_task(_force_eof_after_exit(proc))
 
     try:
         while True:
@@ -326,20 +426,28 @@ async def stream_codex_turn(
                     "input_tokens": int(usage.get("input_tokens") or 0),
                     "output_tokens": int(usage.get("output_tokens") or 0),
                 }
+                final_seen = True
+                break
             elif etype == "turn.failed":
                 err = evt.get("error") or {}
                 yield {"type": "error", "message": str(err.get("message") or evt)}
+                final_seen = True
+                break
 
+        if final_seen:
+            # Also releases Codex's per-thread writer lock promptly for the next turn / terminal.
+            await _reap_after_final_event(proc)
         code = await proc.wait()
         await stderr_task
         if handle.cancelled:
             yield {"type": "cancelled"}
-        elif code != 0:
+        elif code != 0 and not final_seen:
             err_text = "\n".join(stderr_lines[-8:]).strip() or f"codex exited with status {code}"
             yield {"type": "error", "message": err_text}
     finally:
         if not stderr_task.done():
             stderr_task.cancel()
+        eof_task.cancel()
 
 
 async def stream_antigravity_turn(
@@ -347,15 +455,22 @@ async def stream_antigravity_turn(
     workspace: str,
     provider_session_id: str | None,
     model: str | None,
+    effort: str | None,
+    permission_mode: str,
     handle: ChatRunHandle,
 ) -> AsyncIterator[dict[str, Any]]:
     agy_bin = shutil.which("agy")
     if agy_bin:
-        cmd = [agy_bin, "--output-format=stream-json"]
+        agy_mode = "plan" if permission_mode == "plan" else ("accept-edits" if permission_mode == "acceptEdits" else "auto")
+        cmd = [agy_bin, "--output-format=stream-json", f"--mode={agy_mode}"]
+        if permission_mode == "bypass":
+            cmd.append("--dangerously-skip-permissions")
         if provider_session_id:
             cmd.append(f"--resume={provider_session_id}")
         if model:
             cmd.append(f"--model={model}")
+        if effort:
+            cmd.append(f"--effort={effort}")
         cmd.append(f"-p={prompt}")
 
         env = _clean_shell_env()
@@ -384,6 +499,7 @@ async def stream_antigravity_turn(
                 stderr_lines.append(line.decode("utf-8", errors="replace").rstrip())
 
         stderr_task = asyncio.create_task(_drain_stderr())
+        eof_task = asyncio.create_task(_force_eof_after_exit(proc))
 
         try:
             while True:
@@ -469,6 +585,7 @@ async def stream_antigravity_turn(
         finally:
             if not stderr_task.done():
                 stderr_task.cancel()
+            eof_task.cancel()
         return
 
     # Fallback: local ConversationService HTTP API if `agy` CLI is unavailable
@@ -534,6 +651,8 @@ async def stream_opencode_turn(
     workspace: str,
     provider_session_id: str | None,
     model: str | None,
+    effort: str | None,
+    permission_mode: str,
     handle: ChatRunHandle,
 ) -> AsyncIterator[dict[str, Any]]:
     binary = shutil.which("opencode")
@@ -542,10 +661,14 @@ async def stream_opencode_turn(
         return
 
     cmd = [binary, "run", "--format", "json", "--thinking"]
+    if permission_mode in ("auto", "bypass"):
+        cmd.append("--auto")
     if provider_session_id:
         cmd.extend(["--session", provider_session_id])
     if model:
         cmd.extend(["--model", model])
+    if effort:
+        cmd.extend(["--variant", effort])
     cmd.append(prompt)
 
     env = _clean_shell_env()
@@ -574,6 +697,7 @@ async def stream_opencode_turn(
             stderr_lines.append(line.decode("utf-8", errors="replace").rstrip())
 
     stderr_task = asyncio.create_task(_drain_stderr())
+    eof_task = asyncio.create_task(_force_eof_after_exit(proc))
 
     try:
         while True:
@@ -657,17 +781,54 @@ async def stream_opencode_turn(
     finally:
         if not stderr_task.done():
             stderr_task.cancel()
+        eof_task.cancel()
 
 
-def build_resume_terminal_command(harness_id: str, provider_session_id: str | None) -> str:
+def build_resume_terminal_command(
+    harness_id: str,
+    provider_session_id: str | None,
+    permission_mode: str = "auto",
+    model: str | None = None,
+    effort: str | None = None,
+) -> str:
     if harness_id == "claude":
-        return f"claude --resume {provider_session_id}" if provider_session_id else "claude"
+        perm = _claude_perm_flag(permission_mode)
+        parts = ["claude", "--permission-mode", perm]
+        if perm == "bypassPermissions":
+            parts.append("--allow-dangerously-skip-permissions")
+        if model:
+            parts.extend(["--model", model])
+        if effort:
+            parts.extend(["--effort", "high" if effort == "xhigh" else effort])
+        if provider_session_id:
+            parts.extend(["--resume", provider_session_id])
+        return " ".join(parts)
     if harness_id == "codex":
-        return f"codex resume {provider_session_id}" if provider_session_id else "codex"
+        parts = ["codex"]
+        if model:
+            parts.extend(["-m", model])
+        if effort:
+            codex_effort = "xhigh" if effort == "max" else effort
+            parts.extend(["-c", f'model_reasoning_effort="{codex_effort}"'])
+        if provider_session_id:
+            parts.extend(["resume", provider_session_id])
+        return " ".join(parts)
     if harness_id == "antigravity":
-        return f"agy --resume {provider_session_id}" if provider_session_id else "agy"
+        parts = ["agy"]
+        if model:
+            parts.append(f"--model={model}")
+        if effort:
+            parts.append(f"--effort={effort}")
+        if provider_session_id:
+            parts.extend(["--resume", provider_session_id])
+        return " ".join(parts)
     if harness_id == "opencode":
-        return f"opencode -s {provider_session_id}" if provider_session_id else "opencode"
+        parts = ["opencode"]
+        if model:
+            parts.extend(["-m", model])
+        if provider_session_id:
+            parts.extend(["-s", provider_session_id])
+        return " ".join(parts)
     raise ValueError(f"{harness_id} does not support CLI terminal fallback.")
 
 
@@ -678,18 +839,129 @@ async def stream_harness_turn(
     provider_session_id: str | None,
     model: str | None,
     handle: ChatRunHandle,
+    permission_mode: str = "auto",
+    effort: str | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     if harness_id == "claude":
-        async for evt in stream_claude_turn(prompt, workspace, provider_session_id, model, handle):
+        async for evt in stream_claude_turn(prompt, workspace, provider_session_id, model, effort, permission_mode, handle):
             yield evt
     elif harness_id == "codex":
-        async for evt in stream_codex_turn(prompt, workspace, provider_session_id, model, handle):
+        async for evt in stream_codex_turn(prompt, workspace, provider_session_id, model, effort, permission_mode, handle):
             yield evt
     elif harness_id == "antigravity":
-        async for evt in stream_antigravity_turn(prompt, workspace, provider_session_id, model, handle):
+        async for evt in stream_antigravity_turn(prompt, workspace, provider_session_id, model, effort, permission_mode, handle):
             yield evt
     elif harness_id == "opencode":
-        async for evt in stream_opencode_turn(prompt, workspace, provider_session_id, model, handle):
+        async for evt in stream_opencode_turn(prompt, workspace, provider_session_id, model, effort, permission_mode, handle):
             yield evt
     else:
         yield {"type": "error", "message": f"Unsupported harness for chat: {harness_id}"}
+
+
+_MODEL_CACHE: tuple[float, dict[str, list[dict[str, str]]]] | None = None
+
+
+def discover_harness_models(force_refresh: bool = False) -> dict[str, list[dict[str, str]]]:
+    """Discover real available models per harness (cached for 5 minutes)."""
+    global _MODEL_CACHE
+    now = time.time()
+    if not force_refresh and _MODEL_CACHE is not None and (now - _MODEL_CACHE[0]) < 300:
+        return _MODEL_CACHE[1]
+
+    home = Path.home()
+    env = _clean_shell_env()
+    catalog: dict[str, list[dict[str, str]]] = {
+        "claude": [],
+        "codex": [],
+        "antigravity": [],
+        "opencode": [],
+    }
+
+    # 1. Claude: read configured default from ~/.claude/settings.json + standard aliases
+    claude_seen: set[str] = set()
+    claude_cfg = home / ".claude" / "settings.json"
+    if claude_cfg.is_file():
+        try:
+            cfg = json.loads(claude_cfg.read_text(encoding="utf-8"))
+            m = str(cfg.get("model") or "").strip()
+            if m and m not in claude_seen:
+                claude_seen.add(m)
+                catalog["claude"].append({"id": m, "label": f"{m} (configured)"})
+        except Exception:
+            pass
+    for mid, label in [
+        ("opus", "Claude Opus (latest)"),
+        ("sonnet", "Claude Sonnet (latest)"),
+        ("haiku", "Claude Haiku (latest)"),
+    ]:
+        if mid not in claude_seen:
+            claude_seen.add(mid)
+            catalog["claude"].append({"id": mid, "label": label})
+
+    # 2. Codex: read configured model + NUX models from ~/.codex/config.toml
+    codex_seen: set[str] = set()
+    codex_cfg = home / ".codex" / "config.toml"
+    if codex_cfg.is_file():
+        try:
+            raw = codex_cfg.read_text(encoding="utf-8", errors="replace")
+            m_match = re.search(r'^\s*model\s*=\s*"([^"]+)"', raw, re.MULTILINE)
+            if m_match:
+                cm = m_match.group(1).strip()
+                if cm and cm not in codex_seen:
+                    codex_seen.add(cm)
+                    catalog["codex"].append({"id": cm, "label": f"{cm} (configured)"})
+            for extra in re.findall(r'"(gpt-[^"]+)"\s*=\s*\d+', raw):
+                if extra not in codex_seen:
+                    codex_seen.add(extra)
+                    catalog["codex"].append({"id": extra, "label": extra})
+        except Exception:
+            pass
+    for mid in ("gpt-5.4", "o3", "o4-mini"):
+        if mid not in codex_seen:
+            codex_seen.add(mid)
+            catalog["codex"].append({"id": mid, "label": mid})
+
+    # 3. Antigravity: query `agy models`
+    agy_bin = shutil.which("agy")
+    if agy_bin:
+        try:
+            res = subprocess.run(
+                [agy_bin, "models"],
+                capture_output=True,
+                text=True,
+                timeout=6,
+                env=env,
+                close_fds=True,
+            )
+            if res.returncode == 0:
+                for line in res.stdout.splitlines():
+                    if "\t" in line:
+                        mid, label = line.split("\t", 1)
+                        mid, label = mid.strip(), label.strip()
+                        if mid:
+                            catalog["antigravity"].append({"id": mid, "label": label or mid})
+        except Exception:
+            pass
+
+    # 4. OpenCode: query `opencode models`
+    oc_bin = shutil.which("opencode")
+    if oc_bin:
+        try:
+            res = subprocess.run(
+                [oc_bin, "models"],
+                capture_output=True,
+                text=True,
+                timeout=6,
+                env=env,
+                close_fds=True,
+            )
+            if res.returncode == 0:
+                for line in res.stdout.splitlines():
+                    mid = line.strip()
+                    if "/" in mid and " " not in mid:
+                        catalog["opencode"].append({"id": mid, "label": mid})
+        except Exception:
+            pass
+
+    _MODEL_CACHE = (now, catalog)
+    return catalog

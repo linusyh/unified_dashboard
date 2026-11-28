@@ -19,6 +19,7 @@ frontend/dist/
 *.sqlite
 *.db
 .comments/
+docs/
 
 # OS / Editor
 .DS_Store

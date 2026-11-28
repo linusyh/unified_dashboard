@@ -1,25 +1,60 @@
 import {
+  Archive,
+  ArchiveRestore,
+  ArrowLeft,
+  AtSign,
   Bot,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Copy,
+  Cpu,
   FolderOpen,
+  Gauge,
+  GitFork,
+  GripVertical,
+  History,
+  Hourglass,
+  Layers,
+  Link2,
   Loader2,
   MessageSquarePlus,
-  PanelLeft,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Pencil,
   RefreshCw,
   Send,
+  Shield,
   Square,
   Terminal,
   Trash2,
   User,
   Wrench,
+  X,
   XCircle,
 } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
-import { api, wsUrl } from '../api/client'
-import type { ChatMessage, ChatThread, ChatToolEvent, HarnessStatus } from '../types/api'
+import { memo, useEffect, useRef, useState } from 'react'
+import { api, errorText, wsUrl } from '../api/client'
+import type {
+  ChatEngine,
+  ChatMessage,
+  ChatModelOption,
+  ChatThread,
+  ChatToolEvent,
+  EngineCapabilities,
+  HarnessStatus,
+  PendingPermission,
+} from '../types/api'
+import {
+  EngineToggle,
+  LiveBadge,
+  PermissionCard,
+  type PermissionCardState,
+  ResumeSessionPicker,
+} from './LiveEngineParts'
 import { MarkdownMessage } from './MarkdownMessage'
+import { HarnessIcon } from './HarnessIcon'
 
 interface ChatViewProps {
   harnesses: HarnessStatus[]
@@ -35,6 +70,70 @@ const HARNESS_BADGE: Record<string, string> = {
   codex: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
   antigravity: 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30',
   opencode: 'bg-violet-500/15 text-violet-300 border-violet-500/30',
+}
+
+// Live-thread terminal handoffs ('shared': the terminal attached to the same live writer;
+// 'owned': the terminal now holds the session until the next chat send). Module-level so the
+// note survives ChatView unmounting while the user is on the Terminal tab.
+const terminalHandoffs = new Map<string, 'shared' | 'owned'>()
+
+// Desktop thread-list collapse state, remembered across reloads.
+const LIST_COLLAPSED_KEY = 'aod.chat.threadListCollapsed'
+
+function readListCollapsed(): boolean {
+  try {
+    return window.localStorage.getItem(LIST_COLLAPSED_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+function writeListCollapsed(collapsed: boolean) {
+  try {
+    window.localStorage.setItem(LIST_COLLAPSED_KEY, collapsed ? '1' : '0')
+  } catch {
+    // storage unavailable (private mode, quota): the state just won't persist
+  }
+}
+
+const FOCUS_RING = 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500/60'
+
+// Chat header actions share one look so none reads as dimmed or disabled by accident.
+const HEADER_BTN_BASE = `inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${FOCUS_RING}`
+const HEADER_BTN = `${HEADER_BTN_BASE} bg-slate-900 hover:bg-slate-800 border-slate-800 text-slate-300 hover:text-slate-100 disabled:opacity-60 disabled:cursor-not-allowed`
+
+/** The assistant message a sync snapshot's pending permissions belong to (the streaming one). */
+function pendingPermissionTarget(msgs: ChatMessage[]): string | null {
+  for (let i = msgs.length - 1; i >= 0; i -= 1) {
+    if (msgs[i].role === 'assistant' && msgs[i].status === 'streaming') return msgs[i].id
+  }
+  const last = msgs[msgs.length - 1]
+  return last && last.role === 'assistant' ? last.id : null
+}
+
+/** Rebuild permission cards from a snapshot: keep resolved cards for messages still shown,
+ * replace pending ones with exactly what the server says is pending. */
+function permissionsFromSnapshot(
+  prev: Record<string, PermissionCardState[]>,
+  msgs: ChatMessage[],
+  pending: PendingPermission[] | undefined,
+): Record<string, PermissionCardState[]> {
+  const ids = new Set(msgs.map((m) => m.id))
+  const pendingIds = new Set((pending ?? []).map((p) => p.request_id))
+  const next: Record<string, PermissionCardState[]> = {}
+  for (const [mid, cards] of Object.entries(prev)) {
+    if (!ids.has(mid)) continue
+    const kept = cards
+      .filter((c) => !pendingIds.has(c.request_id))
+      // A prompt that was pending before but no longer is got answered elsewhere (or the turn moved on).
+      .map((c) => (c.decision ? c : { ...c, decision: 'expired', sending: null }))
+    if (kept.length > 0) next[mid] = kept
+  }
+  const target = pendingPermissionTarget(msgs)
+  if (target && pending && pending.length > 0) {
+    next[target] = [...(next[target] ?? []), ...pending.map((p) => ({ ...p, decision: null, sending: null }))]
+  }
+  return next
 }
 
 function shortHarnessLabel(id: string): string {
@@ -97,14 +196,22 @@ function ReasoningBlock({ text }: { text: string }) {
   )
 }
 
-function MessageContent({ content, role }: { content: string; role: 'user' | 'assistant' }) {
+function MessageContent({
+  content,
+  role,
+  streaming,
+}: {
+  content: string
+  role: 'user' | 'assistant'
+  streaming: boolean
+}) {
   if (role === 'user') {
     return <div className="text-sm leading-relaxed text-slate-100 whitespace-pre-wrap break-words">{content}</div>
   }
-  return <MarkdownMessage content={content} />
+  return <MarkdownMessage content={content} streaming={streaming} />
 }
 
-export function ChatView({
+export const ChatView = memo(function ChatView({
   harnesses,
   threads,
   activeThreadId,
@@ -114,12 +221,20 @@ export function ChatView({
 }: ChatViewProps) {
   const [filterHarness, setFilterHarness] = useState<string>('all')
   const [showNewForm, setShowNewForm] = useState(false)
-  const [showMobileList, setShowMobileList] = useState(false)
+  // Below lg the thread list and the conversation each take the full page; this picks which.
+  const [showMobileList, setShowMobileList] = useState(() => !activeThreadId)
+  const [listCollapsed, setListCollapsed] = useState(readListCollapsed)
 
   const [newHarness, setNewHarness] = useState<string>('claude')
   const [newWorkspace, setNewWorkspace] = useState<string>('/home/leenux/work/personal_dashboard')
   const [newModel, setNewModel] = useState<string>('')
   const [creating, setCreating] = useState(false)
+  const [newEngine, setNewEngine] = useState<ChatEngine>('legacy')
+  const [engines, setEngines] = useState<Record<string, EngineCapabilities>>({})
+  const [permCards, setPermCards] = useState<Record<string, PermissionCardState[]>>({})
+  const [showResumePicker, setShowResumePicker] = useState(false)
+  const [switchingEngine, setSwitchingEngine] = useState(false)
+  const [handoffMode, setHandoffMode] = useState<'shared' | 'owned' | null>(null)
 
   const [thread, setThread] = useState<ChatThread | null>(null)
   const [messages, setMessages] = useState<ChatMessage[]>([])
@@ -129,11 +244,127 @@ export function ChatView({
   const [error, setError] = useState<string | null>(null)
   const [droppingTerminal, setDroppingTerminal] = useState(false)
   const [syncing, setSyncing] = useState(false)
+  const [attachedContextIds, setAttachedContextIds] = useState<string[]>([])
+  const [dragOverChat, setDragOverChat] = useState(false)
+  const [showContextPicker, setShowContextPicker] = useState(false)
+  const [copiedAction, setCopiedAction] = useState<string | null>(null)
+  const [openMenu, setOpenMenu] = useState<{ msgId: string; kind: 'copy' | 'fork' } | null>(null)
+  const [forkingMsgId, setForkingMsgId] = useState<string | null>(null)
+
+  // Archive, inline rename, and live model/effort catalog state
+  const [showArchived, setShowArchived] = useState(false)
+  const [renamingThreadId, setRenamingThreadId] = useState<string | null>(null)
+  const [renameDraft, setRenameDraft] = useState('')
+  const [renamingHeader, setRenamingHeader] = useState(false)
+  const [headerRenameDraft, setHeaderRenameDraft] = useState('')
+  const [modelCatalog, setModelCatalog] = useState<Record<string, ChatModelOption[]>>({})
+  const [customModelMode, setCustomModelMode] = useState(false)
+  const [customModelDraft, setCustomModelDraft] = useState('')
+
+  useEffect(() => {
+    api
+      .chatModels()
+      .then((res) => setModelCatalog(res.models ?? {}))
+      .catch(() => {})
+    api
+      .chatEngines()
+      .then((res) => setEngines(res.engines ?? {}))
+      .catch(() => {})
+  }, [])
+
+  // New threads default to Live whenever the chosen harness has a live engine.
+  useEffect(() => {
+    setNewEngine(engines[newHarness] ? 'live' : 'legacy')
+  }, [newHarness, engines])
+
+  useEffect(() => {
+    setHandoffMode(activeThreadId ? terminalHandoffs.get(activeThreadId) ?? null : null)
+  }, [activeThreadId])
+
+  // Mobile: explicit opens (list, new chat, resume) switch to the conversation themselves; a
+  // cleared selection falls back to the list. Other selection changes (archive/delete picking a
+  // neighbour) leave the current page alone so the list doesn't jump away mid-tidy.
+  useEffect(() => {
+    if (!activeThreadId) setShowMobileList(true)
+  }, [activeThreadId])
+
+  const setCollapsed = (value: boolean) => {
+    setListCollapsed(value)
+    writeListCollapsed(value)
+  }
+
+  useEffect(() => {
+    setRenamingHeader(false)
+    setCustomModelMode(false)
+  }, [activeThreadId])
+
+  useEffect(() => {
+    if (!openMenu) return
+    const onDocDown = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null
+      if (target?.closest('[data-msg-menu-root="true"]')) return
+      setOpenMenu(null)
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpenMenu(null)
+    }
+    document.addEventListener('mousedown', onDocDown)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('mousedown', onDocDown)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [openMenu])
+
+  const copyMessageRef = (msgId: string, mode: 'message' | 'context' | 'text', rawText?: string) => {
+    if (!activeThreadId) return
+    const payload =
+      mode === 'text'
+        ? rawText || ''
+        : `@ref(thread=${activeThreadId}, msg=${msgId}, mode=${mode})`
+    navigator.clipboard.writeText(payload)
+    const key = `${msgId}:${mode}`
+    setCopiedAction(key)
+    setOpenMenu(null)
+    window.setTimeout(() => setCopiedAction((cur) => (cur === key ? null : cur)), 1600)
+  }
+
+  const handleForkFromMessage = async (msgId: string, targetHarness?: string) => {
+    if (!activeThreadId || forkingMsgId) return
+    setForkingMsgId(msgId)
+    setOpenMenu(null)
+    setError(null)
+    try {
+      const res = await api.forkChatThread(activeThreadId, {
+        message_id: msgId,
+        harness_id: targetHarness,
+      })
+      await onRefreshThreads()
+      onSelectThread(res.thread.id)
+    } catch (err) {
+      setError(errorText(err))
+    } finally {
+      setForkingMsgId(null)
+    }
+  }
+
+  const pastedRefCount = (prompt.match(/@ref\(\s*thread=[a-zA-Z0-9_-]+\s*,\s*msg=[a-zA-Z0-9_-]+(?:\s*,\s*mode=(?:message|context))?\s*\)/g) ?? []).length
 
   const wsRef = useRef<WebSocket | null>(null)
   const endRef = useRef<HTMLDivElement | null>(null)
+  const threadCacheRef = useRef<Map<string, ChatThread>>(new Map())
+  const threadsRef = useRef(threads)
+  threadsRef.current = threads
   const refreshThreadsRef = useRef(onRefreshThreads)
   refreshThreadsRef.current = onRefreshThreads
+  const [loadingThread, setLoadingThread] = useState(false)
+
+  // Keep local thread cache updated as streaming messages arrive
+  useEffect(() => {
+    if (thread && activeThreadId === thread.id) {
+      threadCacheRef.current.set(thread.id, { ...thread, messages })
+    }
+  }, [thread, messages, activeThreadId])
 
   useEffect(() => {
     if (!activeThreadId) {
@@ -141,34 +372,102 @@ export function ChatView({
       setMessages([])
       setRunning(false)
       setWsReady(false)
+      setLoadingThread(false)
       return
     }
 
     let cancelled = false
+    const controller = new AbortController()
     setError(null)
+    setOpenMenu(null)
+    setPermCards({})
+
+    // Immediately switch header & cached messages (0 ms perceived latency)
+    const cached = threadCacheRef.current.get(activeThreadId)
+    if (cached) {
+      setThread(cached)
+      setMessages(cached.messages ?? [])
+      setRunning(cached.status === 'running')
+      setLoadingThread(false)
+    } else {
+      const meta = threadsRef.current.find((t) => t.id === activeThreadId) ?? null
+      setThread(meta)
+      setMessages([])
+      setRunning(meta?.status === 'running')
+      setLoadingThread(true)
+    }
+
+    // The WebSocket `sync` frame is the authoritative snapshot (taken atomically with the
+    // stream subscription). The HTTP fetch is only a first-paint fallback: once a `sync`
+    // has landed, a late HTTP response would be older and wipe deltas applied since.
+    let gotSync = false
 
     api
-      .getChatThread(activeThreadId)
+      .getChatThread(activeThreadId, controller.signal)
       .then((res) => {
-        if (cancelled) return
+        if (cancelled || gotSync) return
+        threadCacheRef.current.set(activeThreadId, res.thread)
         setThread(res.thread)
         setMessages(res.thread.messages ?? [])
         setRunning(res.thread.status === 'running')
+        setLoadingThread(false)
+        requestAnimationFrame(() => endRef.current?.scrollIntoView({ behavior: 'auto' }))
       })
       .catch((err) => {
-        if (!cancelled) setError(err instanceof Error ? err.message : String(err))
+        if (cancelled || gotSync || (err instanceof DOMException && err.name === 'AbortError')) return
+        setLoadingThread(false)
+        setError(errorText(err))
       })
 
-    const socket = new WebSocket(wsUrl(`/ws/chat/${encodeURIComponent(activeThreadId)}`))
-    wsRef.current = socket
-    socket.onopen = () => setWsReady(true)
-    socket.onclose = () => setWsReady(false)
+    let socket: WebSocket | null = null
+    let retryTimer: number | undefined
+    let retryDelay = 500
 
-    socket.onmessage = (evt) => {
+    // Turns run server-side regardless of this socket, so if it drops (laptop sleep,
+    // Tailscale blip, backend reload) reconnect and let the fresh `sync` frame catch us up.
+    const connect = () => {
+      const sock = new WebSocket(wsUrl(`/ws/chat/${encodeURIComponent(activeThreadId)}`))
+      socket = sock
+      wsRef.current = sock
+      sock.onopen = () => {
+        if (cancelled) return
+        retryDelay = 500
+        setWsReady(true)
+      }
+      sock.onclose = () => {
+        if (cancelled || socket !== sock) return
+        setWsReady(false)
+        retryTimer = window.setTimeout(connect, retryDelay)
+        retryDelay = Math.min(retryDelay * 2, 5000)
+      }
+      sock.onmessage = handleFrame
+    }
+
+    const handleFrame = (evt: MessageEvent) => {
+      if (cancelled) return
       try {
         const data = JSON.parse(String(evt.data))
-        if (data.type === 'turn_started') {
+        if (data.type === 'sync') {
+          const firstSync = !gotSync
+          gotSync = true
+          threadCacheRef.current.set(activeThreadId, data.thread)
+          setThread(data.thread)
+          setMessages(data.thread.messages ?? [])
+          setRunning(data.thread.status === 'running')
+          setLoadingThread(false)
+          setPermCards((prev) =>
+            permissionsFromSnapshot(prev, data.thread.messages ?? [], data.thread.pending_permissions),
+          )
+          if (firstSync) {
+            requestAnimationFrame(() => endRef.current?.scrollIntoView({ behavior: 'auto' }))
+          }
+        } else if (data.type === 'turn_started') {
           setRunning(true)
+          // A chat send reclaims an owned session from the terminal.
+          if (terminalHandoffs.get(activeThreadId) === 'owned') {
+            terminalHandoffs.delete(activeThreadId)
+            setHandoffMode(null)
+          }
           setMessages((prev) => {
             if (prev.some((m) => m.id === data.assistant_message.id)) return prev
             return [...prev, data.user_message, data.assistant_message]
@@ -204,7 +503,42 @@ export function ChatView({
                 : m,
             ),
           )
+        } else if (data.type === 'permission_request') {
+          const card: PermissionCardState = {
+            request_id: data.request_id,
+            tool: data.tool,
+            summary: data.summary ?? '',
+            options: Array.isArray(data.options) && data.options.length > 0 ? data.options : ['allow_once', 'deny'],
+            decision: null,
+            sending: null,
+          }
+          setPermCards((prev) => {
+            const list = prev[data.message_id] ?? []
+            if (list.some((c) => c.request_id === card.request_id)) return prev
+            return { ...prev, [data.message_id]: [...list, card] }
+          })
+        } else if (data.type === 'permission_resolved') {
+          setPermCards((prev) => {
+            const next: Record<string, PermissionCardState[]> = {}
+            for (const [mid, cards] of Object.entries(prev)) {
+              next[mid] = cards.map((c) =>
+                c.request_id === data.request_id
+                  ? { ...c, decision: String(data.decision ?? 'resolved'), sending: null }
+                  : c,
+              )
+            }
+            return next
+          })
         } else if (data.type === 'error') {
+          // An error after answering a prompt (e.g. it was already answered elsewhere) unlocks its buttons.
+          setPermCards((prev) => {
+            if (!Object.values(prev).some((cards) => cards.some((c) => c.sending))) return prev
+            const next: Record<string, PermissionCardState[]> = {}
+            for (const [mid, cards] of Object.entries(prev)) {
+              next[mid] = cards.map((c) => (c.sending ? { ...c, sending: null } : c))
+            }
+            return next
+          })
           if (data.message_id) {
             setMessages((prev) =>
               prev.map((m) =>
@@ -219,6 +553,14 @@ export function ChatView({
           setMessages((prev) =>
             prev.map((m) => (m.id === data.message_id ? { ...m, status: data.status } : m)),
           )
+          setPermCards((prev) => {
+            const cards = prev[data.message_id]
+            if (!cards || cards.every((c) => c.decision)) return prev
+            return {
+              ...prev,
+              [data.message_id]: cards.map((c) => (c.decision ? c : { ...c, decision: 'expired', sending: null })),
+            }
+          })
           if (data.thread) {
             setThread((prev) => (prev ? { ...prev, ...data.thread } : data.thread))
           }
@@ -229,10 +571,16 @@ export function ChatView({
       }
     }
 
+    connect()
+
     return () => {
       cancelled = true
-      socket.close()
-      wsRef.current = null
+      controller.abort()
+      window.clearTimeout(retryTimer)
+      socket?.close()
+      if (wsRef.current === socket) {
+        wsRef.current = null
+      }
     }
   }, [activeThreadId])
 
@@ -246,15 +594,17 @@ export function ChatView({
       setMessages(res.thread.messages ?? [])
       setRunning(res.thread.status === 'running')
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      setError(errorText(err))
     } finally {
       setSyncing(false)
     }
   }
 
   useEffect(() => {
-    endRef.current?.scrollIntoView({ behavior: 'smooth' })
-  }, [messages])
+    if (running) {
+      endRef.current?.scrollIntoView({ behavior: 'auto' })
+    }
+  }, [messages, running])
 
   const handleCreateThread = async () => {
     setCreating(true)
@@ -264,13 +614,14 @@ export function ChatView({
         harness_id: newHarness,
         workspace_path: newWorkspace.trim() || undefined,
         model: newModel.trim() || undefined,
+        engine: newEngine,
       })
       await onRefreshThreads()
       onSelectThread(res.thread.id)
       setShowNewForm(false)
       setShowMobileList(false)
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      setError(errorText(err))
     } finally {
       setCreating(false)
     }
@@ -284,16 +635,127 @@ export function ChatView({
       }
       await onRefreshThreads()
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      setError(errorText(err))
     }
+  }
+
+  const handleToggleArchive = async (target: ChatThread) => {
+    const nextArchived = !target.archived
+    setError(null)
+    try {
+      const res = await api.updateChatThread(target.id, { archived: nextArchived })
+      if (thread?.id === target.id) {
+        setThread((prev) => (prev ? { ...prev, archived: res.thread.archived } : prev))
+      }
+      await onRefreshThreads()
+      if (nextArchived && activeThreadId === target.id && !showArchived) {
+        const nextActive = threads.find((t) => t.id !== target.id && !t.archived)
+        onSelectThread(nextActive?.id ?? null)
+      }
+    } catch (err) {
+      setError(errorText(err))
+    }
+  }
+
+  const commitRename = async (id: string, nextTitle: string) => {
+    const clean = nextTitle.trim()
+    setRenamingThreadId(null)
+    setRenamingHeader(false)
+    if (!clean) return
+    setError(null)
+    try {
+      const res = await api.updateChatThread(id, { title: clean })
+      if (thread?.id === id) {
+        setThread((prev) => (prev ? { ...prev, title: res.thread.title } : prev))
+      }
+      await onRefreshThreads()
+    } catch (err) {
+      setError(errorText(err))
+    }
+  }
+
+  const updateActiveThreadSettings = async (patch: {
+    model?: string | null
+    effort?: string | null
+    permission_mode?: string
+  }) => {
+    if (!thread) return
+    setError(null)
+    try {
+      const res = await api.updateChatThread(thread.id, patch)
+      setThread((prev) =>
+        prev
+          ? {
+              ...prev,
+              model: res.thread.model,
+              effort: res.thread.effort,
+              permission_mode: res.thread.permission_mode,
+            }
+          : prev,
+      )
+      await onRefreshThreads()
+    } catch (err) {
+      setError(errorText(err))
+    }
+  }
+
+  const handleSwitchEngine = async (next: ChatEngine) => {
+    if (!thread || switchingEngine) return
+    setSwitchingEngine(true)
+    setError(null)
+    try {
+      const res = await api.updateChatThread(thread.id, { engine: next })
+      setThread((prev) => (prev ? { ...prev, engine: res.thread.engine ?? next } : prev))
+      await onRefreshThreads()
+    } catch (err) {
+      setError(errorText(err))
+    } finally {
+      setSwitchingEngine(false)
+    }
+  }
+
+  const answerPermission = (requestId: string, decision: string) => {
+    const sock = wsRef.current
+    if (!sock || sock.readyState !== WebSocket.OPEN) {
+      setError('Not connected to the chat stream; the prompt will reappear once it reconnects.')
+      return
+    }
+    sock.send(JSON.stringify({ type: 'permission', request_id: requestId, decision }))
+    setPermCards((prev) => {
+      const next: Record<string, PermissionCardState[]> = {}
+      for (const [mid, cards] of Object.entries(prev)) {
+        next[mid] = cards.map((c) => (c.request_id === requestId ? { ...c, sending: decision } : c))
+      }
+      return next
+    })
+  }
+
+  const handleResumeAdopted = async (threadId: string) => {
+    await onRefreshThreads()
+    onSelectThread(threadId)
+    setShowMobileList(false)
   }
 
   const sendPrompt = () => {
     const trimmed = prompt.trim()
     if (!trimmed || running || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return
     setError(null)
-    wsRef.current.send(JSON.stringify({ type: 'send', prompt: trimmed }))
+    wsRef.current.send(
+      JSON.stringify({
+        type: 'send',
+        prompt: trimmed,
+        context_thread_ids: attachedContextIds,
+      }),
+    )
     setPrompt('')
+    setAttachedContextIds([])
+    setShowContextPicker(false)
+  }
+
+  const attachContextThread = (tid: string) => {
+    if (!tid || tid === activeThreadId) return
+    setAttachedContextIds((prev) => (prev.includes(tid) ? prev : [...prev, tid]))
+    setShowContextPicker(false)
   }
 
   const cancelTurn = () => {
@@ -310,27 +772,104 @@ export function ChatView({
     setError(null)
     try {
       const res = await api.dropThreadToTerminal(thread.id)
+      if (thread.engine === 'live') {
+        const mode = res.shared_terminal ? 'shared' : 'owned'
+        terminalHandoffs.set(thread.id, mode)
+        setHandoffMode(mode)
+      }
       onAttachTerminalSession(res.session.name)
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      setError(errorText(err))
     } finally {
       setDroppingTerminal(false)
     }
   }
 
-  const filteredThreads =
-    filterHarness === 'all' ? threads : threads.filter((t) => t.harness_id === filterHarness)
+  const threadIsLive = thread?.engine === 'live'
+  const threadEngineCaps = thread ? engines[thread.harness_id] : undefined
+  // Shared live engines can attach a terminal to the running writer mid-turn; others cannot.
+  const terminalMidTurnOk = Boolean(threadIsLive && threadEngineCaps?.shared_terminal)
+  // Dropping to the terminal now would give the session a second writer.
+  const terminalBlocked = running && !terminalMidTurnOk
+
+  const activeThreadsCount = threads.filter((t) => !t.archived).length
+  const archivedThreadsCount = threads.filter((t) => Boolean(t.archived)).length
+  const filteredThreads = threads.filter((t) => {
+    if (Boolean(t.archived) !== showArchived) return false
+    if (filterHarness !== 'all' && t.harness_id !== filterHarness) return false
+    return true
+  })
+
+  const openThread = (id: string) => {
+    onSelectThread(id)
+    setShowMobileList(false)
+  }
+
+  const startNewChat = () => {
+    setShowNewForm(true)
+    setShowMobileList(true)
+    setCollapsed(false)
+  }
+
+  // Desktop-only slim rail shown while the thread list is collapsed.
+  const threadRail = (
+    <div className="flex flex-col items-center gap-1.5 h-full w-12 shrink-0 py-3 bg-slate-900/60 border-r border-slate-800/80">
+      <button
+        onClick={() => setCollapsed(false)}
+        title="Expand thread list"
+        aria-label="Expand thread list"
+        aria-expanded={false}
+        aria-controls="chat-thread-list"
+        className={`rounded-lg p-2 text-slate-400 hover:bg-slate-800 hover:text-slate-100 transition-colors ${FOCUS_RING}`}
+      >
+        <PanelLeftOpen className="h-4 w-4" />
+      </button>
+      <button
+        onClick={startNewChat}
+        title="New Agent Chat"
+        aria-label="New Agent Chat"
+        className={`rounded-lg p-2 bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 text-cyan-200 transition-colors ${FOCUS_RING}`}
+      >
+        <MessageSquarePlus className="h-4 w-4" />
+      </button>
+    </div>
+  )
 
   const threadSidebar = (
-    <div className="flex flex-col h-full bg-slate-900/60 border-r border-slate-800/80 w-72 shrink-0">
+    <div
+      id="chat-thread-list"
+      className="flex flex-col h-full w-full lg:w-72 shrink-0 bg-slate-900/60 lg:border-r border-slate-800/80"
+    >
       <div className="p-3 border-b border-slate-800/80 space-y-2.5">
-        <button
-          onClick={() => setShowNewForm((v) => !v)}
-          className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 px-3 py-2 text-xs font-medium text-cyan-200 transition-colors"
-        >
-          <MessageSquarePlus className="h-3.5 w-3.5" />
-          New Agent Chat
-        </button>
+        <div className="flex gap-1.5">
+          <button
+            onClick={() => setShowNewForm((v) => !v)}
+            aria-expanded={showNewForm}
+            className={`flex-1 inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 px-3 py-2 text-xs font-medium text-cyan-200 transition-colors ${FOCUS_RING}`}
+          >
+            <MessageSquarePlus className="h-3.5 w-3.5" />
+            New Agent Chat
+          </button>
+          <button
+            onClick={() => setShowResumePicker(true)}
+            title="Resume session: pick up a session started in a harness CLI (or elsewhere)"
+            aria-label="Resume session"
+            className={`inline-flex items-center justify-center gap-1 whitespace-nowrap rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 px-2.5 py-2 text-xs font-medium text-slate-300 transition-colors ${FOCUS_RING}`}
+          >
+            <History className="h-3.5 w-3.5 text-cyan-400" />
+            Resume
+          </button>
+          <button
+            onClick={() => setCollapsed(true)}
+            title="Collapse thread list"
+            aria-label="Collapse thread list"
+            aria-expanded={true}
+            aria-controls="chat-thread-list"
+            className={`hidden lg:inline-flex items-center justify-center rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 px-2 py-2 text-slate-400 hover:text-slate-100 transition-colors ${FOCUS_RING}`}
+          >
+            <PanelLeftClose className="h-3.5 w-3.5" />
+          </button>
+        </div>
 
         {showNewForm && (
           <div className="rounded-lg bg-slate-950 border border-slate-800 p-3 space-y-2.5 text-xs">
@@ -347,18 +886,20 @@ export function ChatView({
                     <button
                       key={hid}
                       onClick={() => setNewHarness(hid)}
-                      className={`rounded-md px-2 py-1.5 text-[11px] font-medium capitalize border transition-colors ${
+                      aria-pressed={selected}
+                      className={`inline-flex items-center gap-1.5 rounded-md px-2 py-1.5 text-[11px] font-medium capitalize border transition-colors ${
                         selected
                           ? 'bg-cyan-500/20 border-cyan-500/40 text-cyan-200'
                           : 'bg-slate-900 border-slate-800 text-slate-300 hover:bg-slate-800'
                       }`}
                     >
                       <span
-                        className={`inline-block h-1.5 w-1.5 rounded-full mr-1 ${
+                        className={`inline-block h-1.5 w-1.5 shrink-0 rounded-full ${
                           info?.authenticated ? 'bg-emerald-400' : 'bg-amber-400'
                         }`}
                       />
-                      {shortHarnessLabel(hid)}
+                      <HarnessIcon harness={hid} className="h-3.5 w-3.5" />
+                      <span className="truncate">{shortHarnessLabel(hid)}</span>
                     </button>
                   )
                 })}
@@ -368,6 +909,11 @@ export function ChatView({
             <div>
               <label className="text-[11px] text-slate-400 block mb-1">Workspace</label>
               <input
+                name="workspace-directory"
+                autoComplete="off"
+                data-1p-ignore="true"
+                data-lpignore="true"
+                data-form-type="other"
                 value={newWorkspace}
                 onChange={(e) => setNewWorkspace(e.target.value)}
                 className="w-full rounded-md bg-slate-900 border border-slate-800 px-2 py-1.5 text-xs font-mono text-slate-200 focus:outline-none focus:border-cyan-500"
@@ -375,8 +921,22 @@ export function ChatView({
             </div>
 
             <div>
+              <div className="text-[11px] text-slate-400 mb-1">Engine</div>
+              <EngineToggle
+                value={newEngine}
+                liveAvailable={Boolean(engines[newHarness])}
+                onChange={setNewEngine}
+              />
+            </div>
+
+            <div>
               <label className="text-[11px] text-slate-400 block mb-1">Model override (optional)</label>
               <input
+                name="model-override"
+                autoComplete="off"
+                data-1p-ignore="true"
+                data-lpignore="true"
+                data-form-type="other"
                 value={newModel}
                 onChange={(e) => setNewModel(e.target.value)}
                 placeholder="default"
@@ -399,65 +959,177 @@ export function ChatView({
             <button
               key={f}
               onClick={() => setFilterHarness(f)}
-              className={`rounded-md px-2 py-1 text-[11px] capitalize shrink-0 transition-colors ${
+              aria-pressed={filterHarness === f}
+              className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] capitalize shrink-0 transition-colors ${
                 filterHarness === f
                   ? 'bg-slate-800 text-slate-100 font-medium'
                   : 'text-slate-400 hover:text-slate-200'
               }`}
             >
+              {f !== 'all' && <HarnessIcon harness={f} />}
               {f === 'all' ? 'All' : shortHarnessLabel(f)}
             </button>
           ))}
+        </div>
+
+        {/* Active vs Archived toggle */}
+        <div className="grid grid-cols-2 gap-1 rounded-lg bg-slate-950/80 border border-slate-800/80 p-0.5 text-[11px]">
+          <button
+            onClick={() => setShowArchived(false)}
+            className={`rounded-md px-2 py-1 font-medium transition-colors ${
+              !showArchived ? 'bg-slate-800 text-slate-100' : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            Active ({activeThreadsCount})
+          </button>
+          <button
+            onClick={() => setShowArchived(true)}
+            className={`inline-flex items-center justify-center gap-1 rounded-md px-2 py-1 font-medium transition-colors ${
+              showArchived ? 'bg-slate-800 text-cyan-300' : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Archive className="h-3 w-3" />
+            Archived ({archivedThreadsCount})
+          </button>
         </div>
       </div>
 
       <div className="flex-1 overflow-y-auto p-2 space-y-1">
         {filteredThreads.length === 0 ? (
           <div className="p-4 text-center text-xs text-slate-500">
-            No threads yet. Click <strong>New Agent Chat</strong> to start talking to Claude, Codex, or Antigravity.
+            {showArchived
+              ? 'No archived threads yet.'
+              : 'No active threads yet. Click New Agent Chat to start talking to Claude, Codex, OpenCode, or Antigravity.'}
           </div>
         ) : (
           filteredThreads.map((t) => {
             const active = t.id === activeThreadId
+            const isRenamingThis = renamingThreadId === t.id
             return (
               <div
                 key={t.id}
+                role="button"
+                tabIndex={isRenamingThis ? -1 : 0}
+                aria-current={active ? 'true' : undefined}
                 onClick={() => {
-                  onSelectThread(t.id)
-                  setShowMobileList(false)
+                  if (isRenamingThis) return
+                  openThread(t.id)
                 }}
-                className={`group flex items-start justify-between gap-2 rounded-lg p-2.5 cursor-pointer border transition-colors ${
+                onKeyDown={(e) => {
+                  if (isRenamingThis || e.target !== e.currentTarget) return
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault()
+                    openThread(t.id)
+                  }
+                }}
+                title="Click to open · Drag the grip handle onto another chat to hand off context"
+                className={`group flex items-start justify-between gap-1.5 rounded-lg p-2.5 cursor-pointer border transition-colors select-none ${FOCUS_RING} ${
                   active
                     ? 'bg-cyan-500/10 border-cyan-500/30'
                     : 'bg-transparent border-transparent hover:bg-slate-800/50'
                 }`}
               >
+                <div
+                  draggable={!isRenamingThis}
+                  onClick={(e) => e.stopPropagation()}
+                  onDragStart={(e) => {
+                    e.dataTransfer.setData('text/aod-thread-id', t.id)
+                    e.dataTransfer.effectAllowed = 'copy'
+                  }}
+                  title="Drag onto another chat to attach context"
+                  className="mt-1 shrink-0 cursor-grab active:cursor-grabbing text-slate-600 hover:text-cyan-400"
+                >
+                  <GripVertical className="h-3.5 w-3.5" />
+                </div>
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-1.5">
                     <span
-                      className={`rounded px-1.5 py-0.5 text-[10px] font-medium uppercase border ${
+                      className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium uppercase border ${
                         HARNESS_BADGE[t.harness_id] ?? 'bg-slate-800 text-slate-300 border-slate-700'
                       }`}
                     >
+                      <HarnessIcon harness={t.harness_id} className="h-2.5 w-2.5" />
                       {shortHarnessLabel(t.harness_id)}
                     </span>
+                    {t.forked_from_thread_id && (
+                      <span
+                        title="Forked branch thread"
+                        className="inline-flex items-center gap-0.5 rounded bg-slate-800/80 border border-slate-700/70 px-1 py-0.5 text-[9px] text-slate-400"
+                      >
+                        <GitFork className="h-2.5 w-2.5" />
+                      </span>
+                    )}
+                    {t.engine === 'live' && <LiveBadge />}
                     {t.status === 'running' && (
                       <span className="h-1.5 w-1.5 rounded-full bg-cyan-400 animate-pulse" />
                     )}
                   </div>
-                  <div className="mt-1 text-xs font-medium text-slate-100 truncate">{t.title}</div>
+                  {isRenamingThis ? (
+                    <div
+                      className="mt-1 flex items-center gap-1"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <input
+                        autoFocus
+                        name="thread-title-rename"
+                        autoComplete="off"
+                        data-1p-ignore="true"
+                        data-lpignore="true"
+                        data-form-type="other"
+                        value={renameDraft}
+                        onChange={(e) => setRenameDraft(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') commitRename(t.id, renameDraft)
+                          if (e.key === 'Escape') setRenamingThreadId(null)
+                        }}
+                        onBlur={() => commitRename(t.id, renameDraft)}
+                        className="w-full min-w-0 rounded bg-slate-950 border border-cyan-500/60 px-1.5 py-0.5 text-xs text-slate-100 focus:outline-none"
+                      />
+                    </div>
+                  ) : (
+                    <div className="mt-1 text-xs font-medium text-slate-100 truncate">{t.title}</div>
+                  )}
                   <div className="text-[10px] font-mono text-slate-500 truncate">{t.workspace_path}</div>
                 </div>
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    handleDeleteThread(t.id)
-                  }}
-                  className="opacity-0 group-hover:opacity-100 text-slate-500 hover:text-rose-400 p-1"
-                  title="Delete thread"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
+                {!isRenamingThis && (
+                  <div className="flex items-center gap-0.5 lg:opacity-0 lg:group-hover:opacity-100 lg:group-focus-within:opacity-100 transition-opacity shrink-0">
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        setRenamingThreadId(t.id)
+                        setRenameDraft(t.title)
+                      }}
+                      className="text-slate-500 hover:text-cyan-300 p-1"
+                      title="Rename thread"
+                    >
+                      <Pencil className="h-3 w-3" />
+                    </button>
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        handleToggleArchive(t)
+                      }}
+                      className="text-slate-500 hover:text-amber-300 p-1"
+                      title={t.archived ? 'Unarchive thread' : 'Archive thread'}
+                    >
+                      {t.archived ? (
+                        <ArchiveRestore className="h-3.5 w-3.5" />
+                      ) : (
+                        <Archive className="h-3.5 w-3.5" />
+                      )}
+                    </button>
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        handleDeleteThread(t.id)
+                      }}
+                      className="text-slate-500 hover:text-rose-400 p-1"
+                      title="Delete thread"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                )}
               </div>
             )
           })
@@ -468,40 +1140,138 @@ export function ChatView({
 
   return (
     <div className="flex h-[calc(100vh-5.5rem)] md:h-[calc(100vh-3rem)] rounded-xl bg-slate-900/40 border border-slate-800/80 overflow-hidden relative">
-      {/* Desktop sidebar */}
-      <div className="hidden lg:block">{threadSidebar}</div>
-
-      {/* Mobile slide-over thread list */}
-      {showMobileList && (
-        <div className="fixed inset-0 z-40 flex lg:hidden">
-          <div className="fixed inset-0 bg-black/70" onClick={() => setShowMobileList(false)} />
-          <div className="relative z-10 h-full bg-slate-950">{threadSidebar}</div>
-        </div>
+      {showResumePicker && (
+        <ResumeSessionPicker
+          engines={engines}
+          harnessLabel={shortHarnessLabel}
+          harnessBadge={(hid) => HARNESS_BADGE[hid] ?? 'bg-slate-800 text-slate-300 border-slate-700'}
+          defaultWorkspace={newWorkspace.trim() || undefined}
+          onClose={() => setShowResumePicker(false)}
+          onOpenThread={openThread}
+          onAdopted={handleResumeAdopted}
+        />
       )}
 
-      {/* Main chat area */}
-      <div className="flex-1 flex flex-col min-w-0 bg-slate-950/60">
+      {/* Thread list: full page below lg (alternating with the conversation), a sidebar on
+          desktop that collapses to a slim rail. */}
+      <div
+        className={`${showMobileList ? 'flex' : 'hidden'} w-full min-w-0 lg:w-auto ${
+          listCollapsed ? 'lg:hidden' : 'lg:flex'
+        }`}
+      >
+        {threadSidebar}
+      </div>
+      {listCollapsed && <div className="hidden lg:flex">{threadRail}</div>}
+
+      {/* Main chat area (supports dropping thread cards for cross-harness context handoff) */}
+      <div
+        onDragOver={(e) => {
+          if (thread && e.dataTransfer.types.includes('text/aod-thread-id')) {
+            e.preventDefault()
+            setDragOverChat(true)
+          }
+        }}
+        onDragLeave={() => setDragOverChat(false)}
+        onDrop={(e) => {
+          e.preventDefault()
+          setDragOverChat(false)
+          const droppedId = e.dataTransfer.getData('text/aod-thread-id')
+          if (droppedId) attachContextThread(droppedId)
+        }}
+        className={`${showMobileList ? 'hidden' : 'flex'} lg:flex flex-1 flex-col min-w-0 bg-slate-950/60 relative`}
+      >
+        {dragOverChat && (
+          <div className="absolute inset-3 z-30 rounded-xl border-2 border-dashed border-cyan-400 bg-cyan-500/15 backdrop-blur-[1px] flex items-center justify-center pointer-events-none">
+            <div className="rounded-lg bg-slate-950/90 border border-cyan-400/50 px-4 py-2 text-xs font-semibold text-cyan-200 shadow-lg">
+              Drop thread here to attach its Cross-Harness Handoff Brief
+            </div>
+          </div>
+        )}
         {/* Header */}
-        <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-slate-800/80 bg-slate-900/70">
-          <div className="flex items-center gap-2.5 min-w-0">
+        <div className="border-b border-slate-800/80 bg-slate-900/70">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-3 sm:px-4 py-3">
+          <div className="flex items-center gap-2 sm:gap-2.5 min-w-0 flex-1 basis-56">
             <button
               onClick={() => setShowMobileList(true)}
-              className="lg:hidden rounded-md p-1.5 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
-              aria-label="Toggle threads"
+              className={`lg:hidden shrink-0 inline-flex items-center gap-1 rounded-lg border border-slate-800 bg-slate-900 hover:bg-slate-800 px-2 py-1.5 text-xs text-slate-300 hover:text-slate-100 transition-colors ${FOCUS_RING}`}
+              aria-label="Back to thread list"
+              title="Back to thread list"
             >
-              <PanelLeft className="h-4 w-4" />
+              <ArrowLeft className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Threads</span>
             </button>
             {thread ? (
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
                   <span
-                    className={`rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase border ${
+                    className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase border shrink-0 ${
                       HARNESS_BADGE[thread.harness_id] ?? 'bg-slate-800 text-slate-300 border-slate-700'
                     }`}
                   >
+                    <HarnessIcon harness={thread.harness_id} className="h-3 w-3" />
                     {thread.harness_id}
                   </span>
-                  <h2 className="text-sm font-semibold text-slate-100 truncate">{thread.title}</h2>
+                  {renamingHeader ? (
+                    <div className="flex items-center gap-1 min-w-0 flex-1">
+                      <input
+                        autoFocus
+                        name="chat-header-title-rename"
+                        autoComplete="off"
+                        data-1p-ignore="true"
+                        data-lpignore="true"
+                        data-form-type="other"
+                        value={headerRenameDraft}
+                        onChange={(e) => setHeaderRenameDraft(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') commitRename(thread.id, headerRenameDraft)
+                          if (e.key === 'Escape') setRenamingHeader(false)
+                        }}
+                        className="w-full max-w-md rounded-md bg-slate-950 border border-cyan-500/70 px-2 py-0.5 text-sm font-semibold text-slate-100 focus:outline-none"
+                      />
+                      <button
+                        onClick={() => commitRename(thread.id, headerRenameDraft)}
+                        className="rounded p-1 text-emerald-400 hover:bg-slate-800"
+                        title="Save title"
+                      >
+                        <Check className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        onClick={() => setRenamingHeader(false)}
+                        className="rounded p-1 text-slate-400 hover:bg-slate-800"
+                        title="Cancel"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="group/title flex items-center gap-1.5 min-w-0">
+                      <h2
+                        onDoubleClick={() => {
+                          setHeaderRenameDraft(thread.title)
+                          setRenamingHeader(true)
+                        }}
+                        title="Double-click or click pencil to rename"
+                        className="text-sm font-semibold text-slate-100 truncate cursor-text"
+                      >
+                        {thread.title}
+                      </h2>
+                      <button
+                        onClick={() => {
+                          setHeaderRenameDraft(thread.title)
+                          setRenamingHeader(true)
+                        }}
+                        title="Rename thread"
+                        className="rounded p-1 text-slate-500 hover:bg-slate-800 hover:text-cyan-300 transition-colors shrink-0"
+                      >
+                        <Pencil className="h-3 w-3" />
+                      </button>
+                      {thread.archived && (
+                        <span className="rounded bg-amber-500/15 border border-amber-500/35 px-1.5 py-0.5 text-[10px] font-medium text-amber-300 shrink-0">
+                          Archived
+                        </span>
+                      )}
+                    </div>
+                  )}
                 </div>
                 <div className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-slate-400 font-mono">
                   <span className="inline-flex items-center gap-1 truncate max-w-[260px]">
@@ -510,6 +1280,16 @@ export function ChatView({
                   </span>
                   {thread.provider_session_id && (
                     <span className="text-slate-500">sid: {thread.provider_session_id.slice(0, 12)}</span>
+                  )}
+                  {thread.forked_from_thread_id && (
+                    <button
+                      onClick={() => onSelectThread(thread.forked_from_thread_id ?? null)}
+                      title={`Jump to parent thread (${thread.forked_from_thread_id})`}
+                      className="inline-flex items-center gap-1 rounded bg-slate-800/90 hover:bg-slate-700 border border-slate-700/80 px-1.5 py-0.5 text-[10px] text-cyan-300 transition-colors"
+                    >
+                      <GitFork className="h-2.5 w-2.5" />
+                      Forked from {thread.forked_from_thread_id.slice(0, 8)}
+                    </button>
                   )}
                   {(thread.input_tokens > 0 || thread.output_tokens > 0) && (
                     <span className="tabular-nums text-slate-500">
@@ -525,32 +1305,131 @@ export function ChatView({
           </div>
 
           {thread && (
-            <div className="flex items-center gap-1.5 shrink-0">
+            <div className="ml-auto flex items-center gap-1.5 shrink-0">
+              {(threadIsLive || threadEngineCaps) && (
+                <EngineToggle
+                  value={threadIsLive ? 'live' : 'legacy'}
+                  liveAvailable={Boolean(threadEngineCaps)}
+                  disabled={running || switchingEngine}
+                  disabledReason={running ? "Can't switch engine while a turn is running" : 'Switching...'}
+                  onChange={handleSwitchEngine}
+                  size="xs"
+                />
+              )}
+              <button
+                onClick={() => handleToggleArchive(thread)}
+                className={HEADER_BTN}
+                title={thread.archived ? 'Restore thread from archive' : 'Archive this thread'}
+              >
+                {thread.archived ? (
+                  <ArchiveRestore className="h-3.5 w-3.5 text-amber-300" />
+                ) : (
+                  <Archive className="h-3.5 w-3.5 text-slate-400" />
+                )}
+                <span className="hidden md:inline">{thread.archived ? 'Unarchive' : 'Archive'}</span>
+              </button>
               <button
                 disabled={syncing}
                 onClick={handleSyncThread}
-                className="inline-flex items-center gap-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 px-2.5 py-1.5 text-xs text-slate-300 transition-colors disabled:opacity-50"
+                className={HEADER_BTN}
                 title="Sync messages from harness native transcript (includes turns sent in CLI terminal)"
               >
-                <RefreshCw className={`h-3.5 w-3.5 ${syncing ? 'animate-spin text-cyan-400' : ''}`} />
+                <RefreshCw className={`h-3.5 w-3.5 ${syncing ? 'animate-spin text-cyan-400' : 'text-slate-400'}`} />
                 <span className="hidden md:inline">Sync</span>
               </button>
               <button
-                disabled={droppingTerminal}
+                disabled={droppingTerminal || terminalBlocked}
                 onClick={handleDropToTerminal}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-100 transition-colors disabled:opacity-50"
-                title="Resume this exact session inside an interactive tmux terminal"
+                aria-label={running && terminalMidTurnOk ? 'Attach live terminal' : 'Drop to Terminal'}
+                aria-describedby={terminalBlocked ? 'drop-terminal-hint' : undefined}
+                className={
+                  terminalBlocked
+                    ? `${HEADER_BTN_BASE} border-dashed border-slate-700 bg-transparent text-slate-500 cursor-not-allowed`
+                    : running
+                      ? `${HEADER_BTN_BASE} bg-emerald-500/10 hover:bg-emerald-500/20 border-emerald-500/40 text-emerald-200 disabled:opacity-60`
+                      : HEADER_BTN
+                }
+                title={
+                  terminalMidTurnOk
+                    ? 'Attach an interactive tmux terminal to this same live session (chat and terminal share one writer).'
+                    : threadIsLive && !running
+                      ? 'Hand this live session to an interactive tmux terminal. Sending a message here takes it back.'
+                      : running
+                        ? 'A turn is still running. Wait for it to finish (or press Stop) before dropping to the terminal, or the session would get two writers.'
+                        : 'Resume this exact session inside an interactive tmux terminal. Sending from chat again closes the terminal CLI and imports its turns.'
+                }
               >
-                <Terminal className="h-3.5 w-3.5 text-cyan-400" />
-                <span className="hidden sm:inline">{droppingTerminal ? 'Opening...' : 'Drop to Terminal'}</span>
+                {terminalBlocked ? (
+                  <Hourglass className="h-3.5 w-3.5 text-slate-500" />
+                ) : (
+                  <Terminal className={`h-3.5 w-3.5 ${running ? 'text-emerald-300' : 'text-cyan-400'}`} />
+                )}
+                <span className="hidden sm:inline">
+                  {droppingTerminal ? 'Opening...' : running && terminalMidTurnOk ? 'Attach live' : 'Drop to Terminal'}
+                </span>
+                {running && terminalMidTurnOk && !droppingTerminal && (
+                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" aria-hidden="true" />
+                )}
               </button>
             </div>
           )}
         </div>
+        {thread && terminalBlocked && (
+          <div
+            id="drop-terminal-hint"
+            role="status"
+            className="flex items-center justify-end gap-1.5 px-3 sm:px-4 pb-2 -mt-1 text-[11px] text-amber-300/90"
+          >
+            <Hourglass className="h-3 w-3 shrink-0" />
+            <span>Drop to Terminal: wait for this turn to finish (or press Stop).</span>
+          </div>
+        )}
+        {thread && running && terminalMidTurnOk && (
+          <div className="flex items-center justify-end gap-1.5 px-3 sm:px-4 pb-2 -mt-1 text-[11px] text-emerald-300/90">
+            <Terminal className="h-3 w-3 shrink-0" />
+            <span>Safe to attach a terminal mid-turn: it shares this live session.</span>
+          </div>
+        )}
+        </div>
+
+        {thread && threadIsLive && handoffMode === 'shared' && (
+          <div className="mx-4 mt-2 flex items-center justify-between gap-2 text-[11px] text-slate-400">
+            <span className="inline-flex items-center gap-1.5">
+              <Terminal className="h-3 w-3 text-cyan-400" />
+              Terminal attached to the same live session
+            </span>
+            <button
+              onClick={() => {
+                terminalHandoffs.delete(thread.id)
+                setHandoffMode(null)
+              }}
+              aria-label="Dismiss terminal note"
+              className="rounded p-0.5 text-slate-500 hover:text-slate-200 hover:bg-slate-800"
+            >
+              <X className="h-3 w-3" />
+            </button>
+          </div>
+        )}
+        {thread && threadIsLive && handoffMode === 'owned' && (
+          <div
+            role="status"
+            className="mx-4 mt-3 flex items-center gap-2 rounded-lg bg-amber-500/10 border border-amber-500/30 px-3 py-2 text-xs text-amber-200"
+          >
+            <Terminal className="h-3.5 w-3.5 shrink-0 text-amber-300" />
+            This session is open in the terminal. Sending a message here takes it back.
+          </div>
+        )}
 
         {error && (
-          <div className="mx-4 mt-3 rounded-lg bg-rose-500/10 border border-rose-500/30 px-3 py-2 text-xs text-rose-200">
-            {error}
+          <div className="mx-4 mt-3 flex items-start justify-between gap-2 rounded-lg bg-rose-500/10 border border-rose-500/30 px-3 py-2 text-xs text-rose-200">
+            <span className="min-w-0 break-words">{error}</span>
+            <button
+              onClick={() => setError(null)}
+              aria-label="Dismiss error"
+              className="shrink-0 rounded p-0.5 text-rose-300/70 hover:text-rose-100"
+            >
+              <X className="h-3 w-3" />
+            </button>
           </div>
         )}
 
@@ -564,15 +1443,17 @@ export function ChatView({
                 Converse with <strong>Claude Code</strong>, <strong>Codex CLI</strong>, and <strong>Antigravity</strong> in one place—with streaming output, collapsible tool cards, and a one-click <strong>Drop to Terminal</strong> fallback that resumes your exact session in tmux.
               </p>
               <button
-                onClick={() => {
-                  setShowNewForm(true)
-                  setShowMobileList(true)
-                }}
+                onClick={startNewChat}
                 className="mt-1 inline-flex items-center gap-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 px-4 py-2 text-xs font-medium text-cyan-200"
               >
                 <MessageSquarePlus className="h-4 w-4" />
                 Start a New Chat
               </button>
+            </div>
+          ) : loadingThread ? (
+            <div className="h-full flex items-center justify-center gap-2 text-xs text-slate-400">
+              <Loader2 className="h-4 w-4 animate-spin text-cyan-400" />
+              Loading messages...
             </div>
           ) : messages.length === 0 ? (
             <div className="h-full flex flex-col items-center justify-center text-center gap-2 text-slate-400 p-6">
@@ -611,20 +1492,179 @@ export function ChatView({
                     </div>
                   )}
 
+                  {m.role === 'assistant' && (permCards[m.id]?.length ?? 0) > 0 && (
+                    <div className="space-y-1.5">
+                      {permCards[m.id].map((c) => (
+                        <PermissionCard
+                          key={c.request_id}
+                          card={c}
+                          canAnswer={wsReady && m.status === 'streaming'}
+                          onDecide={answerPermission}
+                        />
+                      ))}
+                    </div>
+                  )}
+
                   {m.content ? (
-                    <div
-                      className={
-                        m.role === 'assistant'
-                          ? 'rounded-2xl rounded-tl-sm bg-slate-900/90 border border-slate-800/90 px-4 py-3'
-                          : ''
-                      }
-                    >
-                      <MessageContent content={m.content} role={m.role} />
+                    <div className="group/msg">
+                      <div
+                        className={
+                          m.role === 'assistant'
+                            ? 'rounded-2xl rounded-tl-sm bg-slate-900/90 border border-slate-800/90 px-4 py-3'
+                            : ''
+                        }
+                      >
+                        <MessageContent content={m.content} role={m.role} streaming={m.status === 'streaming'} />
+                      </div>
+                      {m.status !== 'streaming' && (
+                        <div
+                          className={`mt-1 flex flex-wrap items-center gap-1.5 transition-opacity ${
+                            openMenu?.msgId === m.id ? 'opacity-100' : 'opacity-75 group-hover/msg:opacity-100'
+                          } ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}
+                        >
+                          {/* Split Copy button: default copies message text; dropdown offers Copy Ref & Copy Ref + Context */}
+                          <div className="relative inline-flex" data-msg-menu-root="true">
+                            <div className="inline-flex items-stretch rounded-md bg-slate-900/80 border border-slate-800/80 overflow-hidden">
+                              <button
+                                onClick={() => copyMessageRef(m.id, 'text', m.content)}
+                                title="Copy message text"
+                                className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] text-slate-400 hover:bg-slate-800 hover:text-slate-100 transition-colors"
+                              >
+                                {copiedAction?.startsWith(`${m.id}:`) ? (
+                                  <Check className="h-2.5 w-2.5 text-emerald-400" />
+                                ) : (
+                                  <Copy className="h-2.5 w-2.5" />
+                                )}
+                                {copiedAction === `${m.id}:text`
+                                  ? 'Copied'
+                                  : copiedAction === `${m.id}:message`
+                                    ? 'Copied Ref'
+                                    : copiedAction === `${m.id}:context`
+                                      ? 'Copied Ref + Context'
+                                      : 'Copy'}
+                              </button>
+                              <button
+                                onClick={() =>
+                                  setOpenMenu((cur) =>
+                                    cur?.msgId === m.id && cur.kind === 'copy' ? null : { msgId: m.id, kind: 'copy' },
+                                  )
+                                }
+                                title="More copy options (Copy Ref, Copy Ref + Context)"
+                                aria-label="More copy options"
+                                className="inline-flex items-center px-1 py-0.5 text-slate-400 hover:bg-slate-800 hover:text-cyan-300 border-l border-slate-800/80 transition-colors"
+                              >
+                                <ChevronDown className="h-2.5 w-2.5" />
+                              </button>
+                            </div>
+
+                            {openMenu?.msgId === m.id && openMenu.kind === 'copy' && (
+                              <div
+                                className={`absolute bottom-full mb-1 z-30 w-48 rounded-lg bg-slate-950 border border-slate-800 shadow-xl py-1 text-[11px] ${
+                                  m.role === 'user' ? 'right-0' : 'left-0'
+                                }`}
+                              >
+                                <button
+                                  onClick={() => copyMessageRef(m.id, 'text', m.content)}
+                                  className="w-full flex items-center gap-2 px-2.5 py-1.5 text-left text-slate-200 hover:bg-slate-800/90"
+                                >
+                                  <Copy className="h-3 w-3 text-slate-400 shrink-0" />
+                                  <div>
+                                    <div className="font-medium">Copy Message</div>
+                                    <div className="text-[10px] text-slate-500">Raw message text</div>
+                                  </div>
+                                </button>
+                                <button
+                                  onClick={() => copyMessageRef(m.id, 'message')}
+                                  className="w-full flex items-center gap-2 px-2.5 py-1.5 text-left text-slate-200 hover:bg-slate-800/90"
+                                >
+                                  <Link2 className="h-3 w-3 text-cyan-400 shrink-0" />
+                                  <div>
+                                    <div className="font-medium">Copy Ref</div>
+                                    <div className="text-[10px] text-slate-500">@ref to this message only</div>
+                                  </div>
+                                </button>
+                                <button
+                                  onClick={() => copyMessageRef(m.id, 'context')}
+                                  className="w-full flex items-center gap-2 px-2.5 py-1.5 text-left text-slate-200 hover:bg-slate-800/90"
+                                >
+                                  <Layers className="h-3 w-3 text-cyan-400 shrink-0" />
+                                  <div>
+                                    <div className="font-medium">Copy Ref + Context</div>
+                                    <div className="text-[10px] text-slate-500">@ref + thread brief</div>
+                                  </div>
+                                </button>
+                              </div>
+                            )}
+                          </div>
+
+                          {/* Split Fork button: default forks into same harness; dropdown forks into any harness */}
+                          <div className="relative inline-flex" data-msg-menu-root="true">
+                            <div className="inline-flex items-stretch rounded-md bg-slate-900/80 border border-slate-800/80 overflow-hidden">
+                              <button
+                                disabled={forkingMsgId !== null}
+                                onClick={() => handleForkFromMessage(m.id)}
+                                title={`Fork conversation from this message (in ${shortHarnessLabel(thread.harness_id)})`}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] text-slate-400 hover:bg-slate-800 hover:text-cyan-300 transition-colors disabled:opacity-50"
+                              >
+                                {forkingMsgId === m.id ? (
+                                  <Loader2 className="h-2.5 w-2.5 animate-spin text-cyan-400" />
+                                ) : (
+                                  <GitFork className="h-2.5 w-2.5" />
+                                )}
+                                {forkingMsgId === m.id ? 'Forking...' : 'Fork'}
+                              </button>
+                              <button
+                                disabled={forkingMsgId !== null}
+                                onClick={() =>
+                                  setOpenMenu((cur) =>
+                                    cur?.msgId === m.id && cur.kind === 'fork' ? null : { msgId: m.id, kind: 'fork' },
+                                  )
+                                }
+                                title="Fork from this message into another harness"
+                                aria-label="Fork into another harness"
+                                className="inline-flex items-center px-1 py-0.5 text-slate-400 hover:bg-slate-800 hover:text-cyan-300 border-l border-slate-800/80 transition-colors disabled:opacity-50"
+                              >
+                                <ChevronDown className="h-2.5 w-2.5" />
+                              </button>
+                            </div>
+
+                            {openMenu?.msgId === m.id && openMenu.kind === 'fork' && (
+                              <div
+                                className={`absolute bottom-full mb-1 z-30 w-44 rounded-lg bg-slate-950 border border-slate-800 shadow-xl py-1 text-[11px] ${
+                                  m.role === 'user' ? 'right-0' : 'left-0'
+                                }`}
+                              >
+                                <div className="px-2.5 py-1 text-[10px] uppercase tracking-wider text-slate-500">
+                                  Fork to Harness
+                                </div>
+                                {(harnesses.length > 0
+                                  ? harnesses.map((h) => h.id)
+                                  : ['claude', 'codex', 'antigravity', 'opencode']
+                                ).map((hid) => (
+                                  <button
+                                    key={hid}
+                                    onClick={() => handleForkFromMessage(m.id, hid)}
+                                    className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-left text-slate-200 hover:bg-slate-800/90"
+                                  >
+                                    <span className="inline-flex items-center gap-1.5">
+                                      <GitFork className="h-3 w-3 text-cyan-400" />
+                                      <span className="capitalize">{shortHarnessLabel(hid)}</span>
+                                    </span>
+                                    {hid === thread.harness_id && (
+                                      <span className="text-[9px] text-slate-500">current</span>
+                                    )}
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      )}
                     </div>
                   ) : m.status === 'streaming' ? (
                     <div className="inline-flex items-center gap-2 rounded-xl bg-slate-900/80 border border-slate-800 px-3.5 py-2 text-xs text-slate-400">
                       <Loader2 className="h-3.5 w-3.5 animate-spin text-cyan-400" />
-                      Thinking...
+                      {permCards[m.id]?.some((c) => !c.decision) ? 'Waiting for your answer...' : 'Thinking...'}
                     </div>
                   ) : null}
 
@@ -651,10 +1691,194 @@ export function ChatView({
 
         {/* Composer */}
         {thread && (
-          <div className="p-3 border-t border-slate-800/80 bg-slate-900/70">
+          <div className="p-3 border-t border-slate-800/80 bg-slate-900/70 space-y-2">
+            {/* Composer toolbar: Attach Context + Model / Effort / Permission selectors */}
+            <div className="flex flex-wrap items-center justify-between gap-2 relative">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  onClick={() => setShowContextPicker((v) => !v)}
+                  className="inline-flex items-center gap-1 rounded-md bg-slate-950 hover:bg-slate-800 border border-slate-800 px-2 py-1 text-[11px] text-slate-300"
+                  title="Attach context brief from another harness thread (or drag any thread card here)"
+                >
+                  <AtSign className="h-3 w-3 text-cyan-400" />
+                  Attach Context
+                </button>
+
+                {pastedRefCount > 0 && (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 border border-emerald-500/35 px-2.5 py-0.5 text-[11px] text-emerald-300">
+                    <Link2 className="h-3 w-3" />
+                    {pastedRefCount} pasted @ref will auto-expand on send
+                  </span>
+                )}
+
+                {attachedContextIds.map((cid) => {
+                  const refThread = threads.find((t) => t.id === cid)
+                  return (
+                    <span
+                      key={cid}
+                      className="inline-flex items-center gap-1.5 rounded-full bg-cyan-500/15 border border-cyan-500/35 px-2.5 py-0.5 text-[11px] text-cyan-200"
+                    >
+                      <span className="font-mono uppercase text-[10px]">
+                        @{shortHarnessLabel(refThread?.harness_id ?? 'thread')}
+                      </span>
+                      <span className="max-w-[160px] truncate">{refThread?.title ?? cid}</span>
+                      <button
+                        onClick={() => setAttachedContextIds((prev) => prev.filter((x) => x !== cid))}
+                        className="hover:text-white"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </span>
+                  )
+                })}
+              </div>
+
+              {/* Model, Effort & Permission Mode controls */}
+              <div className="flex flex-wrap items-center gap-1.5">
+                {customModelMode ? (
+                  <div className="inline-flex items-center gap-1">
+                    <input
+                      autoFocus
+                      name="custom-model-override"
+                      autoComplete="off"
+                      data-1p-ignore="true"
+                      data-lpignore="true"
+                      data-form-type="other"
+                      value={customModelDraft}
+                      onChange={(e) => setCustomModelDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          setCustomModelMode(false)
+                          updateActiveThreadSettings({ model: customModelDraft.trim() || '' })
+                        } else if (e.key === 'Escape') {
+                          setCustomModelMode(false)
+                        }
+                      }}
+                      placeholder="provider/model or alias"
+                      className="w-40 rounded-md bg-slate-950 border border-cyan-500/60 px-2 py-1 text-[11px] font-mono text-slate-100 focus:outline-none"
+                    />
+                    <button
+                      onClick={() => {
+                        setCustomModelMode(false)
+                        updateActiveThreadSettings({ model: customModelDraft.trim() || '' })
+                      }}
+                      className="rounded bg-slate-800 hover:bg-slate-700 p-1 text-emerald-400"
+                      title="Apply custom model"
+                    >
+                      <Check className="h-3 w-3" />
+                    </button>
+                    <button
+                      onClick={() => setCustomModelMode(false)}
+                      className="rounded bg-slate-800 hover:bg-slate-700 p-1 text-slate-400"
+                      title="Cancel"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </div>
+                ) : (
+                  <label className="inline-flex items-center gap-1 rounded-md bg-slate-950 border border-slate-800 px-1.5 py-0.5 text-[11px] text-slate-300">
+                    <Cpu className="h-3 w-3 text-cyan-400 shrink-0" />
+                    <select
+                      aria-label="Model selector"
+                      value={thread.model || ''}
+                      onChange={(e) => {
+                        if (e.target.value === '__custom__') {
+                          setCustomModelDraft(thread.model || '')
+                          setCustomModelMode(true)
+                          return
+                        }
+                        updateActiveThreadSettings({ model: e.target.value })
+                      }}
+                      title="Model override for this thread (applies to next turn & Drop to Terminal)"
+                      className="bg-transparent text-[11px] font-medium text-slate-200 focus:outline-none max-w-[160px] truncate cursor-pointer"
+                    >
+                      <option value="">Model: Default</option>
+                      {thread.model &&
+                        !(modelCatalog[thread.harness_id] ?? []).some((opt) => opt.id === thread.model) && (
+                          <option value={thread.model}>{thread.model}</option>
+                        )}
+                      {(modelCatalog[thread.harness_id] ?? []).map((opt) => (
+                        <option key={opt.id} value={opt.id}>
+                          {opt.label}
+                        </option>
+                      ))}
+                      <option value="__custom__">Custom model...</option>
+                    </select>
+                  </label>
+                )}
+
+                <label className="inline-flex items-center gap-1 rounded-md bg-slate-950 border border-slate-800 px-1.5 py-0.5 text-[11px] text-slate-300">
+                  <Gauge className="h-3 w-3 text-cyan-400 shrink-0" />
+                  <select
+                    aria-label="Effort selector"
+                    value={thread.effort || ''}
+                    onChange={(e) => updateActiveThreadSettings({ effort: e.target.value })}
+                    title="Reasoning effort level for this thread"
+                    className="bg-transparent text-[11px] font-medium text-slate-200 focus:outline-none cursor-pointer"
+                  >
+                    <option value="">Effort: Default</option>
+                    <option value="low">Effort: Low</option>
+                    <option value="medium">Effort: Medium</option>
+                    <option value="high">Effort: High</option>
+                    <option value="xhigh">Effort: XHigh</option>
+                    <option value="max">Effort: Max</option>
+                  </select>
+                </label>
+
+                <label className="inline-flex items-center gap-1 rounded-md bg-slate-950 border border-slate-800 px-1.5 py-0.5 text-[11px] text-slate-300">
+                  <Shield className="h-3 w-3 text-cyan-400 shrink-0" />
+                  <select
+                    aria-label="Permission mode selector"
+                    value={thread.permission_mode || 'auto'}
+                    onChange={(e) => updateActiveThreadSettings({ permission_mode: e.target.value })}
+                    title="Permission mode applied to both Unified Chat and Drop to Terminal"
+                    className="bg-transparent text-[11px] font-medium text-slate-200 focus:outline-none cursor-pointer"
+                  >
+                    <option value="auto">Perm: Auto</option>
+                    <option value="acceptEdits">Perm: Accept Edits</option>
+                    <option value="plan">Perm: Plan (RO)</option>
+                    <option value="bypass">Perm: Bypass</option>
+                  </select>
+                </label>
+              </div>
+
+              {showContextPicker && (
+                <div className="absolute bottom-8 left-0 z-30 w-80 max-w-[calc(100vw-48px)] rounded-xl bg-slate-950 border border-slate-700 shadow-2xl p-2 space-y-1 max-h-56 overflow-y-auto">
+                  <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                    Attach Cross-Harness Thread Brief
+                  </div>
+                  {threads.filter((t) => t.id !== activeThreadId).length === 0 ? (
+                    <div className="px-2 py-2 text-xs text-slate-500">No other threads available yet.</div>
+                  ) : (
+                    threads
+                      .filter((t) => t.id !== activeThreadId)
+                      .map((t) => (
+                        <button
+                          key={t.id}
+                          onClick={() => attachContextThread(t.id)}
+                          className="w-full flex items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs hover:bg-slate-800/80"
+                        >
+                          <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] uppercase text-cyan-300 shrink-0">
+                            {shortHarnessLabel(t.harness_id)}
+                          </span>
+                          <span className="truncate text-slate-200">{t.title}</span>
+                        </button>
+                      ))
+                  )}
+                </div>
+              )}
+            </div>
+
             <div className="flex items-end gap-2">
               <textarea
                 rows={2}
+                name="agent-chat-message"
+                aria-label="Agent chat message"
+                autoComplete="off"
+                data-1p-ignore="true"
+                data-lpignore="true"
+                data-bwignore="true"
+                data-form-type="other"
                 value={prompt}
                 onChange={(e) => setPrompt(e.target.value)}
                 onKeyDown={(e) => {
@@ -695,4 +1919,4 @@ export function ChatView({
       </div>
     </div>
   )
-}
+})

@@ -1,14 +1,24 @@
 import type {
+  BrainMemory,
+  BrainSkill,
+  ChatEngine,
+  ChatEnginesResponse,
+  ChatModelsResponse,
   ChatThread,
   CommentReply,
   CommentSetDetail,
   CommentSetsResponse,
+  ContextSearchHit,
+  DiscoveredSession,
   DockerImagesResponse,
   DockerListResponse,
   DockerStats,
   DockerVolumesResponse,
+  HandoffBrief,
   HarnessStatus,
   HealthInfo,
+  McpStatusResponse,
+  NativeSessionsResponse,
   NavTab,
   SystemSnapshot,
   TailscaleStatus,
@@ -26,6 +36,21 @@ async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
     throw new Error(text || `HTTP ${resp.status}`)
   }
   return resp.json() as Promise<T>
+}
+
+/** Human-readable text for a failed request: FastAPI's `{"detail": ...}` body when present. */
+export function errorText(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err)
+  try {
+    const parsed = JSON.parse(raw)
+    if (parsed && typeof parsed.detail === 'string') return parsed.detail
+    if (parsed && Array.isArray(parsed.detail)) {
+      return parsed.detail.map((d: { msg?: string }) => d?.msg ?? JSON.stringify(d)).join('; ')
+    }
+  } catch {
+    // not JSON: fall through to the raw text
+  }
+  return raw
 }
 
 export function wsUrl(path: string): string {
@@ -73,10 +98,10 @@ export const api = {
     ),
 
   terminalSessions: () => fetchJson<{ sessions: TmuxSession[] }>('/api/terminal/sessions'),
-  createTerminalSession: (name: string, command?: string, cwd?: string) =>
+  createTerminalSession: (name: string, command?: string, cwd?: string, harness?: string) =>
     fetchJson<{ session: TmuxSession }>('/api/terminal/sessions', {
       method: 'POST',
-      body: JSON.stringify({ name, command, cwd }),
+      body: JSON.stringify({ name, command, cwd, harness }),
     }),
   renameTerminalSession: (oldName: string, newName: string) =>
     fetchJson<{ ok: boolean; old_name: string; new_name: string; session: TmuxSession }>(
@@ -90,26 +115,60 @@ export const api = {
     fetchJson<{ ok: boolean }>(`/api/terminal/sessions/${encodeURIComponent(name)}`, {
       method: 'DELETE',
     }),
-
-  chatThreads: (harnessId?: string) =>
-    fetchJson<{ threads: ChatThread[] }>(
-      harnessId ? `/api/chat/threads?harness_id=${encodeURIComponent(harnessId)}` : '/api/chat/threads',
+  captureTerminalPane: (name: string, lines = 1000, joinWrapped = true) =>
+    fetchJson<{ session: string; lines: number; joined_wrapped: boolean; text: string; line_count: number }>(
+      `/api/terminal/sessions/${encodeURIComponent(name)}/capture?lines=${lines}&join_wrapped=${joinWrapped ? 'true' : 'false'}`,
     ),
+
+  chatModels: (refresh = false) =>
+    fetchJson<ChatModelsResponse>(refresh ? '/api/chat/models?refresh=true' : '/api/chat/models'),
+  chatThreads: (harnessId?: string, includeArchived = true) => {
+    const usp = new URLSearchParams()
+    if (harnessId) usp.set('harness_id', harnessId)
+    usp.set('include_archived', includeArchived ? 'true' : 'false')
+    return fetchJson<{ threads: ChatThread[] }>(`/api/chat/threads?${usp.toString()}`)
+  },
   createChatThread: (payload: {
     harness_id: string
     title?: string
     workspace_path?: string
     model?: string
+    effort?: string
+    permission_mode?: string
+    engine?: ChatEngine
   }) =>
     fetchJson<{ thread: ChatThread }>('/api/chat/threads', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
-  getChatThread: (threadId: string) =>
-    fetchJson<{ thread: ChatThread }>(`/api/chat/threads/${encodeURIComponent(threadId)}`),
+  updateChatThread: (
+    threadId: string,
+    payload: {
+      title?: string
+      model?: string | null
+      effort?: string | null
+      permission_mode?: string
+      archived?: boolean
+      engine?: ChatEngine
+    },
+  ) =>
+    fetchJson<{ thread: ChatThread }>(`/api/chat/threads/${encodeURIComponent(threadId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+  getChatThread: (threadId: string, signal?: AbortSignal) =>
+    fetchJson<{ thread: ChatThread }>(`/api/chat/threads/${encodeURIComponent(threadId)}`, { signal }),
   syncChatThread: (threadId: string) =>
     fetchJson<{ thread: ChatThread }>(`/api/chat/threads/${encodeURIComponent(threadId)}/sync`, {
       method: 'POST',
+    }),
+  forkChatThread: (
+    threadId: string,
+    payload: { message_id?: string; harness_id?: string; title?: string } = {},
+  ) =>
+    fetchJson<{ thread: ChatThread }>(`/api/chat/threads/${encodeURIComponent(threadId)}/fork`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
     }),
   deleteChatThread: (threadId: string) =>
     fetchJson<{ ok: boolean }>(`/api/chat/threads/${encodeURIComponent(threadId)}`, {
@@ -121,10 +180,29 @@ export const api = {
       { method: 'POST' },
     ),
   dropThreadToTerminal: (threadId: string) =>
-    fetchJson<{ session: TmuxSession; command: string }>(
+    fetchJson<{ session: TmuxSession; command: string; shared_terminal?: boolean }>(
       `/api/chat/threads/${encodeURIComponent(threadId)}/terminal`,
       { method: 'POST' },
     ),
+  chatEngines: () => fetchJson<ChatEnginesResponse>('/api/chat/engines'),
+  nativeSessions: (params: { harness_id?: string; workspace?: string; limit?: number } = {}) => {
+    const usp = new URLSearchParams()
+    if (params.harness_id) usp.set('harness_id', params.harness_id)
+    if (params.workspace) usp.set('workspace', params.workspace)
+    if (params.limit) usp.set('limit', String(params.limit))
+    const qs = usp.toString()
+    return fetchJson<NativeSessionsResponse>(qs ? `/api/chat/native-sessions?${qs}` : '/api/chat/native-sessions')
+  },
+  adoptNativeSession: (payload: {
+    harness_id: string
+    provider_session_id: string
+    workspace_path?: string
+    title?: string
+  }) =>
+    fetchJson<{ thread: ChatThread; adopted: boolean }>('/api/chat/threads/adopt', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 
   commentSets: () => fetchJson<CommentSetsResponse>('/api/comments/sets'),
   activeCommentSet: () => fetchJson<CommentSetDetail>('/api/comments/active'),
@@ -193,6 +271,90 @@ export const api = {
         method: 'POST',
         body: JSON.stringify(payload),
       },
+    ),
+
+  // Phase 3: Shared Brain (Memory, Skills, Context Briefs, Discovery, MCP)
+  brainMemories: (params?: { q?: string; scope?: string; status?: string }) => {
+    const usp = new URLSearchParams()
+    if (params?.q) usp.set('q', params.q)
+    if (params?.scope && params.scope !== 'all') usp.set('scope', params.scope)
+    if (params?.status && params.status !== 'all') usp.set('status', params.status)
+    const qs = usp.toString()
+    return fetchJson<{ memories: BrainMemory[]; memory_dir: string }>(
+      qs ? `/api/brain/memories?${qs}` : '/api/brain/memories',
+    )
+  },
+  createBrainMemory: (payload: {
+    title: string
+    content: string
+    scope: 'global' | 'machine' | 'project'
+    project?: string
+    tags?: string[]
+  }) =>
+    fetchJson<{ memory: BrainMemory }>('/api/brain/memories', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateBrainMemory: (
+    id: string,
+    payload: Partial<{
+      title: string
+      content: string
+      scope: 'global' | 'machine' | 'project'
+      project: string
+      tags: string[]
+      status: 'approved' | 'pending_review'
+    }>,
+  ) =>
+    fetchJson<{ memory: BrainMemory }>(`/api/brain/memories/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+  deleteBrainMemory: (id: string) =>
+    fetchJson<{ ok: boolean }>(`/api/brain/memories/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  brainSkills: () => fetchJson<{ skills: BrainSkill[]; skills_dir: string }>('/api/brain/skills'),
+  upsertBrainSkill: (payload: {
+    slug: string
+    name: string
+    description: string
+    body: string
+    enabled: boolean
+    targets: string[]
+  }) =>
+    fetchJson<{ skill: BrainSkill }>('/api/brain/skills', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  syncBrainSkills: () => fetchJson<{ skills: BrainSkill[] }>('/api/brain/skills/sync', { method: 'POST' }),
+  deleteBrainSkill: (slug: string) =>
+    fetchJson<{ ok: boolean }>(`/api/brain/skills/${encodeURIComponent(slug)}`, { method: 'DELETE' }),
+
+  brainSearchContext: (q = '', harnessId?: string) => {
+    const usp = new URLSearchParams()
+    if (q) usp.set('q', q)
+    if (harnessId && harnessId !== 'all') usp.set('harness_id', harnessId)
+    return fetchJson<{ results: ContextSearchHit[] }>(`/api/brain/context/search?${usp.toString()}`)
+  },
+  brainHandoffBrief: (threadId: string) =>
+    fetchJson<HandoffBrief>(`/api/brain/context/brief/${encodeURIComponent(threadId)}`),
+  brainDiscoverSessions: () => fetchJson<{ sessions: DiscoveredSession[] }>('/api/brain/context/discover'),
+  brainImportSession: (payload: {
+    harness_id: string
+    provider_session_id: string
+    title?: string
+    workspace_path?: string
+  }) =>
+    fetchJson<{ thread: ChatThread }>('/api/brain/context/import', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  brainMcpStatus: () => fetchJson<McpStatusResponse>('/api/brain/mcp/status'),
+  brainRegisterMcp: (harnessId: string) =>
+    fetchJson<{ ok: boolean; harness_id: string; config_path: string; status: McpStatusResponse }>(
+      `/api/brain/mcp/register/${encodeURIComponent(harnessId)}`,
+      { method: 'POST' },
     ),
 }
 

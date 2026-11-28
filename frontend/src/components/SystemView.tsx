@@ -135,11 +135,26 @@ export function SystemView({ snapshot, tailscale }: SystemViewProps) {
               </h2>
               {snapshot.gpus.map((gpu) => (
                 <div key={gpu.index} className="rounded-lg bg-slate-950/70 border border-slate-800 p-3 space-y-2">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-medium text-slate-100">{gpu.name}</span>
-                    <span className="tabular-nums text-slate-400">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="flex items-center gap-1.5 min-w-0">
+                      {gpu.vendor && (
+                        <span
+                          className={`rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase border shrink-0 ${
+                            gpu.vendor === 'amd'
+                              ? 'bg-rose-500/15 text-rose-300 border-rose-500/30'
+                              : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                          }`}
+                        >
+                          {gpu.vendor}
+                        </span>
+                      )}
+                      <span className="font-medium text-slate-100 truncate">{gpu.name}</span>
+                    </span>
+                    <span className="tabular-nums text-slate-400 shrink-0">
                       {gpu.temperature_c !== null ? `${gpu.temperature_c}°C` : ''}
-                      {gpu.power_draw_w !== null ? ` · ${gpu.power_draw_w.toFixed(0)}W` : ''}
+                      {gpu.power_draw_w !== null
+                        ? ` · ${gpu.power_draw_w < 10 ? gpu.power_draw_w.toFixed(1) : gpu.power_draw_w.toFixed(0)}W`
+                        : ''}
                     </span>
                   </div>
                   <div className="grid grid-cols-2 gap-3 text-xs tabular-nums">

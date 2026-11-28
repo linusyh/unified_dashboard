@@ -2,6 +2,7 @@ import {
   Activity,
   Bot,
   Box,
+  Brain,
   Cpu,
   Eye,
   EyeOff,
@@ -53,6 +54,7 @@ const ACCENT_SWATCHES: Array<{ id: AccentColor; label: string; dot: string }> = 
 const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: typeof LayoutDashboard; badgeKey?: 'sessions' | 'docker' | 'threads' }> = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
   { id: 'chat', label: 'Unified Chat', icon: MessageSquare, badgeKey: 'threads' },
+  { id: 'brain', label: 'Shared Brain', icon: Brain },
   { id: 'terminal', label: 'Terminal', icon: Terminal, badgeKey: 'sessions' },
   { id: 'harnesses', label: 'Agents & Auth', icon: Bot },
   { id: 'docker', label: 'Docker', icon: Box, badgeKey: 'docker' },
@@ -94,7 +96,7 @@ export function Sidebar({
             </div>
             <div>
               <div className="text-sm font-semibold tracking-tight text-slate-100">Agent Ops</div>
-              <div className="text-[11px] text-slate-400">CachyOS · Phase 2</div>
+              <div className="text-[11px] text-slate-400">CachyOS · Phase 3</div>
             </div>
           </div>
           <div className="flex items-center gap-1">
@@ -119,45 +121,50 @@ export function Sidebar({
         {/* Integrated Comment Mode Controls */}
         <div
           data-comment-ui="true"
-          className="flex items-center gap-1.5 rounded-lg bg-slate-900/90 border border-slate-800 p-1"
+          className="space-y-1 rounded-lg bg-slate-900/90 border border-slate-800 p-1"
         >
-          <button
-            onClick={onToggleCommentMode}
-            title="Toggle Comment Mode (Alt+C)"
-            className={`flex-1 inline-flex items-center justify-center gap-1.5 rounded-md px-2 py-1.5 text-[11px] font-medium transition-colors ${
-              commentMode
-                ? 'bg-cyan-400 text-slate-950 font-semibold'
-                : 'text-slate-200 hover:bg-slate-800'
-            }`}
-          >
-            <MessageSquarePlus className="h-3.5 w-3.5 shrink-0" />
-            <span>{commentMode ? 'Commenting' : 'Comment'}</span>
-          </button>
+          <div className="flex items-center gap-1.5">
+            <button
+              onClick={onToggleCommentMode}
+              title="Toggle Comment Mode (Alt+C)"
+              className={`flex-1 inline-flex items-center justify-center gap-1.5 rounded-md px-2 py-1.5 text-[11px] font-medium transition-colors ${
+                commentMode
+                  ? 'bg-cyan-400 text-slate-950 font-semibold'
+                  : 'text-slate-200 hover:bg-slate-800'
+              }`}
+            >
+              <MessageSquarePlus className="h-3.5 w-3.5 shrink-0" />
+              <span>{commentMode ? 'Commenting' : 'Comment'}</span>
+            </button>
 
-          <button
-            onClick={onTogglePins}
-            title={showPins ? 'Hide DOM pins' : 'Show DOM pins'}
-            className={`rounded-md p-1.5 transition-colors ${
-              showPins || commentMode
-                ? 'text-cyan-300 bg-cyan-500/15'
-                : 'text-slate-400 hover:bg-slate-800 hover:text-slate-200'
-            }`}
-          >
-            {showPins || commentMode ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
-          </button>
+            <button
+              onClick={onTogglePins}
+              title={showPins ? 'Hide DOM pins' : 'Show DOM pins'}
+              className={`shrink-0 rounded-md p-1.5 transition-colors ${
+                showPins || commentMode
+                  ? 'text-cyan-300 bg-cyan-500/15'
+                  : 'text-slate-400 hover:bg-slate-800 hover:text-slate-200'
+              }`}
+            >
+              {showPins || commentMode ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
+            </button>
+          </div>
 
+          {/* Active comment set file: own row so the name has room; long names truncate with a tooltip */}
           <button
             onClick={onToggleCommentsDrawer}
             title={`Open comments drawer (${activeCommentSetName}.json)`}
-            className={`inline-flex items-center gap-1 rounded-md px-2 py-1.5 text-[11px] font-medium transition-colors ${
+            className={`w-full min-w-0 flex items-center justify-between gap-2 rounded-md px-2 py-1.5 text-[11px] font-medium transition-colors ${
               commentsDrawerOpen
                 ? 'bg-slate-700 text-white'
                 : 'bg-slate-800/80 text-slate-200 hover:bg-slate-700'
             }`}
           >
-            <span className="font-mono text-[10px] max-w-[54px] truncate">{activeCommentSetName}</span>
+            <span className="min-w-0 truncate font-mono text-[10px]" title={`${activeCommentSetName}.json`}>
+              {activeCommentSetName}.json
+            </span>
             <span
-              className={`rounded-full px-1.5 py-0.2 text-[10px] font-bold tabular-nums ${
+              className={`shrink-0 rounded-full px-1.5 py-px text-[10px] font-bold tabular-nums ${
                 openCommentCount > 0 ? 'bg-cyan-400 text-slate-950' : 'bg-slate-700 text-slate-300'
               }`}
             >
@@ -205,18 +212,6 @@ export function Sidebar({
             </button>
           )
         })}
-
-        <div className="pt-4 mt-4 border-t border-slate-800/70 px-2">
-          <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 mb-2">
-            Coming Next
-          </div>
-          <div className="space-y-1.5 text-xs text-slate-500">
-            <div className="flex items-center justify-between rounded-md bg-slate-900/40 px-2.5 py-1.5 border border-slate-800/50">
-              <span>Shared Brain &amp; MCP</span>
-              <span className="text-[10px] text-slate-600">Phase 3</span>
-            </div>
-          </div>
-        </div>
       </nav>
 
       <div className="p-3 border-t border-slate-800/80 space-y-2 text-xs">

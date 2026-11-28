@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import fcntl
+import json
 import os
 import pty
 import re
@@ -81,37 +82,338 @@ async def _run_tmux(
     return await asyncio.to_thread(_exec)
 
 
-async def list_tmux_sessions() -> list[dict[str, Any]]:
-    fmt = "#{session_name}\t#{session_windows}\t#{session_attached}\t#{session_created}\t#{pane_current_command}\t#{pane_current_path}"
-    code, out, _ = await _run_tmux(["list-sessions", "-F", fmt])
-    if code != 0 or not out:
-        return []
+TMUX_SESSION_FORMAT = (
+    "#{session_name}\t#{session_windows}\t#{session_attached}\t#{session_created}"
+    "\t#{pane_current_command}\t#{pane_current_path}\t#{session_activity}\t#{session_last_attached}"
+    "\t#{session_id}\t#{@aod_harness}\t#{@aod_thread}\t#{pane_pid}"
+)
 
+# tmux user options the dashboard sets on sessions it creates, so their identity survives a
+# rename. Only ever set on sessions created by `ensure_tmux_session`, never on existing ones.
+AOD_HARNESS_OPTION = "@aod_harness"
+AOD_THREAD_OPTION = "@aod_thread"
+SESSION_HARNESSES = ("claude", "codex", "opencode", "antigravity", "shell")
+
+
+def _int_field(value: str) -> int:
+    return int(value) if value.isdigit() else 0
+
+
+def parse_tmux_sessions(out: str) -> list[dict[str, Any]]:
+    """Parse `tmux list-sessions -F TMUX_SESSION_FORMAT` output, newest-created first.
+
+    `activity` / `last_attached` are unix seconds (0 when tmux has none, e.g. never attached);
+    `last_used` is the newer of the two, i.e. the latest output or attach.
+    """
     sessions: list[dict[str, Any]] = []
     for line in out.splitlines():
         parts = line.split("\t")
         if len(parts) < 6:
             continue
+        activity = _int_field(parts[6]) if len(parts) > 6 else 0
+        last_attached = _int_field(parts[7]) if len(parts) > 7 else 0
+        extra = (parts[8:12] + ["", "", "", ""])[:4]
         sessions.append(
             {
                 "name": parts[0],
                 "windows": int(parts[1]) if parts[1].isdigit() else 1,
                 "attached": int(parts[2]) > 0 if parts[2].isdigit() else False,
-                "created": int(parts[3]) if parts[3].isdigit() else 0,
+                "created": _int_field(parts[3]),
                 "current_command": parts[4],
                 "current_path": parts[5],
+                "activity": activity,
+                "last_attached": last_attached,
+                "last_used": max(activity, last_attached),
+                "session_id": extra[0] or None,
+                "aod_harness": extra[1] if extra[1] in SESSION_HARNESSES else None,
+                "aod_thread": extra[2] or None,
+                "pane_pid": _int_field(extra[3]) or None,
             }
         )
     sessions.sort(key=lambda s: s["created"], reverse=True)
     return sessions
 
 
+async def list_tmux_sessions() -> list[dict[str, Any]]:
+    code, out, _ = await _run_tmux(["list-sessions", "-F", TMUX_SESSION_FORMAT])
+    if code != 0 or not out:
+        return []
+    return parse_tmux_sessions(out)
+
+
+_IDLE_SHELLS = {"bash", "zsh", "fish", "sh", "dash"}
+
+
+def _foreground_pgid(pane_pid: int) -> int | None:
+    """Foreground process group of the pane's tty (field 8 `tpgid` of /proc/<pid>/stat)."""
+    try:
+        stat = Path(f"/proc/{pane_pid}/stat").read_text()
+        fields = stat[stat.rindex(")") + 2 :].split()
+        tpgid = int(fields[5])
+    except (OSError, ValueError, IndexError):
+        return None
+    if tpgid <= 0 or tpgid == pane_pid:
+        return None  # the shell itself is in the foreground: nothing to release
+    return tpgid
+
+
+async def _pane_busy(session_name: str) -> bool:
+    cur = next((s for s in await list_tmux_sessions() if s["name"] == session_name), None)
+    if not cur:
+        return False
+    return (cur.get("current_command") or "").lower() not in _IDLE_SHELLS
+
+
+async def _wait_until_idle(session_name: str, timeout: float) -> bool:
+    deadline = asyncio.get_running_loop().time() + timeout
+    while asyncio.get_running_loop().time() < deadline:
+        if not await _pane_busy(session_name):
+            return True
+        await asyncio.sleep(0.15)
+    return not await _pane_busy(session_name)
+
+
+async def release_interactive_cli_in_tmux(
+    session_name: str, harness_id: str, thread_id: str | None = None
+) -> bool:
+    """
+    Make sure no interactive agent CLI is still attached to this thread's provider session in
+    its managed tmux pane. Two live processes on one session is what causes forks: Claude
+    Code branches the transcript, and Codex refuses the second writer outright ("thread
+    already has an active writer") while its TUI keeps showing stale in-memory history.
+
+    The CLI gets SIGTERM (then SIGKILL if it hangs) on the pane's foreground process group. The shell survives, so the
+    pane and its scrollback stay usable. Returns True if a CLI was running and was released.
+    """
+    if thread_id:
+        # Follow the thread's tagged session even if it was renamed.
+        session_name = await resolve_thread_tmux_name(thread_id, session_name)
+    if not await _pane_busy(session_name):
+        return False
+
+    # No typed `/exit`: keystrokes are appended to any half-typed text in the TUI's composer
+    # and would be sent as a prompt. Every harness TUI exits cleanly on SIGTERM.
+    code, out, _ = await _run_tmux(["display-message", "-p", "-t", session_name, "#{pane_pid}"])
+    pgid = _foreground_pgid(int(out)) if code == 0 and out.strip().isdigit() else None
+    if pgid is None:
+        return not await _pane_busy(session_name)
+    for sig, wait in ((signal.SIGTERM, 3.0), (signal.SIGKILL, 1.0)):
+        try:
+            os.killpg(pgid, sig)
+        except ProcessLookupError:
+            return True
+        except PermissionError:
+            return False
+        if await _wait_until_idle(session_name, wait):
+            return True
+    return False
+
+
+# ----- rename-proof session identity ---------------------------------------------------------
+
+_CMD_TO_HARNESS = {
+    "claude": "claude",
+    "claude-code": "claude",
+    "codex": "codex",
+    "opencode": "opencode",
+    "agy": "antigravity",
+    "antigravity": "antigravity",
+    "antigravity-cli": "antigravity",
+}
+_NAME_PREFIX_TO_HARNESS = {
+    "shell": "shell",
+    "claude": "claude",
+    "codex": "codex",
+    "opencode": "opencode",
+    "antigravity": "antigravity",
+    "agy": "antigravity",
+}
+# Interpreters that run node/bun/python-wrapped CLIs (`node .../claude-code/cli.js`).
+_INTERPRETERS = {"node", "nodejs", "bun", "deno", "python", "python3"}
+_SESSION_FLAGS = {
+    "claude": ("--resume", "-r", "--session-id"),
+    "codex": (),  # `codex [...] resume <id>`
+    "opencode": ("--session", "-s"),
+    "antigravity": ("--resume",),
+}
+
+
+def harness_from_name(name: str) -> str | None:
+    m = re.match(r"^([a-z]+)-.", name, re.IGNORECASE)
+    return _NAME_PREFIX_TO_HARNESS.get(m.group(1).lower()) if m else None
+
+
+def harness_from_argv(argv: list[str]) -> str | None:
+    """Which agent CLI a process runs: its executable, or the script of a node/bun wrapper."""
+    if not argv:
+        return None
+    candidates = [argv[0]]
+    if Path(argv[0]).name in _INTERPRETERS and len(argv) > 1:
+        candidates.append(argv[1])
+    for token in candidates:
+        path = Path(token)
+        base = path.name.split(".", 1)[0]
+        if base in _CMD_TO_HARNESS:
+            return _CMD_TO_HARNESS[base]
+        if token is not argv[0]:  # wrapper script: package dir, e.g. .../@openai/codex/bin/codex.js
+            for part in path.parts:
+                if part in _CMD_TO_HARNESS:
+                    return _CMD_TO_HARNESS[part]
+    return None
+
+
+def session_id_from_argv(harness: str, argv: list[str]) -> str | None:
+    """The provider session id an agent CLI was started on, from its command line."""
+    if harness == "codex":
+        for i, a in enumerate(argv[:-1]):
+            if a == "resume" and not argv[i + 1].startswith("-"):
+                return argv[i + 1]
+        return None
+    flags = _SESSION_FLAGS.get(harness, ())
+    for i, a in enumerate(argv):
+        for flag in flags:
+            if a == flag and i + 1 < len(argv) and not argv[i + 1].startswith("-"):
+                return argv[i + 1]
+            if flag.startswith("--") and a.startswith(flag + "="):
+                return a.split("=", 1)[1] or None
+    return None
+
+
+def _read_cmdline(pid: int) -> list[str]:
+    try:
+        raw = Path(f"/proc/{pid}/cmdline").read_bytes()
+    except OSError:
+        return []
+    return [p.decode("utf-8", errors="replace") for p in raw.split(b"\0") if p]
+
+
+def pane_foreground_processes(pane_pid: int, limit: int = 32) -> list[tuple[int, list[str]]]:
+    """(pid, argv) of the pane's foreground job and its descendants (read-only /proc scan)."""
+    pgid = _foreground_pgid(pane_pid)
+    if pgid is None:
+        return []
+    pids = [pgid]
+    try:
+        import psutil
+
+        pids += [c.pid for c in psutil.Process(pgid).children(recursive=True)][: limit - 1]
+    except Exception:
+        pass
+    return [(pid, argv) for pid in pids if (argv := _read_cmdline(pid))]
+
+
+def claude_session_registry() -> dict[int, str]:
+    """pid -> sessionId of live Claude processes, from `~/.claude/sessions/<pid>.json` only."""
+    from app.engines.claude import _claude_home, _proc_stat
+
+    out: dict[int, str] = {}
+    reg_dir = _claude_home() / "sessions"
+    if not reg_dir.is_dir():
+        return out
+    for path in reg_dir.glob("*.json"):
+        try:
+            data = json.loads(path.read_text())
+            pid = int(data.get("pid"))
+            sid = str(data.get("sessionId") or "")
+        except (OSError, ValueError, TypeError, AttributeError):
+            continue
+        st = _proc_stat(pid)
+        proc_start = str(data.get("procStart") or "")
+        if not sid or st is None or (proc_start.isdigit() and int(proc_start) != st[1]):
+            continue  # dead process, or a stale entry whose pid was reused
+        out[pid] = sid
+    return out
+
+
+def resolve_session_identity(
+    session: dict[str, Any],
+    claude_registry: dict[int, str] | None = None,
+    processes: list[tuple[int, list[str]]] | None = None,
+) -> dict[str, Any]:
+    """Add `harness` and `provider_session_id` to a parsed session dict (in place).
+
+    harness: the `@aod_harness` tag -> the agent CLI running in the pane (also node-wrapped)
+    -> the session-name prefix -> None. provider_session_id: the Claude session registry
+    (pid -> sessionId) or the session id on the running CLI's command line.
+    `thread_id` is set from `@aod_thread`; the API fills it from provider_session_id otherwise.
+    """
+    cmd = (session.get("current_command") or "").lower()
+    pane_pid = session.get("pane_pid")
+    busy = cmd not in _IDLE_SHELLS and bool(pane_pid)
+    procs = processes
+    running: str | None = None
+    if busy:
+        running = _CMD_TO_HARNESS.get(cmd)
+        if running is None or running == "claude":
+            procs = procs if procs is not None else pane_foreground_processes(int(pane_pid))
+            running = running or next((h for _, argv in procs if (h := harness_from_argv(argv))), None)
+
+    harness = session.get("aod_harness") or running or harness_from_name(session["name"])
+    provider_sid: str | None = None
+    if busy and harness in ("claude", "codex", "opencode", "antigravity") and running == harness:
+        procs = procs if procs is not None else pane_foreground_processes(int(pane_pid))
+        for pid, argv in procs:
+            if harness == "claude" and claude_registry and pid in claude_registry:
+                provider_sid = claude_registry[pid]
+                break
+            if harness_from_argv(argv) == harness and (sid := session_id_from_argv(harness, argv)):
+                provider_sid = sid
+                break
+    session["harness"] = harness
+    session["provider_session_id"] = provider_sid
+    session["thread_id"] = session.get("aod_thread")
+    return session
+
+
+async def describe_tmux_sessions() -> list[dict[str, Any]]:
+    """`list_tmux_sessions` plus resolved `harness` / `provider_session_id` / `thread_id` (tag only)."""
+    sessions = await list_tmux_sessions()
+    if not sessions:
+        return sessions
+
+    def _resolve() -> list[dict[str, Any]]:
+        needs_registry = any(
+            (s.get("current_command") or "").lower() not in _IDLE_SHELLS for s in sessions
+        )
+        registry = claude_session_registry() if needs_registry else {}
+        return [resolve_session_identity(s, registry) for s in sessions]
+
+    return await asyncio.to_thread(_resolve)
+
+
+async def find_thread_tmux_session(thread_id: str, fallback_name: str | None = None) -> dict[str, Any] | None:
+    """A chat thread's tmux session: the one tagged `@aod_thread=<thread_id>` (survives renames),
+    else the one named `fallback_name` (sessions created before tagging)."""
+    sessions = await list_tmux_sessions()
+    tagged = next((s for s in sessions if s.get("aod_thread") == thread_id), None)
+    if tagged is not None:
+        return tagged
+    if fallback_name:
+        return next((s for s in sessions if s["name"] == fallback_name), None)
+    return None
+
+
+async def resolve_thread_tmux_name(thread_id: str, fallback_name: str) -> str:
+    """Current name of a thread's tmux session (follows renames); `fallback_name` if none exists."""
+    found = await find_thread_tmux_session(thread_id, fallback_name)
+    return found["name"] if found else fallback_name
+
+
 async def ensure_tmux_session(
     name: str,
     cwd: str | None = None,
     command: str | None = None,
+    send_if_idle_shell: bool = False,
+    harness: str | None = None,
+    thread_id: str | None = None,
 ) -> dict[str, Any]:
+    """Create the session if missing. A newly created session is tagged with `@aod_harness` /
+    `@aod_thread` so its identity survives renames; existing sessions are never re-tagged."""
     validate_session_name(name)
+    if harness is not None and harness not in SESSION_HARNESSES:
+        raise ValueError(f"Unknown harness: {harness}")
+    if thread_id is not None and not SESSION_NAME_RE.match(thread_id):
+        raise ValueError("Invalid thread id.")
     work_dir = cwd or settings.default_cwd
     if not Path(work_dir).is_dir():
         work_dir = settings.default_cwd
@@ -128,12 +430,22 @@ async def ensure_tmux_session(
             raise RuntimeError(f"Failed to create tmux session '{name}' (exit {code}).")
         await _run_tmux(["set-option", "-t", name, "mouse", "on"], capture_output=False)
         await _run_tmux(["set-option", "-t", name, "history-limit", "50000"], capture_output=False)
+        await _run_tmux(["set-option", "-s", "set-clipboard", "on"], capture_output=False)
+        await _run_tmux(["set-option", "-t", name, "allow-passthrough", "on"], capture_output=False)
+        if harness:
+            await _run_tmux(["set-option", "-t", name, AOD_HARNESS_OPTION, harness], capture_output=False)
+        if thread_id:
+            await _run_tmux(["set-option", "-t", name, AOD_THREAD_OPTION, thread_id], capture_output=False)
         created = True
 
     if command and created:
-        # Give the shell a brief moment to initialize before sending the command
         await asyncio.sleep(0.25)
         await _run_tmux(["send-keys", "-t", name, command, "C-m"], capture_output=False)
+    elif command and send_if_idle_shell:
+        cur = next((s for s in await list_tmux_sessions() if s["name"] == name), None)
+        cur_cmd = (cur.get("current_command") or "").lower() if cur else ""
+        if cur_cmd in ("bash", "zsh", "fish", "sh"):
+            await _run_tmux(["send-keys", "-t", name, command, "C-m"], capture_output=False)
 
     sessions = await list_tmux_sessions()
     match = next((s for s in sessions if s["name"] == name), None)
@@ -144,6 +456,34 @@ async def ensure_tmux_session(
         "created": 0,
         "current_command": command or "shell",
         "current_path": work_dir,
+    }
+
+
+async def capture_tmux_pane(
+    name: str,
+    *,
+    lines: int = 1000,
+    join_wrapped: bool = True,
+) -> dict[str, Any]:
+    """Capture plain-text pane content + scrollback from tmux (with wrapped lines joined cleanly)."""
+    validate_session_name(name)
+    safe_lines = max(50, min(lines, 10000))
+    args = ["capture-pane", "-p", "-t", name, "-S", f"-{safe_lines}"]
+    if join_wrapped:
+        args.insert(2, "-J")
+    code, out, err = await _run_tmux(args, timeout=5.0, capture_output=True)
+    if code != 0:
+        if "can't find" in err.lower() or "no server" in err.lower():
+            raise KeyError(f"Session not found: {name}")
+        raise RuntimeError(f"Failed to capture pane for '{name}': {err}")
+    # Preserve internal whitespace/blank lines, trim only trailing blank lines at bottom
+    cleaned = out.rstrip("\n")
+    return {
+        "session": name,
+        "lines": safe_lines,
+        "joined_wrapped": join_wrapped,
+        "text": cleaned,
+        "line_count": len(cleaned.splitlines()) if cleaned else 0,
     }
 
 

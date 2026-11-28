@@ -144,6 +144,18 @@ def _summarize_input(inp: Any) -> str:
     return str(inp)[:240]
 
 
+# User-role records the Claude CLI writes itself (background-task notices, local slash
+# commands such as /model and their output) — not prompts the user typed to the agent.
+_CLAUDE_NON_PROMPT_PREFIXES = (
+    "<task-notification>",
+    "<command-name>",
+    "<command-message>",
+    "<local-command-stdout>",
+    "<local-command-stderr>",
+    "<local-command-caveat>",
+)
+
+
 def _load_claude_transcript(session_id: str) -> list[dict[str, Any]]:
     path = _find_claude_session_file(session_id)
     if not path:
@@ -161,7 +173,8 @@ def _load_claude_transcript(session_id: str) -> list[dict[str, Any]]:
         except json.JSONDecodeError:
             continue
 
-        if rec.get("isSidechain"):
+        # Skip subagent sidechains and CLI-injected meta records (local slash-command caveats etc.)
+        if rec.get("isSidechain") or rec.get("isMeta"):
             continue
         rtype = rec.get("type")
         ts = _parse_iso_ts(rec.get("timestamp"), base_ts + idx * 0.01)
@@ -171,7 +184,7 @@ def _load_claude_transcript(session_id: str) -> list[dict[str, Any]]:
             content = msg.get("content")
             if isinstance(content, str):
                 clean = content.strip()
-                if clean:
+                if clean and not clean.startswith(_CLAUDE_NON_PROMPT_PREFIXES):
                     messages.append(
                         {
                             "role": "user",

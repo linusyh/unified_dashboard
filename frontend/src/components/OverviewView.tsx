@@ -115,13 +115,24 @@ export function OverviewView({
           </div>
         </div>
 
-        <div className="rounded-xl bg-slate-900/75 border border-slate-800/80 p-4">
+        <div
+          onClick={() => onNavigate('system')}
+          className="rounded-xl bg-slate-900/75 border border-slate-800/80 hover:border-slate-700 p-4 cursor-pointer transition-colors"
+          title="Open System Health to view all GPUs"
+        >
           <div className="flex items-center justify-between text-xs text-slate-400">
-            <span className="flex items-center gap-1.5">
+            <span className="flex shrink-0 items-center gap-1.5 whitespace-nowrap">
               <Microchip className="h-3.5 w-3.5 text-violet-400" />
-              {primaryGpu ? 'GPU' : 'Root Disk'}
+              {primaryGpu
+                ? snapshot && snapshot.gpus.length > 1
+                  ? `GPUs (${snapshot.gpus.length})`
+                  : 'GPU'
+                : 'Root Disk'}
             </span>
-            <span className="truncate max-w-[140px]">
+            <span
+              className="ml-2 min-w-0 truncate max-w-[65%]"
+              title={primaryGpu ? primaryGpu.name : rootDisk?.mountpoint ?? undefined}
+            >
               {primaryGpu ? primaryGpu.name : rootDisk?.mountpoint ?? '--'}
             </span>
           </div>
@@ -178,14 +189,15 @@ export function OverviewView({
             </button>
           </div>
 
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 2xl:grid-cols-4">
             {harnesses.map((h) => (
-              <div key={h.id} className="rounded-lg bg-slate-950/70 border border-slate-800 p-3 flex flex-col justify-between gap-3">
-                <div>
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-medium text-sm text-slate-100">{h.name}</span>
+              <div key={h.id} className="min-w-0 rounded-lg bg-slate-950/70 border border-slate-800 p-3 flex flex-col justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+                    <span className="min-w-0 truncate font-medium text-sm text-slate-100" title={h.name}>{h.name}</span>
                     <span
-                      className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                      title={h.status_label}
+                      className={`max-w-full truncate rounded-full px-2 py-0.5 text-[10px] font-medium ${
                         h.authenticated
                           ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
                           : 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
@@ -194,11 +206,14 @@ export function OverviewView({
                       {h.status_label}
                     </span>
                   </div>
-                  <div className="mt-1 text-[11px] text-slate-400 truncate">
+                  <div className="mt-1 text-[11px] text-slate-400 truncate" title={h.version || undefined}>
                     {h.version || 'Not detected'}
                   </div>
                   {(h.subscription || h.account) && (
-                    <div className="mt-1 text-[11px] text-slate-300 truncate">
+                    <div
+                      className="mt-1 text-[11px] text-slate-300 truncate"
+                      title={[h.subscription, h.account].filter(Boolean).join(' · ')}
+                    >
                       {[h.subscription, h.account].filter(Boolean).join(' · ')}
                     </div>
                   )}
@@ -248,7 +263,7 @@ export function OverviewView({
                     className="w-full flex items-center justify-between rounded-lg bg-slate-950/70 hover:bg-slate-800/80 border border-slate-800 px-3 py-2 text-left transition-colors"
                   >
                     <div className="min-w-0">
-                      <div className="text-xs font-medium text-slate-100 truncate">{s.name}</div>
+                      <div className="text-xs font-medium text-slate-100 truncate" title={s.name}>{s.name}</div>
                       <div className="text-[11px] text-slate-400 truncate">{s.current_command}</div>
                     </div>
                     <span className="text-[10px] text-cyan-400 shrink-0 ml-2">Attach →</span>
