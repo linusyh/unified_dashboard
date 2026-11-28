@@ -160,7 +160,9 @@ export function Sidebar({
                 : 'bg-slate-800/80 text-slate-200 hover:bg-slate-700'
             }`}
           >
-            <span className="min-w-0 truncate font-mono text-[10px]">{activeCommentSetName}.json</span>
+            <span className="min-w-0 truncate font-mono text-[10px]" title={`${activeCommentSetName}.json`}>
+              {activeCommentSetName}.json
+            </span>
             <span
               className={`shrink-0 rounded-full px-1.5 py-px text-[10px] font-bold tabular-nums ${
                 openCommentCount > 0 ? 'bg-cyan-400 text-slate-950' : 'bg-slate-700 text-slate-300'

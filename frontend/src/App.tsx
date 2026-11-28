@@ -1,5 +1,5 @@
 import { Menu, MessageSquarePlus, PanelLeftOpen } from 'lucide-react'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, wsUrl } from './api/client'
 import { BrainView } from './components/BrainView'
 import { ChatView } from './components/ChatView'
@@ -48,9 +48,11 @@ export default function App() {
   const [harnessesLoading, setHarnessesLoading] = useState(false)
   const [sessions, setSessions] = useState<TmuxSession[]>([])
   const [activeSession, setActiveSession] = useState<string | null>(initialRoute.session)
-  // A session name from the URL is only trusted once the session list has
-  // been fetched (attaching to an unknown name would create a new tmux session).
-  const [sessionsLoaded, setSessionsLoaded] = useState(false)
+  // Session named by the URL (on load and on Back/Forward). Handed to TerminalView
+  // as `initialSession`; it only selects it once it exists in the fetched list, so
+  // an unknown name from the URL never attaches to (and creates) a tmux session.
+  const [routeSession, setRouteSession] = useState<string | null>(initialRoute.session)
+  const sessionsRef = useRef<TmuxSession[]>([])
   const [threads, setThreads] = useState<ChatThread[]>([])
   const [activeThreadId, setActiveThreadId] = useState<string | null>(initialRoute.threadId)
   const [bannerError, setBannerError] = useState<string | null>(null)
@@ -99,14 +101,19 @@ export default function App() {
       const route = parseRoute(window.location.pathname)
       setActiveTab(route.tab)
       if (route.threadId) setActiveThreadId(route.threadId)
-      if (route.session) setActiveSession(route.session)
+      if (route.session) {
+        setRouteSession(route.session)
+        if (sessionsRef.current.some((s) => s.name === route.session)) setActiveSession(route.session)
+      }
     }
     window.addEventListener('popstate', onPopState)
     return () => window.removeEventListener('popstate', onPopState)
   }, [])
 
   const navigateTab = (tab: NavTab) => {
-    pushPath(buildPath(tab, activeThreadId, activeSession))
+    // Terminal gets a bare /terminal: TerminalView may restore the remembered
+    // session on first open, and the URL is then filled in with replaceState.
+    pushPath(tab === 'terminal' ? '/terminal' : buildPath(tab, activeThreadId, activeSession))
     setActiveTab(tab)
   }
 
@@ -118,6 +125,7 @@ export default function App() {
 
   const openTerminalSession = (name: string) => {
     pushPath(buildPath('terminal', null, name))
+    setRouteSession(name)
     setActiveSession(name)
     setActiveTab('terminal')
   }
@@ -133,17 +141,24 @@ export default function App() {
     setActiveThreadId(id)
   }
 
-  // Selecting a tmux session inside Terminal. Pass { replace: true } for
-  // automatic selections (e.g. restoring a remembered session) so they don't
-  // add a Back entry.
-  const selectSession = (name: string, opts?: { replace?: boolean }) => {
+  // Selecting a tmux session inside Terminal. Switching between sessions adds a
+  // Back entry; filling in a session for a bare /terminal (TerminalView restoring
+  // the remembered session) just canonicalises the URL.
+  const selectSession = (name: string) => {
     if (activeTab === 'terminal') {
       const path = buildPath('terminal', null, name)
-      if (opts?.replace) replacePath(path)
-      else pushPath(path)
+      if (parseRoute(window.location.pathname).session) pushPath(path)
+      else replacePath(path)
     }
     setActiveSession(name)
   }
+
+  // TerminalView reports the session it settled on; keep the URL in step.
+  const handleTerminalSessionChange = useCallback((name: string | null) => {
+    if (parseRoute(window.location.pathname).tab !== 'terminal') return
+    const path = buildPath('terminal', null, name)
+    if (path !== window.location.pathname) window.history.replaceState(null, '', path)
+  }, [])
 
   // UI Comment Mode & Review Sets state
   const [commentMode, setCommentMode] = useState(false)
@@ -176,11 +191,11 @@ export default function App() {
     try {
       const res = await api.terminalSessions()
       setSessions(res.sessions)
+      sessionsRef.current = res.sessions
       setActiveSession((prev) => {
         if (prev && res.sessions.some((s) => s.name === prev)) return prev
         return res.sessions[0]?.name ?? null
       })
-      setSessionsLoaded(true)
     } catch {
       // ignore
     }
@@ -500,8 +515,10 @@ export default function App() {
             {activeTab === 'terminal' && (
               <TerminalView
                 sessions={sessions}
-                activeSession={sessionsLoaded ? activeSession : null}
+                activeSession={activeSession}
                 onSelectSession={selectSession}
+                initialSession={routeSession}
+                onSessionChange={handleTerminalSessionChange}
                 onRefreshSessions={refreshSessions}
                 accentColor={accentColor}
               />

@@ -69,6 +69,8 @@ export function CommentModeLayer({
           // was pressed inside a text field (chat composer, rename inputs, a
           // reply being typed in the comments drawer): those own their Esc.
           if (e.defaultPrevented || e.isComposing || isEditableTarget(e.target)) return
+          // An open modal (model picker, full-screen diagram) owns Esc: close it first.
+          if (document.querySelector('[role="dialog"][aria-modal="true"]')) return
           if (onEscapeExit) onEscapeExit()
           else onToggleMode()
         }
