@@ -1,6 +1,116 @@
 @import "tailwindcss";
 @import "@xterm/xterm/css/xterm.css";
 
+/* Neutral near-black dark theme (default) — removes blue slate cast */
+:root,
+:root[data-theme="dark"] {
+  --color-slate-950: #050507;
+  --color-slate-900: #0d0d10;
+  --color-slate-800: #1a1a20;
+  --color-slate-700: #292932;
+  --color-slate-600: #40404c;
+  --color-slate-500: #71717e;
+  --color-slate-400: #9b9ba8;
+  --color-slate-300: #cbcbd4;
+  --color-slate-200: #e5e5ea;
+  --color-slate-100: #f4f4f6;
+  color-scheme: dark;
+}
+
+/* Crisp neutral light theme */
+:root[data-theme="light"] {
+  --color-slate-950: #f7f7f8;
+  --color-slate-900: #ffffff;
+  --color-slate-800: #e4e4e7;
+  --color-slate-700: #d4d4d8;
+  --color-slate-600: #a1a1aa;
+  --color-slate-500: #71717a;
+  --color-slate-400: #52525b;
+  --color-slate-300: #3f3f46;
+  --color-slate-200: #27272a;
+  --color-slate-100: #09090b;
+  color-scheme: light;
+}
+
+/* Accent: Green (default) */
+:root,
+:root[data-theme="dark"][data-accent="green"] {
+  --color-cyan-200: #bbf7d0;
+  --color-cyan-300: #86efac;
+  --color-cyan-400: #4ade80;
+  --color-cyan-500: #22c55e;
+  --color-cyan-950: #052e16;
+}
+:root[data-theme="light"][data-accent="green"] {
+  --color-cyan-200: #166534;
+  --color-cyan-300: #15803d;
+  --color-cyan-400: #16a34a;
+  --color-cyan-500: #15803d;
+  --color-cyan-950: #dcfce7;
+}
+
+/* Accent: Orange */
+:root[data-theme="dark"][data-accent="orange"] {
+  --color-cyan-200: #fed7aa;
+  --color-cyan-300: #fdba74;
+  --color-cyan-400: #fb923c;
+  --color-cyan-500: #f97316;
+  --color-cyan-950: #431407;
+}
+:root[data-theme="light"][data-accent="orange"] {
+  --color-cyan-200: #9a3412;
+  --color-cyan-300: #c2410c;
+  --color-cyan-400: #ea580c;
+  --color-cyan-500: #ea580c;
+  --color-cyan-950: #ffedd5;
+}
+
+/* Accent: Purple */
+:root[data-theme="dark"][data-accent="purple"] {
+  --color-cyan-200: #e9d5ff;
+  --color-cyan-300: #d8b4fe;
+  --color-cyan-400: #c084fc;
+  --color-cyan-500: #a855f7;
+  --color-cyan-950: #3b0764;
+}
+:root[data-theme="light"][data-accent="purple"] {
+  --color-cyan-200: #6b21a8;
+  --color-cyan-300: #7e22ce;
+  --color-cyan-400: #9333ea;
+  --color-cyan-500: #9333ea;
+  --color-cyan-950: #f3e8ff;
+}
+
+/* Accent: Cyan (optional) */
+:root[data-theme="dark"][data-accent="cyan"] {
+  --color-cyan-200: #a5f3fc;
+  --color-cyan-300: #67e8f9;
+  --color-cyan-400: #22d3ee;
+  --color-cyan-500: #06b6d4;
+  --color-cyan-950: #083344;
+}
+:root[data-theme="light"][data-accent="cyan"] {
+  --color-cyan-200: #155e75;
+  --color-cyan-300: #0e7490;
+  --color-cyan-400: #0891b2;
+  --color-cyan-500: #0891b2;
+  --color-cyan-950: #cffafe;
+}
+
+/* Improve light-mode readability for emerald/amber/rose/violet text accents */
+:root[data-theme="light"] {
+  --color-emerald-300: #047857;
+  --color-emerald-400: #059669;
+  --color-amber-200: #92400e;
+  --color-amber-300: #b45309;
+  --color-amber-400: #d97706;
+  --color-rose-200: #9f1239;
+  --color-rose-300: #be123c;
+  --color-rose-400: #e11d48;
+  --color-violet-400: #7c3aed;
+  --color-sky-400: #0284c7;
+}
+
 @layer base {
   html,
   body,
@@ -11,7 +121,7 @@
 
   * {
     scrollbar-width: thin;
-    scrollbar-color: rgb(51 65 85) transparent;
+    scrollbar-color: var(--color-slate-700) transparent;
   }
 }
 

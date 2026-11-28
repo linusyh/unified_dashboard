@@ -8,11 +8,13 @@ import {
   LayoutDashboard,
   MessageSquare,
   MessageSquarePlus,
+  Moon,
   ShieldCheck,
+  Sun,
   Terminal,
   X,
 } from 'lucide-react'
-import type { NavTab, TailscaleStatus } from '../types/api'
+import type { AccentColor, NavTab, TailscaleStatus, ThemeMode } from '../types/api'
 
 interface SidebarProps {
   activeTab: NavTab
@@ -32,7 +34,18 @@ interface SidebarProps {
   onToggleCommentsDrawer: () => void
   activeCommentSetName: string
   openCommentCount: number
+  themeMode: ThemeMode
+  onChangeThemeMode: (mode: ThemeMode) => void
+  accentColor: AccentColor
+  onChangeAccentColor: (accent: AccentColor) => void
 }
+
+const ACCENT_SWATCHES: Array<{ id: AccentColor; label: string; dot: string }> = [
+  { id: 'green', label: 'Green', dot: '#22c55e' },
+  { id: 'orange', label: 'Orange', dot: '#f97316' },
+  { id: 'purple', label: 'Purple', dot: '#a855f7' },
+  { id: 'cyan', label: 'Cyan', dot: '#06b6d4' },
+]
 
 const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: typeof LayoutDashboard; badgeKey?: 'sessions' | 'docker' | 'threads' }> = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
@@ -61,6 +74,10 @@ export function Sidebar({
   onToggleCommentsDrawer,
   activeCommentSetName,
   openCommentCount,
+  themeMode,
+  onChangeThemeMode,
+  accentColor,
+  onChangeAccentColor,
 }: SidebarProps) {
   const content = (
     <div className="flex h-full flex-col bg-slate-950 border-r border-slate-800/80 w-64">
@@ -188,6 +205,47 @@ export function Sidebar({
       </nav>
 
       <div className="p-3 border-t border-slate-800/80 space-y-2 text-xs">
+        {/* Theme & Accent Switcher */}
+        <div className="flex items-center justify-between rounded-lg bg-slate-900/70 px-2.5 py-2 border border-slate-800/70">
+          <div className="flex items-center gap-1.5">
+            {ACCENT_SWATCHES.map((sw) => {
+              const selected = accentColor === sw.id
+              return (
+                <button
+                  key={sw.id}
+                  onClick={() => onChangeAccentColor(sw.id)}
+                  title={`${sw.label} accent`}
+                  aria-label={`${sw.label} accent`}
+                  className={`h-4 w-4 rounded-full transition-transform ${
+                    selected ? 'scale-115 ring-2 ring-slate-100 ring-offset-1 ring-offset-slate-900' : 'opacity-65 hover:opacity-100'
+                  }`}
+                  style={{ backgroundColor: sw.dot }}
+                />
+              )
+            })}
+          </div>
+          <div className="inline-flex items-center rounded-md bg-slate-950 border border-slate-800 p-0.5">
+            <button
+              onClick={() => onChangeThemeMode('dark')}
+              title="Dark mode"
+              className={`rounded px-1.5 py-1 transition-colors ${
+                themeMode === 'dark' ? 'bg-slate-800 text-slate-100' : 'text-slate-500 hover:text-slate-300'
+              }`}
+            >
+              <Moon className="h-3 w-3" />
+            </button>
+            <button
+              onClick={() => onChangeThemeMode('light')}
+              title="Light mode"
+              className={`rounded px-1.5 py-1 transition-colors ${
+                themeMode === 'light' ? 'bg-slate-800 text-slate-100' : 'text-slate-500 hover:text-slate-300'
+              }`}
+            >
+              <Sun className="h-3 w-3" />
+            </button>
+          </div>
+        </div>
+
         <div className="flex items-center justify-between rounded-lg bg-slate-900/70 px-3 py-2 border border-slate-800/70">
           <span className="text-slate-400">Live Stream</span>
           <span className={`flex items-center gap-1.5 font-medium ${wsConnected ? 'text-emerald-400' : 'text-amber-400'}`}>

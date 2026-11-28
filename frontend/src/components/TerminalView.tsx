@@ -4,13 +4,55 @@ import { Terminal as XTerm } from '@xterm/xterm'
 import { Plus, RefreshCw, Terminal as TerminalIcon, Trash2 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { api, wsUrl } from '../api/client'
-import type { TmuxSession } from '../types/api'
+import type { AccentColor, ThemeMode, TmuxSession } from '../types/api'
 
 interface TerminalViewProps {
   sessions: TmuxSession[]
   activeSession: string | null
   onSelectSession: (name: string) => void
   onRefreshSessions: () => Promise<void>
+  themeMode: ThemeMode
+  accentColor: AccentColor
+}
+
+const ACCENT_HEX: Record<AccentColor, string> = {
+  green: '#4ade80',
+  orange: '#fb923c',
+  purple: '#c084fc',
+  cyan: '#22d3ee',
+}
+
+function buildXtermTheme(mode: ThemeMode, accent: AccentColor) {
+  if (mode === 'light') {
+    return {
+      background: '#fafafa',
+      foreground: '#18181b',
+      cursor: ACCENT_HEX[accent],
+      selectionBackground: '#d4d4d8',
+      black: '#18181b',
+      brightBlack: '#71717a',
+      cyan: '#0891b2',
+      green: '#16a34a',
+      yellow: '#ca8a04',
+      red: '#dc2626',
+      blue: '#2563eb',
+      magenta: '#9333ea',
+    }
+  }
+  return {
+    background: '#050507',
+    foreground: '#f4f4f6',
+    cursor: ACCENT_HEX[accent],
+    selectionBackground: '#27272a',
+    black: '#0d0d10',
+    brightBlack: '#52525b',
+    cyan: '#22d3ee',
+    green: '#4ade80',
+    yellow: '#fbbf24',
+    red: '#fb7185',
+    blue: '#60a5fa',
+    magenta: '#c084fc',
+  }
 }
 
 const MOBILE_KEYS: Array<{ label: string; seq: string }> = [
@@ -31,6 +73,8 @@ export function TerminalView({
   activeSession,
   onSelectSession,
   onRefreshSessions,
+  themeMode,
+  accentColor,
 }: TerminalViewProps) {
   const containerRef = useRef<HTMLDivElement | null>(null)
   const termRef = useRef<XTerm | null>(null)
@@ -101,20 +145,7 @@ export function TerminalView({
       cursorBlink: true,
       fontSize: 13,
       fontFamily: 'JetBrains Mono, Fira Code, ui-monospace, SFMono-Regular, Menlo, monospace',
-      theme: {
-        background: '#020617',
-        foreground: '#e2e8f0',
-        cursor: '#22d3ee',
-        selectionBackground: '#0e7490',
-        black: '#0f172a',
-        brightBlack: '#475569',
-        cyan: '#22d3ee',
-        green: '#34d399',
-        yellow: '#fbbf24',
-        red: '#fb7185',
-        blue: '#60a5fa',
-        magenta: '#c084fc',
-      },
+      theme: buildXtermTheme(themeMode, accentColor),
       scrollback: 10000,
     })
 
@@ -186,6 +217,13 @@ export function TerminalView({
       termRef.current = null
     }
   }, [activeSession, reconnectSeq])
+
+  // Live-update xterm colors when switching Dark/Light or Accent without reconnecting
+  useEffect(() => {
+    if (termRef.current) {
+      termRef.current.options.theme = buildXtermTheme(themeMode, accentColor)
+    }
+  }, [themeMode, accentColor])
 
   return (
     <div className="flex flex-col h-[calc(100vh-5.5rem)] md:h-[calc(100vh-3rem)] gap-3">

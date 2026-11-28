@@ -234,4 +234,7 @@ export interface CommentSetDetail {
   comments: UiComment[]
 }
 
+export type ThemeMode = 'dark' | 'light'
+export type AccentColor = 'green' | 'orange' | 'purple' | 'cyan'
+
 export type NavTab = 'overview' | 'chat' | 'terminal' | 'harnesses' | 'docker' | 'system'

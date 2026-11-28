@@ -96,7 +96,7 @@ export function OverviewView({
             <div className="text-2xl font-semibold tabular-nums text-slate-100">
               {snapshot ? `${snapshot.cpu.percent.toFixed(1)}%` : '--'}
             </div>
-            <Sparkline data={cpuHistory} color="#22d3ee" />
+            <Sparkline data={cpuHistory} color="var(--color-cyan-400)" />
           </div>
         </div>
 
@@ -111,7 +111,7 @@ export function OverviewView({
             <div className="text-2xl font-semibold tabular-nums text-slate-100">
               {snapshot ? `${snapshot.memory.percent.toFixed(1)}%` : '--'}
             </div>
-            <Sparkline data={memHistory} color="#34d399" />
+            <Sparkline data={memHistory} color="var(--color-emerald-400)" />
           </div>
         </div>
 

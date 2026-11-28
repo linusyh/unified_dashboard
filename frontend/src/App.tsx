@@ -11,6 +11,7 @@ import { Sidebar } from './components/Sidebar'
 import { SystemView } from './components/SystemView'
 import { TerminalView } from './components/TerminalView'
 import type {
+  AccentColor,
   ChatThread,
   CommentSetDetail,
   CommentSetSummary,
@@ -19,6 +20,7 @@ import type {
   NavTab,
   SystemSnapshot,
   TailscaleStatus,
+  ThemeMode,
   TmuxSession,
   UiComment,
 } from './types/api'
@@ -41,6 +43,25 @@ export default function App() {
   const [threads, setThreads] = useState<ChatThread[]>([])
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null)
   const [bannerError, setBannerError] = useState<string | null>(null)
+
+  // Theme & Accent state (persisted in localStorage; neutral dark + green default)
+  const [themeMode, setThemeMode] = useState<ThemeMode>(() => {
+    const saved = localStorage.getItem('aod-theme-mode')
+    return saved === 'light' || saved === 'dark' ? saved : 'dark'
+  })
+  const [accentColor, setAccentColor] = useState<AccentColor>(() => {
+    const saved = localStorage.getItem('aod-accent-color')
+    return saved === 'green' || saved === 'orange' || saved === 'purple' || saved === 'cyan' ? saved : 'green'
+  })
+
+  useEffect(() => {
+    const root = document.documentElement
+    root.dataset.theme = themeMode
+    root.dataset.accent = accentColor
+    root.classList.toggle('dark', themeMode === 'dark')
+    localStorage.setItem('aod-theme-mode', themeMode)
+    localStorage.setItem('aod-accent-color', accentColor)
+  }, [themeMode, accentColor])
 
   // UI Comment Mode & Review Sets state
   const [commentMode, setCommentMode] = useState(false)
@@ -282,6 +303,10 @@ export default function App() {
         onToggleCommentsDrawer={() => setCommentsDrawerOpen((v) => !v)}
         activeCommentSetName={activeCommentSet?.name ?? 'default'}
         openCommentCount={openCommentCount}
+        themeMode={themeMode}
+        onChangeThemeMode={setThemeMode}
+        accentColor={accentColor}
+        onChangeAccentColor={setAccentColor}
       />
 
       <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
@@ -356,6 +381,8 @@ export default function App() {
                 activeSession={activeSession}
                 onSelectSession={setActiveSession}
                 onRefreshSessions={refreshSessions}
+                themeMode={themeMode}
+                accentColor={accentColor}
               />
             )}
             {activeTab === 'harnesses' && (
