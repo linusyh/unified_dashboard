@@ -1,4 +1,4 @@
-import { Menu, MessageSquarePlus } from 'lucide-react'
+import { Menu, MessageSquarePlus, PanelLeftOpen } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import { api, wsUrl } from './api/client'
 import { ChatView } from './components/ChatView'
@@ -28,6 +28,9 @@ import type { DomTargetInfo } from './utils/domCommentTarget'
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<NavTab>('overview')
+  const [desktopSidebarHidden, setDesktopSidebarHidden] = useState<boolean>(() => {
+    return localStorage.getItem('aod-sidebar-hidden') === 'true'
+  })
   const [mobileOpen, setMobileOpen] = useState(false)
   const [wsConnected, setWsConnected] = useState(false)
 
@@ -62,6 +65,10 @@ export default function App() {
     localStorage.setItem('aod-theme-mode', themeMode)
     localStorage.setItem('aod-accent-color', accentColor)
   }, [themeMode, accentColor])
+
+  useEffect(() => {
+    localStorage.setItem('aod-sidebar-hidden', String(desktopSidebarHidden))
+  }, [desktopSidebarHidden])
 
   // UI Comment Mode & Review Sets state
   const [commentMode, setCommentMode] = useState(false)
@@ -288,6 +295,8 @@ export default function App() {
       <Sidebar
         activeTab={activeTab}
         onSelect={setActiveTab}
+        desktopHidden={desktopSidebarHidden}
+        onHideDesktop={() => setDesktopSidebarHidden(true)}
         mobileOpen={mobileOpen}
         onCloseMobile={() => setMobileOpen(false)}
         wsConnected={wsConnected}
@@ -310,6 +319,40 @@ export default function App() {
       />
 
       <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
+        {/* Desktop compact top bar when sidebar is hidden */}
+        {desktopSidebarHidden && (
+          <div className="hidden md:flex items-center justify-between px-4 py-2 border-b border-slate-800/80 bg-slate-950/90">
+            <button
+              onClick={() => setDesktopSidebarHidden(false)}
+              className="inline-flex items-center gap-1.5 rounded-md bg-slate-900 hover:bg-slate-800 border border-slate-800 px-2.5 py-1 text-xs font-medium text-slate-200 transition-colors"
+              title="Show sidebar"
+            >
+              <PanelLeftOpen className="h-3.5 w-3.5 text-cyan-400" />
+              Sidebar
+            </button>
+            <div data-comment-ui="true" className="flex items-center gap-1.5">
+              <button
+                onClick={() => setCommentMode((v) => !v)}
+                className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                  commentMode ? 'bg-cyan-400 text-slate-950 font-semibold' : 'bg-slate-900 text-slate-200 border border-slate-800 hover:bg-slate-800'
+                }`}
+              >
+                <MessageSquarePlus className="h-3.5 w-3.5" />
+                {commentMode ? 'Commenting' : 'Comment'}
+              </button>
+              <button
+                onClick={() => setCommentsDrawerOpen((v) => !v)}
+                className="inline-flex items-center gap-1 rounded-md bg-slate-900 hover:bg-slate-800 border border-slate-800 px-2 py-1 text-xs text-slate-200"
+              >
+                <span className="font-mono text-[11px]">{activeCommentSet?.name ?? 'default'}</span>
+                <span className="rounded-full bg-cyan-400 px-1.5 text-[10px] font-bold text-slate-950 tabular-nums">
+                  {openCommentCount}
+                </span>
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Mobile top header */}
         <header className="flex md:hidden items-center justify-between px-4 py-3 border-b border-slate-800/80 bg-slate-950">
           <button
@@ -381,7 +424,6 @@ export default function App() {
                 activeSession={activeSession}
                 onSelectSession={setActiveSession}
                 onRefreshSessions={refreshSessions}
-                themeMode={themeMode}
                 accentColor={accentColor}
               />
             )}

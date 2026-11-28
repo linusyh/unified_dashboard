@@ -9,6 +9,7 @@ import {
   MessageSquare,
   MessageSquarePlus,
   Moon,
+  PanelLeftClose,
   ShieldCheck,
   Sun,
   Terminal,
@@ -19,6 +20,8 @@ import type { AccentColor, NavTab, TailscaleStatus, ThemeMode } from '../types/a
 interface SidebarProps {
   activeTab: NavTab
   onSelect: (tab: NavTab) => void
+  desktopHidden: boolean
+  onHideDesktop: () => void
   mobileOpen: boolean
   onCloseMobile: () => void
   wsConnected: boolean
@@ -59,6 +62,8 @@ const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: typeof LayoutDashboard
 export function Sidebar({
   activeTab,
   onSelect,
+  desktopHidden,
+  onHideDesktop,
   mobileOpen,
   onCloseMobile,
   wsConnected,
@@ -92,13 +97,23 @@ export function Sidebar({
               <div className="text-[11px] text-slate-400">CachyOS · Phase 2</div>
             </div>
           </div>
-          <button
-            onClick={onCloseMobile}
-            className="md:hidden rounded-md p-1.5 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
-            aria-label="Close navigation"
-          >
-            <X className="h-4 w-4" />
-          </button>
+          <div className="flex items-center gap-1">
+            <button
+              onClick={onHideDesktop}
+              className="hidden md:inline-flex rounded-md p-1.5 text-slate-400 hover:bg-slate-800 hover:text-slate-100 transition-colors"
+              title="Hide sidebar"
+              aria-label="Hide sidebar"
+            >
+              <PanelLeftClose className="h-4 w-4" />
+            </button>
+            <button
+              onClick={onCloseMobile}
+              className="md:hidden rounded-md p-1.5 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+              aria-label="Close navigation"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
         </div>
 
         {/* Integrated Comment Mode Controls */}
@@ -268,7 +283,7 @@ export function Sidebar({
 
   return (
     <>
-      <aside className="hidden md:block shrink-0">{content}</aside>
+      {!desktopHidden && <aside className="hidden md:block shrink-0">{content}</aside>}
       {mobileOpen && (
         <div className="fixed inset-0 z-50 flex md:hidden">
           <div className="fixed inset-0 bg-black/70 backdrop-blur-xs" onClick={onCloseMobile} />

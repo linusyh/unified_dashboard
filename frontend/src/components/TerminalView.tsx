@@ -4,14 +4,13 @@ import { Terminal as XTerm } from '@xterm/xterm'
 import { Plus, RefreshCw, Terminal as TerminalIcon, Trash2 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { api, wsUrl } from '../api/client'
-import type { AccentColor, ThemeMode, TmuxSession } from '../types/api'
+import type { AccentColor, TmuxSession } from '../types/api'
 
 interface TerminalViewProps {
   sessions: TmuxSession[]
   activeSession: string | null
   onSelectSession: (name: string) => void
   onRefreshSessions: () => Promise<void>
-  themeMode: ThemeMode
   accentColor: AccentColor
 }
 
@@ -22,23 +21,7 @@ const ACCENT_HEX: Record<AccentColor, string> = {
   cyan: '#22d3ee',
 }
 
-function buildXtermTheme(mode: ThemeMode, accent: AccentColor) {
-  if (mode === 'light') {
-    return {
-      background: '#fafafa',
-      foreground: '#18181b',
-      cursor: ACCENT_HEX[accent],
-      selectionBackground: '#d4d4d8',
-      black: '#18181b',
-      brightBlack: '#71717a',
-      cyan: '#0891b2',
-      green: '#16a34a',
-      yellow: '#ca8a04',
-      red: '#dc2626',
-      blue: '#2563eb',
-      magenta: '#9333ea',
-    }
-  }
+function buildXtermTheme(accent: AccentColor) {
   return {
     background: '#050507',
     foreground: '#f4f4f6',
@@ -73,7 +56,6 @@ export function TerminalView({
   activeSession,
   onSelectSession,
   onRefreshSessions,
-  themeMode,
   accentColor,
 }: TerminalViewProps) {
   const containerRef = useRef<HTMLDivElement | null>(null)
@@ -145,7 +127,7 @@ export function TerminalView({
       cursorBlink: true,
       fontSize: 13,
       fontFamily: 'JetBrains Mono, Fira Code, ui-monospace, SFMono-Regular, Menlo, monospace',
-      theme: buildXtermTheme(themeMode, accentColor),
+      theme: buildXtermTheme(accentColor),
       scrollback: 10000,
     })
 
@@ -218,12 +200,12 @@ export function TerminalView({
     }
   }, [activeSession, reconnectSeq])
 
-  // Live-update xterm colors when switching Dark/Light or Accent without reconnecting
+  // Keep terminal dark even in light mode; live-update cursor accent color
   useEffect(() => {
     if (termRef.current) {
-      termRef.current.options.theme = buildXtermTheme(themeMode, accentColor)
+      termRef.current.options.theme = buildXtermTheme(accentColor)
     }
-  }, [themeMode, accentColor])
+  }, [accentColor])
 
   return (
     <div className="flex flex-col h-[calc(100vh-5.5rem)] md:h-[calc(100vh-3rem)] gap-3">
@@ -316,9 +298,9 @@ export function TerminalView({
         })}
       </div>
 
-      {/* Terminal Viewport */}
-      <div className="flex-1 min-h-0 rounded-xl bg-slate-950 border border-slate-800/90 flex flex-col overflow-hidden">
-        <div className="flex items-center justify-between px-3 py-1.5 bg-slate-900/80 border-b border-slate-800 text-[11px] text-slate-400">
+      {/* Terminal Viewport (always dark surface even in light mode) */}
+      <div className="flex-1 min-h-0 rounded-xl bg-[#050507] border border-slate-800/90 flex flex-col overflow-hidden">
+        <div className="flex items-center justify-between px-3 py-1.5 bg-[#0d0d10] border-b border-[#1a1a20] text-[11px] text-[#9b9ba8]">
           <span className="font-mono">
             {activeSession ? `tmux attach -t ${activeSession}` : 'No session selected'}
           </span>
