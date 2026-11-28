@@ -8,6 +8,7 @@ import re
 import shutil
 import signal
 import struct
+import subprocess
 import termios
 from pathlib import Path
 from typing import Any, Awaitable, Callable
@@ -47,37 +48,37 @@ async def _run_tmux(
     if not tmux_bin:
         return 127, "", "tmux is not installed"
 
-    if capture_output:
-        proc = await asyncio.create_subprocess_exec(
-            tmux_bin,
-            *args,
-            stdin=asyncio.subprocess.DEVNULL,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
+    # Use stdlib subprocess.run in a worker thread with close_fds=True so CPython's
+    # _posixsubprocess explicitly closes inherited uvicorn/uvloop listening sockets (>2).
+    def _exec() -> tuple[int, str, str]:
+        if capture_output:
+            res = subprocess.run(
+                [tmux_bin, *args],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                env=_clean_shell_env(),
+                close_fds=True,
+                timeout=timeout,
+            )
+            return (
+                res.returncode,
+                res.stdout.decode("utf-8", errors="replace").strip(),
+                res.stderr.decode("utf-8", errors="replace").strip(),
+            )
+        res = subprocess.run(
+            [tmux_bin, *args],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
             env=_clean_shell_env(),
+            start_new_session=True,
             close_fds=True,
+            timeout=timeout,
         )
-        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
-        return (
-            proc.returncode or 0,
-            stdout.decode("utf-8", errors="replace").strip(),
-            stderr.decode("utf-8", errors="replace").strip(),
-        )
+        return res.returncode, "", ""
 
-    # For commands that may spawn the background tmux daemon (start-server / new-session),
-    # avoid PIPEs so the forked daemon never holds stdout/stderr open and stalls communicate().
-    proc = await asyncio.create_subprocess_exec(
-        tmux_bin,
-        *args,
-        stdin=asyncio.subprocess.DEVNULL,
-        stdout=asyncio.subprocess.DEVNULL,
-        stderr=asyncio.subprocess.DEVNULL,
-        env=_clean_shell_env(),
-        start_new_session=True,
-        close_fds=True,
-    )
-    code = await asyncio.wait_for(proc.wait(), timeout=timeout)
-    return code, "", ""
+    return await asyncio.to_thread(_exec)
 
 
 async def list_tmux_sessions() -> list[dict[str, Any]]:
