@@ -305,6 +305,11 @@ export function TerminalView({
 
         <div className="flex items-center gap-2">
           <input
+            name="tmux-session-name"
+            autoComplete="off"
+            data-1p-ignore="true"
+            data-lpignore="true"
+            data-form-type="other"
             value={newName}
             onChange={(e) => setNewName(e.target.value)}
             onKeyDown={(e) => e.key === 'Enter' && createCustom()}

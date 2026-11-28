@@ -407,6 +407,11 @@ export function ChatView({
             <div>
               <label className="text-[11px] text-slate-400 block mb-1">Workspace</label>
               <input
+                name="workspace-directory"
+                autoComplete="off"
+                data-1p-ignore="true"
+                data-lpignore="true"
+                data-form-type="other"
                 value={newWorkspace}
                 onChange={(e) => setNewWorkspace(e.target.value)}
                 className="w-full rounded-md bg-slate-900 border border-slate-800 px-2 py-1.5 text-xs font-mono text-slate-200 focus:outline-none focus:border-cyan-500"
@@ -416,6 +421,11 @@ export function ChatView({
             <div>
               <label className="text-[11px] text-slate-400 block mb-1">Model override (optional)</label>
               <input
+                name="model-override"
+                autoComplete="off"
+                data-1p-ignore="true"
+                data-lpignore="true"
+                data-form-type="other"
                 value={newModel}
                 onChange={(e) => setNewModel(e.target.value)}
                 placeholder="default"
@@ -850,6 +860,13 @@ export function ChatView({
             <div className="flex items-end gap-2">
               <textarea
                 rows={2}
+                name="agent-chat-message"
+                aria-label="Agent chat message"
+                autoComplete="off"
+                data-1p-ignore="true"
+                data-lpignore="true"
+                data-bwignore="true"
+                data-form-type="other"
                 value={prompt}
                 onChange={(e) => setPrompt(e.target.value)}
                 onKeyDown={(e) => {

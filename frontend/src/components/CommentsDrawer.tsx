@@ -397,6 +397,11 @@ export function CommentsDrawer({
                 {/* Inline Reply Input */}
                 <div className="flex items-center gap-1.5">
                   <input
+                    name="comment-thread-reply"
+                    autoComplete="off"
+                    data-1p-ignore="true"
+                    data-lpignore="true"
+                    data-form-type="other"
                     value={replyDrafts[c.id] ?? ''}
                     onChange={(e) => setReplyDrafts((prev) => ({ ...prev, [c.id]: e.target.value }))}
                     onKeyDown={(e) => {

@@ -283,6 +283,11 @@ export function CommentModeLayer({
           <textarea
             autoFocus
             rows={3}
+            name="ui-review-comment"
+            autoComplete="off"
+            data-1p-ignore="true"
+            data-lpignore="true"
+            data-form-type="other"
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
             onKeyDown={(e) => {
