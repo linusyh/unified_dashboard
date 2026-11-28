@@ -307,10 +307,10 @@ def test_shared_brain_memory_skills_context_and_mcp(tmp_path, monkeypatch):
     assert client.delete("/api/brain/skills/git-conventions").status_code == 200
     assert not (fake_home / ".claude" / "skills" / "git-conventions").exists()
 
-    # 3. Cross-Harness Handoff Brief + Chat Context Injection
+    # 3. Cross-Harness Handoff Brief + Chat Context Injection + Pasted @ref(thread=..., msg=...)
     src = test_store.create_thread("antigravity", title="Maxwell Equations", workspace_path=str(tmp_path))
     test_store.add_message(src["id"], "user", "Write Maxwell equations in LaTeX")
-    test_store.add_message(src["id"], "assistant", "Gauss law and Faraday law written in SI units.")
+    src_asst = test_store.add_message(src["id"], "assistant", "Gauss law and Faraday law written in SI units.")
 
     brief = client.get(f"/api/brain/context/brief/{src['id']}")
     assert brief.status_code == 200
@@ -340,9 +340,25 @@ def test_shared_brain_memory_skills_context_and_mcp(tmp_path, monkeypatch):
             if evt["type"] == "turn_completed":
                 break
 
-    assert len(captured_prompts) == 1
+        # Test pasted @ref(thread=..., msg=..., mode=message) and mode=context
+        ws.send_text(
+            json.dumps(
+                {
+                    "type": "send",
+                    "prompt": f"Verify units in @ref(thread={src['id']}, msg={src_asst['id']}, mode=message)",
+                }
+            )
+        )
+        while True:
+            evt = ws.receive_json()
+            if evt["type"] == "turn_completed":
+                break
+
+    assert len(captured_prompts) == 2
     assert "<shared_context_handoff>" in captured_prompts[0]
     assert "Gauss law and Faraday law" in captured_prompts[0]
+    assert "Referenced Message" in captured_prompts[1]
+    assert "Gauss law and Faraday law written in SI units." in captured_prompts[1]
 
     # 4. Local MCP JSON-RPC 2.0 Server + Safe Registration across all 4 harnesses
     init_res = mcp_server.handle_rpc_message({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
@@ -350,7 +366,7 @@ def test_shared_brain_memory_skills_context_and_mcp(tmp_path, monkeypatch):
 
     tools_res = mcp_server.handle_rpc_message({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
     tool_names = {t["name"] for t in tools_res["result"]["tools"]}
-    assert tool_names == {"search_threads", "get_thread_brief", "read_thread_turns", "search_memory", "save_memory"}
+    assert tool_names == {"search_threads", "get_thread_brief", "read_thread_turns", "get_message", "search_memory", "save_memory"}
 
     save_res = mcp_server.handle_rpc_message(
         {

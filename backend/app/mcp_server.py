@@ -47,6 +47,19 @@ TOOLS = [
         },
     },
     {
+        "name": "get_message",
+        "description": "Resolve a specific copied message reference @ref(thread=..., msg=...) with or without surrounding thread context.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "thread_id": {"type": "string", "description": "Dashboard thread ID"},
+                "message_id": {"type": "string", "description": "Message ID inside that thread"},
+                "include_context": {"type": "boolean", "description": "Include thread Handoff Brief alongside the message (default false)"},
+            },
+            "required": ["thread_id", "message_id"],
+        },
+    },
+    {
         "name": "search_memory",
         "description": "Search shared approved memories across global, machine, and per-project scopes.",
         "inputSchema": {
@@ -98,6 +111,14 @@ def _execute_tool(name: str, args: dict[str, Any]) -> str:
             limit=int(args.get("limit") or 10),
         )
         return json.dumps(data, indent=2)
+
+    if name == "get_message":
+        res = brain_service.resolve_message_reference(
+            str(args["thread_id"]),
+            str(args["message_id"]),
+            include_context=bool(args.get("include_context", False)),
+        )
+        return res["markdown"]
 
     if name == "search_memory":
         items = brain_service.list_memories(

@@ -634,12 +634,68 @@ class BrainService:
             "messages": [
                 {
                     "index": safe_start + i,
+                    "id": m["id"],
                     "role": m["role"],
                     "content": m["content"][:4000],
                     "tools": [f"{t.get('name')}: {t.get('summary')}" for t in (m.get("tool_events") or [])],
                 }
                 for i, m in enumerate(sliced)
             ],
+        }
+
+    def resolve_message_reference(
+        self,
+        thread_id: str,
+        message_id: str,
+        include_context: bool = False,
+        max_chars: int = 8000,
+    ) -> dict[str, Any]:
+        thread = self.store.get_thread(thread_id)
+        if thread is None:
+            raise KeyError(f"Thread not found: {thread_id}")
+        msgs = thread.get("messages") or []
+        target_idx = None
+        target_msg = None
+        for idx, m in enumerate(msgs):
+            if m["id"] == message_id:
+                target_idx = idx
+                target_msg = m
+                break
+        if target_msg is None or target_idx is None:
+            raise KeyError(f"Message '{message_id}' not found in thread '{thread_id}'.")
+
+        sections: list[str] = []
+        if include_context:
+            brief = self.compile_handoff_brief(thread_id, max_chars=2000)
+            sections.append(brief["brief_markdown"])
+
+        body = (target_msg.get("content") or "").strip()
+        if len(body) > max_chars:
+            body = body[:max_chars].rstrip() + "\n...(truncated)"
+
+        header = (
+            f"### Referenced Message (`{thread['harness_id']}` · thread `{thread['id']}` · "
+            f"msg `{message_id}` · turn #{target_idx + 1}/{len(msgs)} · role `{target_msg['role']}`)\n"
+            f"- **Thread**: {thread['title']}\n"
+            f"- **Workspace**: `{thread['workspace_path']}`\n\n"
+            f"{body}"
+        )
+        if not include_context:
+            header += (
+                f"\n\n*(If you need surrounding conversation context, call MCP tool "
+                f"`get_thread_brief(thread_id=\"{thread['id']}\")` or "
+                f"`read_thread_turns(thread_id=\"{thread['id']}\", start={max(0, target_idx - 2)}, limit=6)`.)*"
+            )
+        sections.append(header)
+
+        return {
+            "thread_id": thread["id"],
+            "message_id": message_id,
+            "harness_id": thread["harness_id"],
+            "title": thread["title"],
+            "include_context": include_context,
+            "index": target_idx,
+            "markdown": "\n\n---\n\n".join(sections),
         }
 
     def discover_external_sessions(self, limit_per_harness: int = 8) -> list[dict[str, Any]]:
@@ -838,6 +894,7 @@ class BrainService:
                 {"name": "search_threads", "description": "Search cross-harness conversations by keyword or harness"},
                 {"name": "get_thread_brief", "description": "Fetch a compact Handoff Brief for any thread"},
                 {"name": "read_thread_turns", "description": "Pull specific full message turns on demand"},
+                {"name": "get_message", "description": "Resolve a copied @ref(thread=..., msg=...) message reference with optional context"},
                 {"name": "search_memory", "description": "Search approved shared memories across global, machine, and project scopes"},
                 {"name": "save_memory", "description": "Save a new shared fact/decision into the dashboard review queue"},
             ],

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -89,6 +90,11 @@ def _sync_thread_from_native(thread: dict[str, Any]) -> dict[str, Any]:
     return thread
 
 
+_MSG_REF_RE = re.compile(
+    r"@ref\(\s*thread=([a-zA-Z0-9_-]+)\s*,\s*msg=([a-zA-Z0-9_-]+)(?:\s*,\s*mode=(message|context))?\s*\)"
+)
+
+
 def _start_background_turn(
     thread_id: str,
     prompt: str,
@@ -103,7 +109,7 @@ def _start_background_turn(
         if short_title:
             chat_store.update_thread(thread_id, title=short_title)
 
-    # Compile compact Cross-Harness Handoff Briefs if the user dragged/attached other threads
+    # Compile compact Cross-Harness Handoff Briefs (dragged threads) + pasted @ref(thread=..., msg=...) references
     brief_blocks: list[str] = []
     ref_tags: list[str] = []
     for cid in context_thread_ids or []:
@@ -116,18 +122,38 @@ def _start_background_turn(
         except KeyError:
             continue
 
+    seen_msg_refs: set[tuple[str, str, str]] = set()
+    for match in _MSG_REF_RE.finditer(prompt):
+        ref_tid, ref_mid, ref_mode = match.group(1), match.group(2), match.group(3) or "message"
+        key = (ref_tid, ref_mid, ref_mode)
+        if key in seen_msg_refs:
+            continue
+        seen_msg_refs.add(key)
+        try:
+            resolved = brain_service.resolve_message_reference(
+                ref_tid,
+                ref_mid,
+                include_context=(ref_mode == "context"),
+            )
+            brief_blocks.append(resolved["markdown"])
+            mode_label = "+ctx" if ref_mode == "context" else "msg"
+            ref_tags.append(f"@{resolved['harness_id']}:{ref_mid[:6]}({mode_label})")
+        except KeyError:
+            continue
+
     effective_prompt = prompt
     display_prompt = prompt
     if brief_blocks:
         joined_briefs = "\n\n---\n\n".join(brief_blocks)
         effective_prompt = (
             "<shared_context_handoff>\n"
-            "The user attached context from another agent thread for reference:\n\n"
+            "The user attached or referenced context from another agent conversation:\n\n"
             f"{joined_briefs}\n"
             "</shared_context_handoff>\n\n"
             f"{prompt}"
         )
-        display_prompt = f"[Attached context: {', '.join(ref_tags)}]\n\n{prompt}"
+        if context_thread_ids:
+            display_prompt = f"[Attached context: {', '.join(ref_tags)}]\n\n{prompt}"
 
     user_msg = chat_store.add_message(thread_id, role="user", content=display_prompt, status="complete")
     asst_msg = chat_store.add_message(thread_id, role="assistant", content="", status="streaming")

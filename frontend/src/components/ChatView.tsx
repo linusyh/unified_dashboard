@@ -1,11 +1,15 @@
 import {
   AtSign,
   Bot,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Copy,
   FolderOpen,
   GripVertical,
+  Layers,
+  Link2,
   Loader2,
   MessageSquarePlus,
   PanelLeft,
@@ -135,6 +139,21 @@ export function ChatView({
   const [attachedContextIds, setAttachedContextIds] = useState<string[]>([])
   const [dragOverChat, setDragOverChat] = useState(false)
   const [showContextPicker, setShowContextPicker] = useState(false)
+  const [copiedAction, setCopiedAction] = useState<string | null>(null)
+
+  const copyMessageRef = (msgId: string, mode: 'message' | 'context' | 'text', rawText?: string) => {
+    if (!activeThreadId) return
+    const payload =
+      mode === 'text'
+        ? rawText || ''
+        : `@ref(thread=${activeThreadId}, msg=${msgId}, mode=${mode})`
+    navigator.clipboard.writeText(payload)
+    const key = `${msgId}:${mode}`
+    setCopiedAction(key)
+    window.setTimeout(() => setCopiedAction((cur) => (cur === key ? null : cur)), 1600)
+  }
+
+  const pastedRefCount = (prompt.match(/@ref\(\s*thread=[a-zA-Z0-9_-]+\s*,\s*msg=[a-zA-Z0-9_-]+(?:\s*,\s*mode=(?:message|context))?\s*\)/g) ?? []).length
 
   const wsRef = useRef<WebSocket | null>(null)
   const endRef = useRef<HTMLDivElement | null>(null)
@@ -680,14 +699,56 @@ export function ChatView({
                   )}
 
                   {m.content ? (
-                    <div
-                      className={
-                        m.role === 'assistant'
-                          ? 'rounded-2xl rounded-tl-sm bg-slate-900/90 border border-slate-800/90 px-4 py-3'
-                          : ''
-                      }
-                    >
-                      <MessageContent content={m.content} role={m.role} />
+                    <div className="group/msg">
+                      <div
+                        className={
+                          m.role === 'assistant'
+                            ? 'rounded-2xl rounded-tl-sm bg-slate-900/90 border border-slate-800/90 px-4 py-3'
+                            : ''
+                        }
+                      >
+                        <MessageContent content={m.content} role={m.role} />
+                      </div>
+                      {m.status !== 'streaming' && (
+                        <div className="mt-1 flex flex-wrap items-center gap-1 opacity-75 group-hover/msg:opacity-100 transition-opacity">
+                          <button
+                            onClick={() => copyMessageRef(m.id, 'message')}
+                            title="Copy reference to ONLY this message — paste into any agent chat or MCP CLI"
+                            className="inline-flex items-center gap-1 rounded-md bg-slate-900/80 hover:bg-slate-800 border border-slate-800/80 px-2 py-0.5 text-[10px] text-slate-400 hover:text-cyan-300 transition-colors"
+                          >
+                            {copiedAction === `${m.id}:message` ? (
+                              <Check className="h-2.5 w-2.5 text-emerald-400" />
+                            ) : (
+                              <Link2 className="h-2.5 w-2.5" />
+                            )}
+                            {copiedAction === `${m.id}:message` ? 'Copied Ref' : 'Copy Ref'}
+                          </button>
+                          <button
+                            onClick={() => copyMessageRef(m.id, 'context')}
+                            title="Copy reference to this message + its thread Handoff Brief — paste into any agent"
+                            className="inline-flex items-center gap-1 rounded-md bg-slate-900/80 hover:bg-slate-800 border border-slate-800/80 px-2 py-0.5 text-[10px] text-slate-400 hover:text-cyan-300 transition-colors"
+                          >
+                            {copiedAction === `${m.id}:context` ? (
+                              <Check className="h-2.5 w-2.5 text-emerald-400" />
+                            ) : (
+                              <Layers className="h-2.5 w-2.5" />
+                            )}
+                            {copiedAction === `${m.id}:context` ? 'Copied Ref + Context' : 'Copy Ref + Context'}
+                          </button>
+                          <button
+                            onClick={() => copyMessageRef(m.id, 'text', m.content)}
+                            title="Copy raw message text"
+                            className="inline-flex items-center gap-1 rounded-md bg-slate-900/80 hover:bg-slate-800 border border-slate-800/80 px-2 py-0.5 text-[10px] text-slate-400 hover:text-slate-200 transition-colors"
+                          >
+                            {copiedAction === `${m.id}:text` ? (
+                              <Check className="h-2.5 w-2.5 text-emerald-400" />
+                            ) : (
+                              <Copy className="h-2.5 w-2.5" />
+                            )}
+                            {copiedAction === `${m.id}:text` ? 'Copied' : 'Copy'}
+                          </button>
+                        </div>
+                      )}
                     </div>
                   ) : m.status === 'streaming' ? (
                     <div className="inline-flex items-center gap-2 rounded-xl bg-slate-900/80 border border-slate-800 px-3.5 py-2 text-xs text-slate-400">
@@ -730,6 +791,13 @@ export function ChatView({
                 <AtSign className="h-3 w-3 text-cyan-400" />
                 Attach Context
               </button>
+
+              {pastedRefCount > 0 && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 border border-emerald-500/35 px-2.5 py-0.5 text-[11px] text-emerald-300">
+                  <Link2 className="h-3 w-3" />
+                  {pastedRefCount} pasted @ref will auto-expand on send
+                </span>
+              )}
 
               {attachedContextIds.map((cid) => {
                 const refThread = threads.find((t) => t.id === cid)
