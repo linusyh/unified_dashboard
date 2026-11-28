@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
+import subprocess
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -391,6 +393,83 @@ def _load_codex_transcript(session_id: str) -> list[dict[str, Any]]:
     return messages
 
 
+def _load_opencode_transcript(session_id: str) -> list[dict[str, Any]]:
+    binary = shutil.which("opencode")
+    if not binary:
+        return []
+    try:
+        res = subprocess.run(
+            [binary, "export", session_id],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            close_fds=True,
+            timeout=5.0,
+        )
+        if res.returncode != 0 or not res.stdout:
+            return []
+        data = json.loads(res.stdout.decode("utf-8", errors="replace"))
+    except Exception:
+        return []
+
+    raw_msgs = data.get("messages") if isinstance(data, dict) else None
+    if not isinstance(raw_msgs, list):
+        return []
+
+    messages: list[dict[str, Any]] = []
+    for idx, entry in enumerate(raw_msgs):
+        if not isinstance(entry, dict):
+            continue
+        info = entry.get("info") if isinstance(entry.get("info"), dict) else entry
+        role = info.get("role")
+        if role not in ("user", "assistant"):
+            continue
+        ts_raw = (info.get("time") or {}).get("created") if isinstance(info.get("time"), dict) else info.get("created_at")
+        ts = float(ts_raw) / 1000.0 if isinstance(ts_raw, (int, float)) and ts_raw > 1e12 else _parse_iso_ts(ts_raw, idx)
+
+        parts = entry.get("parts") or []
+        text_parts: list[str] = []
+        reasoning_parts: list[str] = []
+        tools: list[dict[str, Any]] = []
+        for p_idx, p in enumerate(parts):
+            if not isinstance(p, dict):
+                continue
+            ptype = p.get("type")
+            if ptype == "text" and p.get("text"):
+                text_parts.append(str(p["text"]))
+            elif ptype == "reasoning" and p.get("text"):
+                reasoning_parts.append(str(p["text"]))
+            elif ptype == "tool":
+                state = p.get("state") if isinstance(p.get("state"), dict) else {}
+                st = str(state.get("status") or "done")
+                tools.append(
+                    {
+                        "id": str(p.get("callID") or p.get("id") or f"oc-{idx}-{p_idx}"),
+                        "name": str(p.get("tool") or "tool"),
+                        "summary": _summarize_input(state.get("input") or state.get("title") or ""),
+                        "status": "error" if st == "error" else "done",
+                        "output": str(state.get("output") or state.get("error") or "")[:2000],
+                    }
+                )
+
+        text = "\n\n".join(text_parts).strip()
+        reasoning = "\n".join(reasoning_parts).strip()
+        if not text and not reasoning and not tools:
+            continue
+        messages.append(
+            {
+                "role": role,
+                "content": text,
+                "reasoning": reasoning,
+                "tool_events": tools,
+                "status": "complete",
+                "error": None,
+                "created_at": ts,
+            }
+        )
+    return messages
+
+
 def load_native_transcript(harness_id: str, provider_session_id: str | None) -> list[dict[str, Any]]:
     if not provider_session_id:
         return []
@@ -400,4 +479,6 @@ def load_native_transcript(harness_id: str, provider_session_id: str | None) -> 
         return _load_claude_transcript(provider_session_id)
     if harness_id == "codex":
         return _load_codex_transcript(provider_session_id)
+    if harness_id == "opencode":
+        return _load_opencode_transcript(provider_session_id)
     return []

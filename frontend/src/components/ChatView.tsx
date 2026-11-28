@@ -34,6 +34,13 @@ const HARNESS_BADGE: Record<string, string> = {
   claude: 'bg-amber-500/15 text-amber-300 border-amber-500/30',
   codex: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
   antigravity: 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30',
+  opencode: 'bg-violet-500/15 text-violet-300 border-violet-500/30',
+}
+
+function shortHarnessLabel(id: string): string {
+  if (id === 'antigravity') return 'AGY'
+  if (id === 'opencode') return 'OpenCode'
+  return id
 }
 
 function ToolCard({ tool }: { tool: ChatToolEvent }) {
@@ -329,8 +336,11 @@ export function ChatView({
           <div className="rounded-lg bg-slate-950 border border-slate-800 p-3 space-y-2.5 text-xs">
             <div>
               <div className="text-[11px] text-slate-400 mb-1">Harness</div>
-              <div className="grid grid-cols-3 gap-1">
-                {(['claude', 'codex', 'antigravity'] as const).map((hid) => {
+              <div className="grid grid-cols-2 gap-1">
+                {(harnesses.length > 0
+                  ? harnesses.map((h) => h.id)
+                  : ['claude', 'codex', 'antigravity', 'opencode']
+                ).map((hid) => {
                   const info = harnesses.find((h) => h.id === hid)
                   const selected = newHarness === hid
                   return (
@@ -348,7 +358,7 @@ export function ChatView({
                           info?.authenticated ? 'bg-emerald-400' : 'bg-amber-400'
                         }`}
                       />
-                      {hid === 'antigravity' ? 'AGY' : hid}
+                      {shortHarnessLabel(hid)}
                     </button>
                   )
                 })}
@@ -385,17 +395,17 @@ export function ChatView({
         )}
 
         <div className="flex gap-1 overflow-x-auto">
-          {(['all', 'claude', 'codex', 'antigravity'] as const).map((f) => (
+          {['all', ...(harnesses.length > 0 ? harnesses.map((h) => h.id) : ['claude', 'codex', 'antigravity', 'opencode'])].map((f) => (
             <button
               key={f}
               onClick={() => setFilterHarness(f)}
-              className={`rounded-md px-2 py-1 text-[11px] capitalize transition-colors ${
+              className={`rounded-md px-2 py-1 text-[11px] capitalize shrink-0 transition-colors ${
                 filterHarness === f
                   ? 'bg-slate-800 text-slate-100 font-medium'
                   : 'text-slate-400 hover:text-slate-200'
               }`}
             >
-              {f === 'antigravity' ? 'AGY' : f}
+              {f === 'all' ? 'All' : shortHarnessLabel(f)}
             </button>
           ))}
         </div>
@@ -429,7 +439,7 @@ export function ChatView({
                         HARNESS_BADGE[t.harness_id] ?? 'bg-slate-800 text-slate-300 border-slate-700'
                       }`}
                     >
-                      {t.harness_id === 'antigravity' ? 'AGY' : t.harness_id}
+                      {shortHarnessLabel(t.harness_id)}
                     </span>
                     {t.status === 'running' && (
                       <span className="h-1.5 w-1.5 rounded-full bg-cyan-400 animate-pulse" />

@@ -252,11 +252,91 @@ class CodexAdapter(HarnessAdapter):
         }
 
 
+class OpenCodeAdapter(HarnessAdapter):
+    id = "opencode"
+    name = "OpenCode"
+    vendor = "Open Source"
+    description = "Model-agnostic open-source coding CLI (75+ cloud & local providers, JSON streaming, MCP)"
+    login_command = "opencode auth login"
+    launch_command = "opencode"
+    supports_terminal = True
+
+    async def get_status(self) -> dict[str, Any]:
+        binary = shutil.which("opencode")
+        if not binary:
+            return {
+                "id": self.id,
+                "name": self.name,
+                "vendor": self.vendor,
+                "description": self.description,
+                "installed": False,
+                "binary_path": None,
+                "version": None,
+                "authenticated": False,
+                "status_label": "Not Installed",
+                "account": None,
+                "subscription": None,
+                "login_command": self.login_command,
+                "launch_command": self.launch_command,
+                "supports_terminal": self.supports_terminal,
+                "message": "Install OpenCode CLI (`npm install -g opencode-ai@latest`).",
+                "details": {},
+            }
+
+        ver_task = _run_cli([binary, "--version"], timeout=4.0)
+        auth_task = _run_cli([binary, "auth", "list"], timeout=4.0)
+        (ver_code, ver_out, _), (auth_code, auth_out, auth_err) = await asyncio.gather(ver_task, auth_task)
+
+        version = ver_out.splitlines()[0].strip() if ver_code == 0 and ver_out else None
+        auth_file = os.path.expanduser("~/.local/share/opencode/auth.json")
+        providers: list[str] = []
+        if os.path.isfile(auth_file):
+            try:
+                raw = json.loads(open(auth_file, encoding="utf-8").read())
+                if isinstance(raw, dict):
+                    providers = list(raw.keys())
+            except Exception:
+                pass
+
+        # Also check common env API keys or local Ollama config if auth.json is empty
+        config_file = os.path.expanduser("~/.config/opencode/opencode.json")
+        has_config = os.path.isfile(config_file)
+        authenticated = len(providers) > 0
+        if not authenticated and auth_code == 0 and auth_out and "0 credentials" not in auth_out.lower():
+            authenticated = True
+
+        subscription = ", ".join(providers[:3]) if providers else ("Configured" if has_config else None)
+        message = (
+            f"Configured providers: {', '.join(providers)}."
+            if providers
+            else (auth_err or "No providers configured yet — click Re-Auth to run `opencode auth login` in tmux.")
+        )
+
+        return {
+            "id": self.id,
+            "name": self.name,
+            "vendor": self.vendor,
+            "description": self.description,
+            "installed": True,
+            "binary_path": binary,
+            "version": version,
+            "authenticated": authenticated,
+            "status_label": "Authenticated" if authenticated else "Setup Provider",
+            "account": f"{len(providers)} provider(s)" if providers else None,
+            "subscription": subscription,
+            "login_command": self.login_command,
+            "launch_command": self.launch_command,
+            "supports_terminal": self.supports_terminal,
+            "message": message,
+            "details": {"providers": providers, "user_local": binary.startswith(str(os.path.expanduser("~")))},
+        }
+
+
 class HarnessRegistry:
     def __init__(self) -> None:
         self._adapters: dict[str, HarnessAdapter] = {
             adapter.id: adapter
-            for adapter in [AntigravityAdapter(), ClaudeCodeAdapter(), CodexAdapter()]
+            for adapter in [AntigravityAdapter(), ClaudeCodeAdapter(), CodexAdapter(), OpenCodeAdapter()]
         }
 
     def get(self, harness_id: str) -> HarnessAdapter | None:

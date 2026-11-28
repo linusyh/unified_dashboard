@@ -178,7 +178,7 @@ export function OverviewView({
             </button>
           </div>
 
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
             {harnesses.map((h) => (
               <div key={h.id} className="rounded-lg bg-slate-950/70 border border-slate-800 p-3 flex flex-col justify-between gap-3">
                 <div>

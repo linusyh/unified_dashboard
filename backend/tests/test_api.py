@@ -57,7 +57,7 @@ def test_harnesses_registry():
     assert resp.status_code == 200
     harnesses = resp.json()["harnesses"]
     ids = {h["id"] for h in harnesses}
-    assert {"antigravity", "claude", "codex"} <= ids
+    assert {"antigravity", "claude", "codex", "opencode"} <= ids
 
 
 def test_terminal_session_validation_and_lifecycle():
@@ -168,6 +168,18 @@ def test_unified_chat_crud_streaming_and_terminal_handoff(tmp_path, monkeypatch)
     assert agy_term.json()["command"] == "agy --resume conv-abc-123"
     client.delete(f"/api/terminal/sessions/{agy_term.json()['session']['name']}")
     client.delete(f"/api/chat/threads/{agy_thread['id']}")
+
+    # Verify OpenCode also supports CLI terminal resume fallback (`opencode -s`)
+    oc_thread = client.post(
+        "/api/chat/threads",
+        json={"harness_id": "opencode", "workspace_path": str(tmp_path)},
+    ).json()["thread"]
+    test_store.update_thread(oc_thread["id"], provider_session_id="ses_test123")
+    oc_term = client.post(f"/api/chat/threads/{oc_thread['id']}/terminal")
+    assert oc_term.status_code == 200
+    assert oc_term.json()["command"] == "opencode -s ses_test123"
+    client.delete(f"/api/terminal/sessions/{oc_term.json()['session']['name']}")
+    client.delete(f"/api/chat/threads/{oc_thread['id']}")
 
 
 def test_ui_comments_file_sets_and_threaded_replies(tmp_path, monkeypatch):

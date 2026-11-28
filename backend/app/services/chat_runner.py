@@ -529,6 +529,136 @@ async def stream_antigravity_turn(
         yield {"type": "error", "message": f"Antigravity API error: {exc}"}
 
 
+async def stream_opencode_turn(
+    prompt: str,
+    workspace: str,
+    provider_session_id: str | None,
+    model: str | None,
+    handle: ChatRunHandle,
+) -> AsyncIterator[dict[str, Any]]:
+    binary = shutil.which("opencode")
+    if not binary:
+        yield {"type": "error", "message": "OpenCode CLI (`opencode`) is not installed."}
+        return
+
+    cmd = [binary, "run", "--format", "json", "--thinking"]
+    if provider_session_id:
+        cmd.extend(["--session", provider_session_id])
+    if model:
+        cmd.extend(["--model", model])
+    cmd.append(prompt)
+
+    env = _clean_shell_env()
+    proc = await asyncio.create_subprocess_exec(
+        *cmd,
+        cwd=workspace,
+        stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+        env=env,
+        limit=1024 * 1024 * 4,
+        close_fds=True,
+    )
+    handle.proc = proc
+    assert proc.stdout is not None and proc.stderr is not None
+
+    emitted_blocks = 0
+    seen_tools: set[str] = set()
+    stderr_lines: list[str] = []
+
+    async def _drain_stderr() -> None:
+        while True:
+            line = await proc.stderr.readline()
+            if not line:
+                break
+            stderr_lines.append(line.decode("utf-8", errors="replace").rstrip())
+
+    stderr_task = asyncio.create_task(_drain_stderr())
+
+    try:
+        while True:
+            raw_line = await proc.stdout.readline()
+            if not raw_line:
+                break
+            line = raw_line.decode("utf-8", errors="replace").strip()
+            if not line:
+                continue
+            try:
+                evt = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+
+            etype = evt.get("type")
+            part = evt.get("part") if isinstance(evt.get("part"), dict) else {}
+            sid = evt.get("sessionID") or part.get("sessionID")
+            if sid:
+                yield {"type": "session_bound", "provider_session_id": str(sid)}
+
+            if etype == "text":
+                text = str(part.get("text") or evt.get("text") or "").strip()
+                if text:
+                    prefix = "\n\n" if emitted_blocks > 0 else ""
+                    emitted_blocks += 1
+                    yield {"type": "text_delta", "text": prefix + text}
+
+            elif etype == "reasoning":
+                text = str(part.get("text") or evt.get("text") or "").strip()
+                if text:
+                    yield {"type": "reasoning_delta", "text": text + "\n"}
+
+            elif etype == "tool_use":
+                tid = str(part.get("callID") or part.get("id") or f"oc-tool-{len(seen_tools)}")
+                state = part.get("state") if isinstance(part.get("state"), dict) else {}
+                tool_name = str(part.get("tool") or "tool")
+                status = str(state.get("status") or "")
+
+                if tid not in seen_tools:
+                    seen_tools.add(tid)
+                    yield {
+                        "type": "tool_use",
+                        "id": tid,
+                        "name": tool_name,
+                        "summary": _summarize_tool_input(state.get("input") or state.get("title") or tool_name),
+                        "status": "running",
+                    }
+                if status in ("completed", "error"):
+                    out = state.get("output") or state.get("error") or status
+                    yield {
+                        "type": "tool_result",
+                        "id": tid,
+                        "is_error": status == "error",
+                        "output": str(out)[:2000],
+                    }
+
+            elif etype == "step_finish":
+                tokens = part.get("tokens") if isinstance(part.get("tokens"), dict) else {}
+                yield {
+                    "type": "usage",
+                    "cost_usd": float(part.get("cost") or 0.0),
+                    "input_tokens": int(tokens.get("input") or 0),
+                    "output_tokens": int(tokens.get("output") or 0),
+                }
+
+            elif etype == "error":
+                err_obj = evt.get("error") or {}
+                if isinstance(err_obj, dict):
+                    msg = (err_obj.get("data") or {}).get("message") or err_obj.get("message") or err_obj.get("name")
+                else:
+                    msg = str(err_obj)
+                yield {"type": "error", "message": str(msg or "OpenCode returned an error.")}
+
+        code = await proc.wait()
+        await stderr_task
+        if handle.cancelled:
+            yield {"type": "cancelled"}
+        elif code != 0:
+            err_text = "\n".join(stderr_lines[-8:]).strip() or f"opencode exited with status {code}"
+            yield {"type": "error", "message": err_text}
+    finally:
+        if not stderr_task.done():
+            stderr_task.cancel()
+
+
 def build_resume_terminal_command(harness_id: str, provider_session_id: str | None) -> str:
     if harness_id == "claude":
         return f"claude --resume {provider_session_id}" if provider_session_id else "claude"
@@ -536,6 +666,8 @@ def build_resume_terminal_command(harness_id: str, provider_session_id: str | No
         return f"codex resume {provider_session_id}" if provider_session_id else "codex"
     if harness_id == "antigravity":
         return f"agy --resume {provider_session_id}" if provider_session_id else "agy"
+    if harness_id == "opencode":
+        return f"opencode -s {provider_session_id}" if provider_session_id else "opencode"
     raise ValueError(f"{harness_id} does not support CLI terminal fallback.")
 
 
@@ -555,6 +687,9 @@ async def stream_harness_turn(
             yield evt
     elif harness_id == "antigravity":
         async for evt in stream_antigravity_turn(prompt, workspace, provider_session_id, model, handle):
+            yield evt
+    elif harness_id == "opencode":
+        async for evt in stream_opencode_turn(prompt, workspace, provider_session_id, model, handle):
             yield evt
     else:
         yield {"type": "error", "message": f"Unsupported harness for chat: {harness_id}"}
