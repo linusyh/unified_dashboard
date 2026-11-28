@@ -210,6 +210,8 @@ export interface ChatThread {
   model: string | null
   permission_mode: PermissionMode
   provider_session_id: string | null
+  forked_from_thread_id?: string | null
+  forked_from_message_id?: string | null
   status: 'idle' | 'running'
   total_cost_usd: number
   input_tokens: number

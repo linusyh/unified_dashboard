@@ -123,6 +123,14 @@ export const api = {
     fetchJson<{ thread: ChatThread }>(`/api/chat/threads/${encodeURIComponent(threadId)}/sync`, {
       method: 'POST',
     }),
+  forkChatThread: (
+    threadId: string,
+    payload: { message_id?: string; harness_id?: string; title?: string } = {},
+  ) =>
+    fetchJson<{ thread: ChatThread }>(`/api/chat/threads/${encodeURIComponent(threadId)}/fork`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
   deleteChatThread: (threadId: string) =>
     fetchJson<{ ok: boolean }>(`/api/chat/threads/${encodeURIComponent(threadId)}`, {
       method: 'DELETE',

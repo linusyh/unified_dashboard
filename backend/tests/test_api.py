@@ -155,6 +155,34 @@ def test_unified_chat_crud_streaming_and_terminal_handoff(tmp_path, monkeypatch)
     assert term_body["command"] == "claude --permission-mode auto --resume sess-xyz-123"
     client.delete(f"/api/terminal/sessions/{term_body['session']['name']}")
 
+    # Verify Fork from specific message (both same-harness and cross-harness) + first-turn history seeding
+    first_user_msg_id = thread["messages"][0]["id"]
+    fork_resp = client.post(
+        f"/api/chat/threads/{thread_id}/fork",
+        json={"message_id": first_user_msg_id, "harness_id": "opencode"},
+    )
+    assert fork_resp.status_code == 200
+    forked = fork_resp.json()["thread"]
+    assert forked["harness_id"] == "opencode"
+    assert forked["forked_from_thread_id"] == thread_id
+    assert forked["forked_from_message_id"] == first_user_msg_id
+    assert forked["provider_session_id"] is None
+    assert len(forked["messages"]) == 1
+    assert forked["messages"][0]["content"] == "List project files"
+
+    # First live turn on forked thread seeds <forked_conversation_history> into the new branch session
+    with client.websocket_connect(f"/ws/chat/{forked['id']}") as fws:
+        fws.send_text(json.dumps({"type": "send", "prompt": "Now filter only Python files"}))
+        while True:
+            fevt = fws.receive_json()
+            if fevt["type"] == "turn_completed":
+                break
+    forked_after = client.get(f"/api/chat/threads/{forked['id']}").json()["thread"]
+    assert len(forked_after["messages"]) == 3
+    assert "<forked_conversation_history>" in forked_after["messages"][2]["content"]
+    assert "List project files" in forked_after["messages"][2]["content"]
+    client.delete(f"/api/chat/threads/{forked['id']}")
+
     # Delete thread
     deleted = client.delete(f"/api/chat/threads/{thread_id}")
     assert deleted.status_code == 200

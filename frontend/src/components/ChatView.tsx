@@ -7,6 +7,7 @@ import {
   ChevronRight,
   Copy,
   FolderOpen,
+  GitFork,
   GripVertical,
   Layers,
   Link2,
@@ -140,6 +141,26 @@ export function ChatView({
   const [dragOverChat, setDragOverChat] = useState(false)
   const [showContextPicker, setShowContextPicker] = useState(false)
   const [copiedAction, setCopiedAction] = useState<string | null>(null)
+  const [openMenu, setOpenMenu] = useState<{ msgId: string; kind: 'copy' | 'fork' } | null>(null)
+  const [forkingMsgId, setForkingMsgId] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (!openMenu) return
+    const onDocDown = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null
+      if (target?.closest('[data-msg-menu-root="true"]')) return
+      setOpenMenu(null)
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpenMenu(null)
+    }
+    document.addEventListener('mousedown', onDocDown)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('mousedown', onDocDown)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [openMenu])
 
   const copyMessageRef = (msgId: string, mode: 'message' | 'context' | 'text', rawText?: string) => {
     if (!activeThreadId) return
@@ -150,7 +171,27 @@ export function ChatView({
     navigator.clipboard.writeText(payload)
     const key = `${msgId}:${mode}`
     setCopiedAction(key)
+    setOpenMenu(null)
     window.setTimeout(() => setCopiedAction((cur) => (cur === key ? null : cur)), 1600)
+  }
+
+  const handleForkFromMessage = async (msgId: string, targetHarness?: string) => {
+    if (!activeThreadId || forkingMsgId) return
+    setForkingMsgId(msgId)
+    setOpenMenu(null)
+    setError(null)
+    try {
+      const res = await api.forkChatThread(activeThreadId, {
+        message_id: msgId,
+        harness_id: targetHarness,
+      })
+      await onRefreshThreads()
+      onSelectThread(res.thread.id)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setForkingMsgId(null)
+    }
   }
 
   const pastedRefCount = (prompt.match(/@ref\(\s*thread=[a-zA-Z0-9_-]+\s*,\s*msg=[a-zA-Z0-9_-]+(?:\s*,\s*mode=(?:message|context))?\s*\)/g) ?? []).length
@@ -497,6 +538,14 @@ export function ChatView({
                     >
                       {shortHarnessLabel(t.harness_id)}
                     </span>
+                    {t.forked_from_thread_id && (
+                      <span
+                        title="Forked branch thread"
+                        className="inline-flex items-center gap-0.5 rounded bg-slate-800/80 border border-slate-700/70 px-1 py-0.5 text-[9px] text-slate-400"
+                      >
+                        <GitFork className="h-2.5 w-2.5" />
+                      </span>
+                    )}
                     {t.status === 'running' && (
                       <span className="h-1.5 w-1.5 rounded-full bg-cyan-400 animate-pulse" />
                     )}
@@ -588,6 +637,16 @@ export function ChatView({
                   </span>
                   {thread.provider_session_id && (
                     <span className="text-slate-500">sid: {thread.provider_session_id.slice(0, 12)}</span>
+                  )}
+                  {thread.forked_from_thread_id && (
+                    <button
+                      onClick={() => onSelectThread(thread.forked_from_thread_id ?? null)}
+                      title={`Jump to parent thread (${thread.forked_from_thread_id})`}
+                      className="inline-flex items-center gap-1 rounded bg-slate-800/90 hover:bg-slate-700 border border-slate-700/80 px-1.5 py-0.5 text-[10px] text-cyan-300 transition-colors"
+                    >
+                      <GitFork className="h-2.5 w-2.5" />
+                      Forked from {thread.forked_from_thread_id.slice(0, 8)}
+                    </button>
                   )}
                   {(thread.input_tokens > 0 || thread.output_tokens > 0) && (
                     <span className="tabular-nums text-slate-500">
@@ -720,43 +779,147 @@ export function ChatView({
                         <MessageContent content={m.content} role={m.role} />
                       </div>
                       {m.status !== 'streaming' && (
-                        <div className="mt-1 flex flex-wrap items-center gap-1 opacity-75 group-hover/msg:opacity-100 transition-opacity">
-                          <button
-                            onClick={() => copyMessageRef(m.id, 'message')}
-                            title="Copy reference to ONLY this message — paste into any agent chat or MCP CLI"
-                            className="inline-flex items-center gap-1 rounded-md bg-slate-900/80 hover:bg-slate-800 border border-slate-800/80 px-2 py-0.5 text-[10px] text-slate-400 hover:text-cyan-300 transition-colors"
-                          >
-                            {copiedAction === `${m.id}:message` ? (
-                              <Check className="h-2.5 w-2.5 text-emerald-400" />
-                            ) : (
-                              <Link2 className="h-2.5 w-2.5" />
+                        <div
+                          className={`mt-1 flex flex-wrap items-center gap-1.5 transition-opacity ${
+                            openMenu?.msgId === m.id ? 'opacity-100' : 'opacity-75 group-hover/msg:opacity-100'
+                          } ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}
+                        >
+                          {/* Split Copy button: default copies message text; dropdown offers Copy Ref & Copy Ref + Context */}
+                          <div className="relative inline-flex" data-msg-menu-root="true">
+                            <div className="inline-flex items-stretch rounded-md bg-slate-900/80 border border-slate-800/80 overflow-hidden">
+                              <button
+                                onClick={() => copyMessageRef(m.id, 'text', m.content)}
+                                title="Copy message text"
+                                className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] text-slate-400 hover:bg-slate-800 hover:text-slate-100 transition-colors"
+                              >
+                                {copiedAction?.startsWith(`${m.id}:`) ? (
+                                  <Check className="h-2.5 w-2.5 text-emerald-400" />
+                                ) : (
+                                  <Copy className="h-2.5 w-2.5" />
+                                )}
+                                {copiedAction === `${m.id}:text`
+                                  ? 'Copied'
+                                  : copiedAction === `${m.id}:message`
+                                    ? 'Copied Ref'
+                                    : copiedAction === `${m.id}:context`
+                                      ? 'Copied Ref + Context'
+                                      : 'Copy'}
+                              </button>
+                              <button
+                                onClick={() =>
+                                  setOpenMenu((cur) =>
+                                    cur?.msgId === m.id && cur.kind === 'copy' ? null : { msgId: m.id, kind: 'copy' },
+                                  )
+                                }
+                                title="More copy options (Copy Ref, Copy Ref + Context)"
+                                aria-label="More copy options"
+                                className="inline-flex items-center px-1 py-0.5 text-slate-400 hover:bg-slate-800 hover:text-cyan-300 border-l border-slate-800/80 transition-colors"
+                              >
+                                <ChevronDown className="h-2.5 w-2.5" />
+                              </button>
+                            </div>
+
+                            {openMenu?.msgId === m.id && openMenu.kind === 'copy' && (
+                              <div
+                                className={`absolute bottom-full mb-1 z-30 w-48 rounded-lg bg-slate-950 border border-slate-800 shadow-xl py-1 text-[11px] ${
+                                  m.role === 'user' ? 'right-0' : 'left-0'
+                                }`}
+                              >
+                                <button
+                                  onClick={() => copyMessageRef(m.id, 'text', m.content)}
+                                  className="w-full flex items-center gap-2 px-2.5 py-1.5 text-left text-slate-200 hover:bg-slate-800/90"
+                                >
+                                  <Copy className="h-3 w-3 text-slate-400 shrink-0" />
+                                  <div>
+                                    <div className="font-medium">Copy Message</div>
+                                    <div className="text-[10px] text-slate-500">Raw message text</div>
+                                  </div>
+                                </button>
+                                <button
+                                  onClick={() => copyMessageRef(m.id, 'message')}
+                                  className="w-full flex items-center gap-2 px-2.5 py-1.5 text-left text-slate-200 hover:bg-slate-800/90"
+                                >
+                                  <Link2 className="h-3 w-3 text-cyan-400 shrink-0" />
+                                  <div>
+                                    <div className="font-medium">Copy Ref</div>
+                                    <div className="text-[10px] text-slate-500">@ref to this message only</div>
+                                  </div>
+                                </button>
+                                <button
+                                  onClick={() => copyMessageRef(m.id, 'context')}
+                                  className="w-full flex items-center gap-2 px-2.5 py-1.5 text-left text-slate-200 hover:bg-slate-800/90"
+                                >
+                                  <Layers className="h-3 w-3 text-cyan-400 shrink-0" />
+                                  <div>
+                                    <div className="font-medium">Copy Ref + Context</div>
+                                    <div className="text-[10px] text-slate-500">@ref + thread brief</div>
+                                  </div>
+                                </button>
+                              </div>
                             )}
-                            {copiedAction === `${m.id}:message` ? 'Copied Ref' : 'Copy Ref'}
-                          </button>
-                          <button
-                            onClick={() => copyMessageRef(m.id, 'context')}
-                            title="Copy reference to this message + its thread Handoff Brief — paste into any agent"
-                            className="inline-flex items-center gap-1 rounded-md bg-slate-900/80 hover:bg-slate-800 border border-slate-800/80 px-2 py-0.5 text-[10px] text-slate-400 hover:text-cyan-300 transition-colors"
-                          >
-                            {copiedAction === `${m.id}:context` ? (
-                              <Check className="h-2.5 w-2.5 text-emerald-400" />
-                            ) : (
-                              <Layers className="h-2.5 w-2.5" />
+                          </div>
+
+                          {/* Split Fork button: default forks into same harness; dropdown forks into any harness */}
+                          <div className="relative inline-flex" data-msg-menu-root="true">
+                            <div className="inline-flex items-stretch rounded-md bg-slate-900/80 border border-slate-800/80 overflow-hidden">
+                              <button
+                                disabled={forkingMsgId !== null}
+                                onClick={() => handleForkFromMessage(m.id)}
+                                title={`Fork conversation from this message (in ${shortHarnessLabel(thread.harness_id)})`}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] text-slate-400 hover:bg-slate-800 hover:text-cyan-300 transition-colors disabled:opacity-50"
+                              >
+                                {forkingMsgId === m.id ? (
+                                  <Loader2 className="h-2.5 w-2.5 animate-spin text-cyan-400" />
+                                ) : (
+                                  <GitFork className="h-2.5 w-2.5" />
+                                )}
+                                {forkingMsgId === m.id ? 'Forking...' : 'Fork'}
+                              </button>
+                              <button
+                                disabled={forkingMsgId !== null}
+                                onClick={() =>
+                                  setOpenMenu((cur) =>
+                                    cur?.msgId === m.id && cur.kind === 'fork' ? null : { msgId: m.id, kind: 'fork' },
+                                  )
+                                }
+                                title="Fork from this message into another harness"
+                                aria-label="Fork into another harness"
+                                className="inline-flex items-center px-1 py-0.5 text-slate-400 hover:bg-slate-800 hover:text-cyan-300 border-l border-slate-800/80 transition-colors disabled:opacity-50"
+                              >
+                                <ChevronDown className="h-2.5 w-2.5" />
+                              </button>
+                            </div>
+
+                            {openMenu?.msgId === m.id && openMenu.kind === 'fork' && (
+                              <div
+                                className={`absolute bottom-full mb-1 z-30 w-44 rounded-lg bg-slate-950 border border-slate-800 shadow-xl py-1 text-[11px] ${
+                                  m.role === 'user' ? 'right-0' : 'left-0'
+                                }`}
+                              >
+                                <div className="px-2.5 py-1 text-[10px] uppercase tracking-wider text-slate-500">
+                                  Fork to Harness
+                                </div>
+                                {(harnesses.length > 0
+                                  ? harnesses.map((h) => h.id)
+                                  : ['claude', 'codex', 'antigravity', 'opencode']
+                                ).map((hid) => (
+                                  <button
+                                    key={hid}
+                                    onClick={() => handleForkFromMessage(m.id, hid)}
+                                    className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-left text-slate-200 hover:bg-slate-800/90"
+                                  >
+                                    <span className="inline-flex items-center gap-1.5">
+                                      <GitFork className="h-3 w-3 text-cyan-400" />
+                                      <span className="capitalize">{shortHarnessLabel(hid)}</span>
+                                    </span>
+                                    {hid === thread.harness_id && (
+                                      <span className="text-[9px] text-slate-500">current</span>
+                                    )}
+                                  </button>
+                                ))}
+                              </div>
                             )}
-                            {copiedAction === `${m.id}:context` ? 'Copied Ref + Context' : 'Copy Ref + Context'}
-                          </button>
-                          <button
-                            onClick={() => copyMessageRef(m.id, 'text', m.content)}
-                            title="Copy raw message text"
-                            className="inline-flex items-center gap-1 rounded-md bg-slate-900/80 hover:bg-slate-800 border border-slate-800/80 px-2 py-0.5 text-[10px] text-slate-400 hover:text-slate-200 transition-colors"
-                          >
-                            {copiedAction === `${m.id}:text` ? (
-                              <Check className="h-2.5 w-2.5 text-emerald-400" />
-                            ) : (
-                              <Copy className="h-2.5 w-2.5" />
-                            )}
-                            {copiedAction === `${m.id}:text` ? 'Copied' : 'Copy'}
-                          </button>
+                          </div>
                         </div>
                       )}
                     </div>

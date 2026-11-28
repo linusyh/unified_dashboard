@@ -60,6 +60,12 @@ class UpdateThreadRequest(BaseModel):
     permission_mode: str | None = None
 
 
+class ForkThreadRequest(BaseModel):
+    message_id: str | None = None
+    harness_id: str | None = None
+    title: str | None = None
+
+
 def _sync_thread_from_native(thread: dict[str, Any]) -> dict[str, Any]:
     """Hydrate missing or terminal-originated turns from the harness's native transcript file."""
     thread_id = thread["id"]
@@ -73,6 +79,11 @@ def _sync_thread_from_native(thread: dict[str, Any]) -> dict[str, Any]:
                 m["tool_events"] = list(run.tool_events)
                 m["status"] = "streaming"
         thread["status"] = "running"
+        return thread
+
+    # Forked threads carry copied ancestor turns from SQLite before their own provider session began.
+    # Avoid replacing them with a shorter native transcript from only the post-fork turns.
+    if thread.get("forked_from_thread_id"):
         return thread
 
     native = load_native_transcript(thread["harness_id"], thread.get("provider_session_id"))
@@ -143,6 +154,55 @@ def _start_background_turn(
 
     effective_prompt = prompt
     display_prompt = prompt
+
+    # If this is the first live turn on a forked thread (no provider session bound yet,
+    # but copied ancestor messages exist), seed the new session with the forked history
+    # + `shared-brain` CLI pull pointers for any long turns.
+    fork_preamble = ""
+    prior_msgs = current.get("messages") or []
+    if current.get("forked_from_thread_id") and not current.get("provider_session_id") and prior_msgs:
+        per_msg_cap = 1500
+        total_cap = 8000
+        used = 0
+        hist_lines = [
+            "<forked_conversation_history>",
+            f"This conversation was forked from thread `{current['forked_from_thread_id']}` "
+            f"(new branch thread `{thread_id}`, {len(prior_msgs)} prior turns copied).",
+            "Continue seamlessly from this exact point without repeating prior answers unless asked.",
+            f"If any prior turn below is truncated, inspect the complete untruncated text via "
+            f"`shared-brain read-message {thread_id} <msg_id>` or `shared-brain thread-outline {thread_id}`.\n",
+        ]
+        # Prefer the most recent turns if total_cap is tight, while keeping chronological order
+        rendered_turns: list[str] = []
+        for idx, pm in enumerate(prior_msgs):
+            raw_c = (pm.get("content") or "").strip()
+            if not raw_c:
+                continue
+            clipped = len(raw_c) > per_msg_cap
+            body = raw_c[:per_msg_cap].rstrip() if clipped else raw_c
+            note = (
+                f"\n[Truncated: {len(body)}/{len(raw_c)} chars — run `shared-brain read-message {thread_id} {pm['id']}`]"
+                if clipped
+                else ""
+            )
+            block = f"### Turn #{idx + 1} ({pm['role']} · msg `{pm['id']}`)\n{body}{note}"
+            rendered_turns.append(block)
+        kept: list[str] = []
+        for blk in reversed(rendered_turns):
+            if used + len(blk) > total_cap and kept:
+                break
+            kept.append(blk)
+            used += len(blk)
+        kept.reverse()
+        if len(kept) < len(rendered_turns):
+            hist_lines.append(
+                f"*(Showing last {len(kept)} of {len(rendered_turns)} prior turns. "
+                f"Use `shared-brain read-turns {thread_id}` for earlier turns.)*\n"
+            )
+        hist_lines.extend(kept)
+        hist_lines.append("</forked_conversation_history>")
+        fork_preamble = "\n\n".join(hist_lines)
+
     if brief_blocks:
         joined_briefs = "\n\n---\n\n".join(brief_blocks)
         effective_prompt = (
@@ -154,6 +214,9 @@ def _start_background_turn(
         )
         if context_thread_ids:
             display_prompt = f"[Attached context: {', '.join(ref_tags)}]\n\n{prompt}"
+
+    if fork_preamble:
+        effective_prompt = f"{fork_preamble}\n\n{effective_prompt}"
 
     user_msg = chat_store.add_message(thread_id, role="user", content=display_prompt, status="complete")
     asst_msg = chat_store.add_message(thread_id, role="assistant", content="", status="streaming")
@@ -329,6 +392,22 @@ async def sync_thread(thread_id: str) -> dict:
         raise HTTPException(status_code=404, detail="Thread not found")
     thread = _sync_thread_from_native(thread)
     return {"thread": thread}
+
+
+@router.post("/api/chat/threads/{thread_id}/fork")
+async def fork_thread(thread_id: str, req: ForkThreadRequest) -> dict:
+    if req.harness_id and harness_registry.get(req.harness_id) is None:
+        raise HTTPException(status_code=400, detail=f"Unknown harness: {req.harness_id}")
+    try:
+        forked = chat_store.fork_thread(
+            thread_id,
+            up_to_message_id=req.message_id,
+            harness_id=req.harness_id,
+            title=req.title,
+        )
+        return {"thread": forked}
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @router.patch("/api/chat/threads/{thread_id}")

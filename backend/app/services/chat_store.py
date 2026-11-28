@@ -45,6 +45,8 @@ class ChatStore:
                 model TEXT,
                 permission_mode TEXT NOT NULL DEFAULT 'auto',
                 provider_session_id TEXT,
+                forked_from_thread_id TEXT,
+                forked_from_message_id TEXT,
                 status TEXT NOT NULL DEFAULT 'idle',
                 total_cost_usd REAL NOT NULL DEFAULT 0.0,
                 input_tokens INTEGER NOT NULL DEFAULT 0,
@@ -75,6 +77,10 @@ class ChatStore:
         cols = {row["name"] for row in conn.execute("PRAGMA table_info(threads)").fetchall()}
         if "permission_mode" not in cols:
             conn.execute("ALTER TABLE threads ADD COLUMN permission_mode TEXT NOT NULL DEFAULT 'auto'")
+        if "forked_from_thread_id" not in cols:
+            conn.execute("ALTER TABLE threads ADD COLUMN forked_from_thread_id TEXT")
+        if "forked_from_message_id" not in cols:
+            conn.execute("ALTER TABLE threads ADD COLUMN forked_from_message_id TEXT")
         conn.commit()
 
     def recover_stale_runs(self) -> int:
@@ -88,14 +94,17 @@ class ChatStore:
             return cur.rowcount
 
     def _row_to_thread(self, row: sqlite3.Row) -> dict[str, Any]:
+        keys = set(row.keys())
         return {
             "id": row["id"],
             "harness_id": row["harness_id"],
             "title": row["title"],
             "workspace_path": row["workspace_path"],
             "model": row["model"],
-            "permission_mode": row["permission_mode"] if "permission_mode" in row.keys() else "auto",
+            "permission_mode": row["permission_mode"] if "permission_mode" in keys else "auto",
             "provider_session_id": row["provider_session_id"],
+            "forked_from_thread_id": row["forked_from_thread_id"] if "forked_from_thread_id" in keys else None,
+            "forked_from_message_id": row["forked_from_message_id"] if "forked_from_message_id" in keys else None,
             "status": row["status"],
             "total_cost_usd": row["total_cost_usd"],
             "input_tokens": row["input_tokens"],
@@ -143,6 +152,8 @@ class ChatStore:
         model: str | None = None,
         permission_mode: str = "auto",
         provider_session_id: str | None = None,
+        forked_from_thread_id: str | None = None,
+        forked_from_message_id: str | None = None,
     ) -> dict[str, Any]:
         now = time.time()
         thread_id = uuid.uuid4().hex[:12]
@@ -157,15 +168,75 @@ class ChatStore:
                 """
                 INSERT INTO threads (
                     id, harness_id, title, workspace_path, model, permission_mode,
-                    provider_session_id, status, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, 'idle', ?, ?)
+                    provider_session_id, forked_from_thread_id, forked_from_message_id,
+                    status, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'idle', ?, ?)
                 """,
-                (thread_id, harness_id, clean_title, cwd, model or None, perm, provider_session_id, now, now),
+                (
+                    thread_id,
+                    harness_id,
+                    clean_title,
+                    cwd,
+                    model or None,
+                    perm,
+                    provider_session_id,
+                    forked_from_thread_id,
+                    forked_from_message_id,
+                    now,
+                    now,
+                ),
             )
             conn.commit()
             row = conn.execute("SELECT * FROM threads WHERE id = ?", (thread_id,)).fetchone()
             assert row is not None
             return self._row_to_thread(row)
+
+    def fork_thread(
+        self,
+        source_thread_id: str,
+        *,
+        up_to_message_id: str | None = None,
+        harness_id: str | None = None,
+        title: str | None = None,
+    ) -> dict[str, Any]:
+        """Create an independent branch thread copying messages up to `up_to_message_id` (inclusive)."""
+        source = self.get_thread(source_thread_id)
+        if source is None:
+            raise KeyError(f"Source thread not found: {source_thread_id}")
+
+        msgs = source.get("messages") or []
+        if up_to_message_id:
+            cut_idx = None
+            for idx, m in enumerate(msgs):
+                if m["id"] == up_to_message_id:
+                    cut_idx = idx
+                    break
+            if cut_idx is None:
+                raise KeyError(f"Message '{up_to_message_id}' not found in thread '{source_thread_id}'.")
+            sliced = msgs[: cut_idx + 1]
+        else:
+            sliced = list(msgs)
+
+        target_harness = harness_id or source["harness_id"]
+        base_title = source["title"]
+        if base_title.startswith("Fork: "):
+            base_title = base_title[6:]
+        fork_title = (title or "").strip() or f"Fork: {base_title}"
+        last_src_msg_id = sliced[-1]["id"] if sliced else up_to_message_id
+
+        new_thread = self.create_thread(
+            harness_id=target_harness,
+            title=fork_title[:80],
+            workspace_path=source["workspace_path"],
+            model=source["model"] if target_harness == source["harness_id"] else None,
+            permission_mode=source.get("permission_mode") or "auto",
+            provider_session_id=None,
+            forked_from_thread_id=source_thread_id,
+            forked_from_message_id=last_src_msg_id,
+        )
+        copied = self.replace_messages(new_thread["id"], sliced) if sliced else []
+        new_thread["messages"] = copied
+        return new_thread
 
     def get_thread(self, thread_id: str) -> dict[str, Any] | None:
         with self._connect() as conn:
