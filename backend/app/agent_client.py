@@ -139,6 +139,9 @@ def sender_hints(explicit_thread: str | None = None) -> dict[str, Any]:
     thread that is mid-turn right now."""
     thread = explicit_thread or os.environ.get("AOD_THREAD_ID") or _tmux_thread_tag()
     harness, harness_pid = _harness_from_ancestry()
+    # Sandboxed tool shells (Codex) may hide the parent processes; trust the CLI's own env marker.
+    if harness is None and os.environ.get("CODEX_THREAD_ID"):
+        harness = "codex"
     harness = os.environ.get("AOD_HARNESS") or harness
     return {
         "from_thread_id": thread or None,
