@@ -1076,6 +1076,45 @@ export const ChatView = memo(function ChatView({
                     {t.status === 'running' && (
                       <span className="h-1.5 w-1.5 rounded-full bg-cyan-400 animate-pulse" />
                     )}
+                    {!isRenamingThis && (
+                      <div className="ml-auto -my-1 flex items-center gap-0.5 lg:opacity-0 lg:group-hover:opacity-100 lg:group-focus-within:opacity-100 transition-opacity shrink-0">
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            setRenamingThreadId(t.id)
+                            setRenameDraft(t.title)
+                          }}
+                          className="text-slate-500 hover:text-cyan-300 p-1"
+                          title="Rename thread"
+                        >
+                          <Pencil className="h-3 w-3" />
+                        </button>
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            handleToggleArchive(t)
+                          }}
+                          className="text-slate-500 hover:text-amber-300 p-1"
+                          title={t.archived ? 'Unarchive thread' : 'Archive thread'}
+                        >
+                          {t.archived ? (
+                            <ArchiveRestore className="h-3.5 w-3.5" />
+                          ) : (
+                            <Archive className="h-3.5 w-3.5" />
+                          )}
+                        </button>
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            handleDeleteThread(t.id)
+                          }}
+                          className="text-slate-500 hover:text-rose-400 p-1"
+                          title="Delete thread"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    )}
                   </div>
                   {isRenamingThis ? (
                     <div
@@ -1100,49 +1139,12 @@ export const ChatView = memo(function ChatView({
                       />
                     </div>
                   ) : (
-                    <div className="mt-1 text-xs font-medium text-slate-100 truncate">{t.title}</div>
+                    <div className="mt-1 line-clamp-2 wrap-anywhere text-xs font-medium text-slate-100 lg:line-clamp-1" title={t.title}>
+                      {t.title}
+                    </div>
                   )}
                   <div className="text-[10px] font-mono text-slate-500 truncate">{t.workspace_path}</div>
                 </div>
-                {!isRenamingThis && (
-                  <div className="flex items-center gap-0.5 lg:opacity-0 lg:group-hover:opacity-100 lg:group-focus-within:opacity-100 transition-opacity shrink-0">
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation()
-                        setRenamingThreadId(t.id)
-                        setRenameDraft(t.title)
-                      }}
-                      className="text-slate-500 hover:text-cyan-300 p-1"
-                      title="Rename thread"
-                    >
-                      <Pencil className="h-3 w-3" />
-                    </button>
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation()
-                        handleToggleArchive(t)
-                      }}
-                      className="text-slate-500 hover:text-amber-300 p-1"
-                      title={t.archived ? 'Unarchive thread' : 'Archive thread'}
-                    >
-                      {t.archived ? (
-                        <ArchiveRestore className="h-3.5 w-3.5" />
-                      ) : (
-                        <Archive className="h-3.5 w-3.5" />
-                      )}
-                    </button>
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation()
-                        handleDeleteThread(t.id)
-                      }}
-                      className="text-slate-500 hover:text-rose-400 p-1"
-                      title="Delete thread"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                )}
               </div>
             )
           })
