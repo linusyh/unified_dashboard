@@ -107,6 +107,10 @@ export const api = {
     }),
   getChatThread: (threadId: string) =>
     fetchJson<{ thread: ChatThread }>(`/api/chat/threads/${encodeURIComponent(threadId)}`),
+  syncChatThread: (threadId: string) =>
+    fetchJson<{ thread: ChatThread }>(`/api/chat/threads/${encodeURIComponent(threadId)}/sync`, {
+      method: 'POST',
+    }),
   deleteChatThread: (threadId: string) =>
     fetchJson<{ ok: boolean }>(`/api/chat/threads/${encodeURIComponent(threadId)}`, {
       method: 'DELETE',

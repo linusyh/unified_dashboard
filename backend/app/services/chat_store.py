@@ -266,5 +266,40 @@ class ChatStore:
             )
             conn.commit()
 
+    def replace_messages(self, thread_id: str, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Replace stored messages with authoritative synced transcript messages."""
+        with self._connect() as conn:
+            conn.execute("DELETE FROM messages WHERE thread_id = ?", (thread_id,))
+            now = time.time()
+            for idx, m in enumerate(messages):
+                msg_id = uuid.uuid4().hex[:12]
+                created_at = float(m.get("created_at") or (now + idx * 0.001))
+                conn.execute(
+                    """
+                    INSERT INTO messages (
+                        id, thread_id, role, content, reasoning,
+                        tool_events_json, status, error, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        msg_id,
+                        thread_id,
+                        m["role"],
+                        m.get("content") or "",
+                        m.get("reasoning") or "",
+                        json.dumps(m.get("tool_events") or []),
+                        m.get("status") or "complete",
+                        m.get("error"),
+                        created_at,
+                    ),
+                )
+            conn.execute("UPDATE threads SET updated_at = ? WHERE id = ?", (now, thread_id))
+            conn.commit()
+            rows = conn.execute(
+                "SELECT * FROM messages WHERE thread_id = ? ORDER BY created_at ASC",
+                (thread_id,),
+            ).fetchall()
+            return [self._row_to_message(r) for r in rows]
+
 
 chat_store = ChatStore()

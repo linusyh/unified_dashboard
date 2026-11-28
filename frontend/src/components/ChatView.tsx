@@ -7,6 +7,7 @@ import {
   Loader2,
   MessageSquarePlus,
   PanelLeft,
+  RefreshCw,
   Send,
   Square,
   Terminal,
@@ -144,9 +145,12 @@ export function ChatView({
   const [wsReady, setWsReady] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [droppingTerminal, setDroppingTerminal] = useState(false)
+  const [syncing, setSyncing] = useState(false)
 
   const wsRef = useRef<WebSocket | null>(null)
   const endRef = useRef<HTMLDivElement | null>(null)
+  const refreshThreadsRef = useRef(onRefreshThreads)
+  refreshThreadsRef.current = onRefreshThreads
 
   useEffect(() => {
     if (!activeThreadId) {
@@ -182,7 +186,10 @@ export function ChatView({
         const data = JSON.parse(String(evt.data))
         if (data.type === 'turn_started') {
           setRunning(true)
-          setMessages((prev) => [...prev, data.user_message, data.assistant_message])
+          setMessages((prev) => {
+            if (prev.some((m) => m.id === data.assistant_message.id)) return prev
+            return [...prev, data.user_message, data.assistant_message]
+          })
         } else if (data.type === 'session_bound') {
           setThread((prev) => (prev ? { ...prev, provider_session_id: data.provider_session_id } : prev))
         } else if (data.type === 'text_delta') {
@@ -232,7 +239,7 @@ export function ChatView({
           if (data.thread) {
             setThread((prev) => (prev ? { ...prev, ...data.thread } : data.thread))
           }
-          onRefreshThreads()
+          refreshThreadsRef.current()
         }
       } catch {
         // ignore malformed frame
@@ -244,7 +251,23 @@ export function ChatView({
       socket.close()
       wsRef.current = null
     }
-  }, [activeThreadId, onRefreshThreads])
+  }, [activeThreadId])
+
+  const handleSyncThread = async () => {
+    if (!activeThreadId || syncing) return
+    setSyncing(true)
+    setError(null)
+    try {
+      const res = await api.syncChatThread(activeThreadId)
+      setThread(res.thread)
+      setMessages(res.thread.messages ?? [])
+      setRunning(res.thread.status === 'running')
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setSyncing(false)
+    }
+  }
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth' })
@@ -515,16 +538,27 @@ export function ChatView({
             )}
           </div>
 
-          {thread && thread.harness_id !== 'antigravity' && (
-            <button
-              disabled={droppingTerminal}
-              onClick={handleDropToTerminal}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-100 shrink-0 transition-colors disabled:opacity-50"
-              title="Resume this exact session inside an interactive tmux terminal"
-            >
-              <Terminal className="h-3.5 w-3.5 text-cyan-400" />
-              <span className="hidden sm:inline">{droppingTerminal ? 'Opening...' : 'Drop to Terminal'}</span>
-            </button>
+          {thread && (
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                disabled={syncing}
+                onClick={handleSyncThread}
+                className="inline-flex items-center gap-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 px-2.5 py-1.5 text-xs text-slate-300 transition-colors disabled:opacity-50"
+                title="Sync messages from harness native transcript (includes turns sent in CLI terminal)"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${syncing ? 'animate-spin text-cyan-400' : ''}`} />
+                <span className="hidden md:inline">Sync</span>
+              </button>
+              <button
+                disabled={droppingTerminal}
+                onClick={handleDropToTerminal}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-100 transition-colors disabled:opacity-50"
+                title="Resume this exact session inside an interactive tmux terminal"
+              >
+                <Terminal className="h-3.5 w-3.5 text-cyan-400" />
+                <span className="hidden sm:inline">{droppingTerminal ? 'Opening...' : 'Drop to Terminal'}</span>
+              </button>
+            </div>
           )}
         </div>
 

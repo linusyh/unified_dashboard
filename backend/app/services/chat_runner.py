@@ -4,12 +4,12 @@ import asyncio
 import json
 import os
 import shutil
-from pathlib import Path
 from typing import Any, AsyncIterator
 
 import httpx
 
 from app.services.tmux_pty import _clean_shell_env
+from app.services.transcript_sync import load_native_transcript
 
 
 class ChatRunHandle:
@@ -83,7 +83,8 @@ async def stream_claude_turn(
     handle.proc = proc
     assert proc.stdout is not None and proc.stderr is not None
 
-    saw_stream_deltas = False
+    saw_deltas_in_current_msg = False
+    emitted_any_text = False
     stderr_lines: list[str] = []
 
     async def _drain_stderr() -> None:
@@ -110,7 +111,6 @@ async def stream_claude_turn(
 
             etype = evt.get("type")
 
-            # Capture session id on init or any top-level event carrying one
             sid = evt.get("session_id")
             if sid:
                 yield {"type": "session_bound", "provider_session_id": sid}
@@ -118,10 +118,15 @@ async def stream_claude_turn(
             if etype == "stream_event":
                 inner = evt.get("event") or {}
                 inner_type = inner.get("type")
-                if inner_type == "content_block_delta":
+                if inner_type == "message_start":
+                    if emitted_any_text:
+                        yield {"type": "text_delta", "text": "\n\n"}
+                    saw_deltas_in_current_msg = False
+                elif inner_type == "content_block_delta":
                     delta = inner.get("delta") or {}
                     if delta.get("type") == "text_delta" and delta.get("text"):
-                        saw_stream_deltas = True
+                        saw_deltas_in_current_msg = True
+                        emitted_any_text = True
                         yield {"type": "text_delta", "text": delta["text"]}
                     elif delta.get("type") == "thinking_delta" and delta.get("thinking"):
                         yield {"type": "reasoning_delta", "text": delta["thinking"]}
@@ -130,6 +135,8 @@ async def stream_claude_turn(
                 msg = evt.get("message") or {}
                 blocks = msg.get("content") or []
                 for blk in blocks:
+                    if not isinstance(blk, dict):
+                        continue
                     btype = blk.get("type")
                     if btype == "tool_use":
                         yield {
@@ -139,16 +146,17 @@ async def stream_claude_turn(
                             "summary": _summarize_tool_input(blk.get("input")),
                             "status": "running",
                         }
-                    elif btype == "text" and blk.get("text") and not saw_stream_deltas:
+                    elif btype == "text" and blk.get("text") and not saw_deltas_in_current_msg:
+                        emitted_any_text = True
                         yield {"type": "text_delta", "text": blk["text"]}
-                    elif btype == "thinking" and blk.get("thinking") and not saw_stream_deltas:
+                    elif btype == "thinking" and blk.get("thinking") and not saw_deltas_in_current_msg:
                         yield {"type": "reasoning_delta", "text": blk["thinking"]}
 
             elif etype == "user":
                 msg = evt.get("message") or {}
                 blocks = msg.get("content") or []
                 for blk in blocks:
-                    if blk.get("type") == "tool_result":
+                    if isinstance(blk, dict) and blk.get("type") == "tool_result":
                         raw_content = blk.get("content", "")
                         if isinstance(raw_content, list):
                             output = "\n".join(
@@ -165,11 +173,14 @@ async def stream_claude_turn(
 
             elif etype == "result":
                 usage = evt.get("usage") or {}
+                res_text = str(evt.get("result") or "").strip()
                 if evt.get("is_error"):
-                    yield {"type": "error", "message": str(evt.get("result") or "Claude returned an error.")}
+                    err_detail = res_text or evt.get("subtype") or "Claude returned an error."
+                    yield {"type": "error", "message": str(err_detail)}
                 else:
-                    if evt.get("result") and not saw_stream_deltas:
-                        yield {"type": "text_delta", "text": str(evt["result"])}
+                    if res_text and not emitted_any_text:
+                        emitted_any_text = True
+                        yield {"type": "text_delta", "text": res_text}
                     yield {
                         "type": "usage",
                         "cost_usd": float(evt.get("total_cost_usd") or 0.0),
@@ -226,6 +237,7 @@ async def stream_codex_turn(
     handle.proc = proc
     assert proc.stdout is not None and proc.stderr is not None
 
+    emitted_blocks = 0
     stderr_lines: list[str] = []
 
     async def _drain_stderr() -> None:
@@ -261,11 +273,13 @@ async def stream_codex_turn(
                 item_id = item.get("id") or ""
 
                 if itype == "agent_message" and etype == "item.completed":
-                    text = item.get("text") or ""
+                    text = str(item.get("text") or "").strip()
                     if text:
-                        yield {"type": "text_delta", "text": text}
+                        prefix = "\n\n" if emitted_blocks > 0 else ""
+                        emitted_blocks += 1
+                        yield {"type": "text_delta", "text": prefix + text}
                 elif itype == "reasoning" and etype == "item.completed":
-                    text = item.get("text") or ""
+                    text = str(item.get("text") or "").strip()
                     if text:
                         yield {"type": "reasoning_delta", "text": text + "\n"}
                 elif itype == "command_execution":
@@ -275,7 +289,7 @@ async def stream_codex_turn(
                             "type": "tool_use",
                             "id": item_id,
                             "name": "Shell",
-                            "summary": command[:260],
+                            "summary": str(command)[:260],
                             "status": "running",
                         }
                     elif etype == "item.completed":
@@ -285,14 +299,14 @@ async def stream_codex_turn(
                             "type": "tool_result",
                             "id": item_id,
                             "is_error": bool(exit_code not in (None, 0)),
-                            "output": output[:2000] or f"exit code {exit_code}",
+                            "output": str(output)[:2000] or f"exit code {exit_code}",
                         }
                 elif itype in ("file_change", "mcp_tool_call"):
                     if etype == "item.started":
                         yield {
                             "type": "tool_use",
                             "id": item_id,
-                            "name": item.get("tool") or itype,
+                            "name": str(item.get("tool") or itype),
                             "summary": _summarize_tool_input(item.get("changes") or item.get("arguments") or item),
                             "status": "running",
                         }
@@ -335,16 +349,133 @@ async def stream_antigravity_turn(
     model: str | None,
     handle: ChatRunHandle,
 ) -> AsyncIterator[dict[str, Any]]:
+    agy_bin = shutil.which("agy")
+    if agy_bin:
+        cmd = [agy_bin, "--output-format=stream-json"]
+        if provider_session_id:
+            cmd.append(f"--resume={provider_session_id}")
+        if model:
+            cmd.append(f"--model={model}")
+        cmd.append(f"-p={prompt}")
+
+        env = _clean_shell_env()
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            cwd=workspace,
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            env=env,
+            limit=1024 * 1024 * 4,
+            close_fds=True,
+        )
+        handle.proc = proc
+        assert proc.stdout is not None and proc.stderr is not None
+
+        emitted_text = False
+        seen_tools: set[str] = set()
+        stderr_lines: list[str] = []
+
+        async def _drain_stderr() -> None:
+            while True:
+                line = await proc.stderr.readline()
+                if not line:
+                    break
+                stderr_lines.append(line.decode("utf-8", errors="replace").rstrip())
+
+        stderr_task = asyncio.create_task(_drain_stderr())
+
+        try:
+            while True:
+                raw_line = await proc.stdout.readline()
+                if not raw_line:
+                    break
+                line = raw_line.decode("utf-8", errors="replace").strip()
+                if not line:
+                    continue
+                try:
+                    evt = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+
+                ename = evt.get("event")
+                cid = evt.get("conversation_id")
+                if cid:
+                    yield {"type": "session_bound", "provider_session_id": cid}
+
+                if ename == "step_update":
+                    su = evt.get("step_update") or {}
+                    scid = su.get("conversation_id")
+                    if scid:
+                        yield {"type": "session_bound", "provider_session_id": scid}
+
+                    step_type = str(su.get("step_type") or "")
+                    state = str(su.get("state") or "")
+                    step_idx = su.get("step_index")
+                    tool_id = f"agy-step-{step_idx}"
+
+                    if su.get("thinking_delta"):
+                        yield {"type": "reasoning_delta", "text": str(su["thinking_delta"])}
+                    if su.get("text_delta"):
+                        emitted_text = True
+                        yield {"type": "text_delta", "text": str(su["text_delta"])}
+
+                    if step_type and step_type not in ("user_input", "agent_response"):
+                        if tool_id not in seen_tools:
+                            seen_tools.add(tool_id)
+                            yield {
+                                "type": "tool_use",
+                                "id": tool_id,
+                                "name": str(su.get("tool_name") or step_type.replace("_", " ").title()),
+                                "summary": str(su.get("summary") or su.get("title") or step_type)[:220],
+                                "status": "running",
+                            }
+                        if state in ("DONE", "ERROR", "CANCELLED"):
+                            yield {
+                                "type": "tool_result",
+                                "id": tool_id,
+                                "is_error": state == "ERROR",
+                                "output": str(su.get("output") or su.get("summary") or state)[:2000],
+                            }
+
+                elif ename == "result":
+                    res = evt.get("result") or {}
+                    rcid = res.get("conversation_id")
+                    if rcid:
+                        yield {"type": "session_bound", "provider_session_id": rcid}
+                    status = str(res.get("status") or "")
+                    if status and status not in ("SUCCESS", "OK"):
+                        yield {"type": "error", "message": str(res.get("error") or res.get("response") or f"agy status: {status}")}
+                    else:
+                        final_resp = str(res.get("response") or "")
+                        if final_resp and not emitted_text:
+                            emitted_text = True
+                            yield {"type": "text_delta", "text": final_resp}
+                        usage = res.get("usage") or {}
+                        yield {
+                            "type": "usage",
+                            "cost_usd": 0.0,
+                            "input_tokens": int(usage.get("input_tokens") or 0),
+                            "output_tokens": int(usage.get("output_tokens") or 0),
+                        }
+
+            code = await proc.wait()
+            await stderr_task
+            if handle.cancelled:
+                yield {"type": "cancelled"}
+            elif code != 0:
+                err_text = "\n".join(stderr_lines[-8:]).strip() or f"agy exited with status {code}"
+                yield {"type": "error", "message": err_text}
+        finally:
+            if not stderr_task.done():
+                stderr_task.cancel()
+        return
+
+    # Fallback: local ConversationService HTTP API if `agy` CLI is unavailable
     ls_addr = os.environ.get("ANTIGRAVITY_LS_ADDRESS")
     csrf = os.environ.get("ANTIGRAVITY_CSRF_TOKEN")
     if not ls_addr or not csrf:
-        yield {
-            "type": "error",
-            "message": (
-                "Local Antigravity ConversationService is not configured in this server process. "
-                "Export ANTIGRAVITY_LS_ADDRESS and ANTIGRAVITY_CSRF_TOKEN (or start the dashboard from Antigravity) to drive Antigravity turns."
-            ),
-        }
+        yield {"type": "error", "message": "Neither `agy` CLI nor ANTIGRAVITY_LS_ADDRESS is available."}
         return
 
     headers = {
@@ -352,17 +483,6 @@ async def stream_antigravity_turn(
         "Connect-Protocol-Version": "1",
         "x-antigravity-csrf-token": csrf,
     }
-
-    if provider_session_id:
-        yield {
-            "type": "error",
-            "message": (
-                f"Antigravity ConversationService supports creating new conversations from external callers "
-                f"(active conversation: {provider_session_id}). Start a new Antigravity chat or continue this one in the Antigravity UI."
-            ),
-        }
-        return
-
     try:
         async with httpx.AsyncClient(timeout=15.0) as client:
             body: dict[str, Any] = {
@@ -378,21 +498,16 @@ async def stream_antigravity_turn(
                 json=body,
             )
             if resp.status_code != 200:
-                yield {"type": "error", "message": f"Antigravity CreateConversation HTTP {resp.status_code}: {resp.text[:300]}"}
+                yield {"type": "error", "message": f"Antigravity HTTP {resp.status_code}: {resp.text[:300]}"}
                 return
 
-            conv = (resp.json() or {}).get("conversation") or {}
-            conv_id = conv.get("id")
+            conv_id = ((resp.json() or {}).get("conversation") or {}).get("id")
             if not conv_id:
                 yield {"type": "error", "message": "Antigravity returned no conversation ID."}
                 return
-
             yield {"type": "session_bound", "provider_session_id": conv_id}
-            yield {"type": "tool_use", "id": conv_id, "name": "Antigravity Session", "summary": f"Conversation {conv_id}", "status": "running"}
 
-            # Poll GetConversation until RUN_STATE_IDLE (up to 120s)
-            summary = ""
-            for _ in range(120):
+            for _ in range(180):
                 if handle.cancelled:
                     yield {"type": "cancelled"}
                     return
@@ -403,30 +518,13 @@ async def stream_antigravity_turn(
                     json={"conversationId": conv_id},
                 )
                 if st.status_code == 200:
-                    cobj = (st.json() or {}).get("conversation") or {}
-                    state = cobj.get("state") or {}
-                    run_state = state.get("runState")
-                    summary = state.get("summary") or summary
+                    run_state = (((st.json() or {}).get("conversation") or {}).get("state") or {}).get("runState")
                     if run_state == "RUN_STATE_IDLE":
                         break
 
-            yield {"type": "tool_result", "id": conv_id, "is_error": False, "output": f"Completed ({conv_id})"}
-
-            # Attempt to extract the last assistant response from Antigravity's local transcript if present
-            transcript = Path.home() / ".gemini" / "antigravity" / "brain" / conv_id / ".system_generated" / "logs" / "transcript.jsonl"
-            reply_text = ""
-            if transcript.is_file():
-                try:
-                    for raw in reversed(transcript.read_text(encoding="utf-8", errors="replace").splitlines()):
-                        rec = json.loads(raw)
-                        if rec.get("role") in ("assistant", "model") and rec.get("text"):
-                            reply_text = str(rec["text"])
-                            break
-                except Exception:
-                    pass
-
-            final_text = reply_text or summary or f"Antigravity conversation `{conv_id}` finished. Open it in Antigravity for full transcript."
-            yield {"type": "text_delta", "text": final_text}
+            synced = load_native_transcript("antigravity", conv_id)
+            reply_text = next((m["content"] for m in reversed(synced) if m["role"] == "assistant" and m["content"]), "")
+            yield {"type": "text_delta", "text": reply_text or f"Conversation `{conv_id}` completed."}
     except Exception as exc:
         yield {"type": "error", "message": f"Antigravity API error: {exc}"}
 
@@ -436,6 +534,8 @@ def build_resume_terminal_command(harness_id: str, provider_session_id: str | No
         return f"claude --resume {provider_session_id}" if provider_session_id else "claude"
     if harness_id == "codex":
         return f"codex resume {provider_session_id}" if provider_session_id else "codex"
+    if harness_id == "antigravity":
+        return f"agy --resume {provider_session_id}" if provider_session_id else "agy"
     raise ValueError(f"{harness_id} does not support CLI terminal fallback.")
 
 

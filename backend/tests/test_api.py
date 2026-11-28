@@ -157,6 +157,18 @@ def test_unified_chat_crud_streaming_and_terminal_handoff(tmp_path, monkeypatch)
     assert deleted.status_code == 200
     assert client.get(f"/api/chat/threads/{thread_id}").status_code == 404
 
+    # Verify Antigravity also supports CLI terminal resume fallback (`agy --resume`)
+    agy_thread = client.post(
+        "/api/chat/threads",
+        json={"harness_id": "antigravity", "workspace_path": str(tmp_path)},
+    ).json()["thread"]
+    test_store.update_thread(agy_thread["id"], provider_session_id="conv-abc-123")
+    agy_term = client.post(f"/api/chat/threads/{agy_thread['id']}/terminal")
+    assert agy_term.status_code == 200
+    assert agy_term.json()["command"] == "agy --resume conv-abc-123"
+    client.delete(f"/api/terminal/sessions/{agy_term.json()['session']['name']}")
+    client.delete(f"/api/chat/threads/{agy_thread['id']}")
+
 
 def test_ui_comments_file_sets_and_threaded_replies(tmp_path, monkeypatch):
     svc = CommentsService(base_dir=tmp_path / ".comments")

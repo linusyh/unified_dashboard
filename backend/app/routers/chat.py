@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from dataclasses import dataclass, field
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
@@ -15,11 +16,33 @@ from app.services.chat_runner import (
 from app.services.chat_store import chat_store
 from app.services.harness_svc import harness_registry
 from app.services.tmux_pty import ensure_tmux_session
+from app.services.transcript_sync import load_native_transcript
 
 
 router = APIRouter(tags=["chat"])
 
-_active_runs: dict[str, ChatRunHandle] = {}
+
+@dataclass
+class ActiveThreadRun:
+    thread_id: str
+    assistant_msg_id: str
+    handle: ChatRunHandle
+    task: asyncio.Task | None = None
+    content_parts: list[str] = field(default_factory=list)
+    reasoning_parts: list[str] = field(default_factory=list)
+    tool_events: list[dict[str, Any]] = field(default_factory=list)
+    tool_index: dict[str, int] = field(default_factory=dict)
+    subscribers: set[asyncio.Queue[dict[str, Any]]] = field(default_factory=set)
+
+    def broadcast(self, event: dict[str, Any]) -> None:
+        for q in list(self.subscribers):
+            try:
+                q.put_nowait(event)
+            except asyncio.QueueFull:
+                pass
+
+
+_active_runs: dict[str, ActiveThreadRun] = {}
 
 
 class CreateThreadRequest(BaseModel):
@@ -33,9 +56,182 @@ class UpdateThreadRequest(BaseModel):
     title: str
 
 
+def _sync_thread_from_native(thread: dict[str, Any]) -> dict[str, Any]:
+    """Hydrate missing or terminal-originated turns from the harness's native transcript file."""
+    thread_id = thread["id"]
+    if thread_id in _active_runs:
+        # Overlay live in-memory streaming buffer onto the assistant message
+        run = _active_runs[thread_id]
+        for m in thread.get("messages") or []:
+            if m["id"] == run.assistant_msg_id:
+                m["content"] = "".join(run.content_parts)
+                m["reasoning"] = "".join(run.reasoning_parts)
+                m["tool_events"] = list(run.tool_events)
+                m["status"] = "streaming"
+        thread["status"] = "running"
+        return thread
+
+    native = load_native_transcript(thread["harness_id"], thread.get("provider_session_id"))
+    if not native:
+        return thread
+
+    existing = thread.get("messages") or []
+    existing_nonempty = sum(1 for m in existing if m.get("role") == "assistant" and (m.get("content") or "").strip())
+    native_nonempty = sum(1 for m in native if m.get("role") == "assistant" and (m.get("content") or "").strip())
+
+    # Sync whenever native transcript has more messages or recovers previously empty assistant messages
+    if len(native) > len(existing) or native_nonempty > existing_nonempty:
+        synced = chat_store.replace_messages(thread_id, native)
+        thread["messages"] = synced
+    return thread
+
+
+def _start_background_turn(thread_id: str, prompt: str) -> ActiveThreadRun:
+    current = chat_store.get_thread(thread_id)
+    if current is None:
+        raise KeyError("Thread not found")
+
+    if current["title"].startswith("New ") and not current.get("messages"):
+        short_title = prompt.strip().splitlines()[0][:56]
+        if short_title:
+            chat_store.update_thread(thread_id, title=short_title)
+
+    user_msg = chat_store.add_message(thread_id, role="user", content=prompt, status="complete")
+    asst_msg = chat_store.add_message(thread_id, role="assistant", content="", status="streaming")
+    chat_store.update_thread(thread_id, status="running")
+
+    run = ActiveThreadRun(
+        thread_id=thread_id,
+        assistant_msg_id=asst_msg["id"],
+        handle=ChatRunHandle(),
+    )
+    _active_runs[thread_id] = run
+
+    async def _worker() -> None:
+        err_msg: str | None = None
+        was_cancelled = False
+        last_flush_len = 0
+
+        try:
+            async for evt in stream_harness_turn(
+                harness_id=current["harness_id"],
+                prompt=prompt,
+                workspace=current["workspace_path"],
+                provider_session_id=current.get("provider_session_id"),
+                model=current.get("model"),
+                handle=run.handle,
+            ):
+                etype = evt.get("type")
+                if etype == "session_bound":
+                    sid = evt["provider_session_id"]
+                    chat_store.update_thread(thread_id, provider_session_id=sid)
+                    run.broadcast({"type": "session_bound", "provider_session_id": sid})
+
+                elif etype == "text_delta":
+                    chunk = evt["text"]
+                    run.content_parts.append(chunk)
+                    run.broadcast({"type": "text_delta", "message_id": asst_msg["id"], "text": chunk})
+                    total_len = sum(len(p) for p in run.content_parts)
+                    if total_len - last_flush_len >= 256:
+                        last_flush_len = total_len
+                        chat_store.update_message(
+                            asst_msg["id"],
+                            content="".join(run.content_parts),
+                            reasoning="".join(run.reasoning_parts),
+                            tool_events=run.tool_events,
+                        )
+
+                elif etype == "reasoning_delta":
+                    chunk = evt["text"]
+                    run.reasoning_parts.append(chunk)
+                    run.broadcast({"type": "reasoning_delta", "message_id": asst_msg["id"], "text": chunk})
+
+                elif etype == "tool_use":
+                    item = {
+                        "id": evt.get("id") or f"tool-{len(run.tool_events)}",
+                        "name": evt.get("name") or "tool",
+                        "summary": evt.get("summary") or "",
+                        "status": "running",
+                        "output": "",
+                    }
+                    run.tool_index[item["id"]] = len(run.tool_events)
+                    run.tool_events.append(item)
+                    run.broadcast({"type": "tool_use", "message_id": asst_msg["id"], "tool": item})
+
+                elif etype == "tool_result":
+                    tid = evt.get("id") or ""
+                    is_err = bool(evt.get("is_error"))
+                    output = evt.get("output") or ""
+                    idx = run.tool_index.get(tid)
+                    if idx is not None:
+                        run.tool_events[idx]["status"] = "error" if is_err else "done"
+                        run.tool_events[idx]["output"] = output
+                    run.broadcast(
+                        {
+                            "type": "tool_result",
+                            "message_id": asst_msg["id"],
+                            "id": tid,
+                            "is_error": is_err,
+                            "output": output,
+                        }
+                    )
+
+                elif etype == "usage":
+                    chat_store.update_thread(
+                        thread_id,
+                        add_cost_usd=float(evt.get("cost_usd") or 0.0),
+                        add_input_tokens=int(evt.get("input_tokens") or 0),
+                        add_output_tokens=int(evt.get("output_tokens") or 0),
+                    )
+
+                elif etype == "cancelled":
+                    was_cancelled = True
+
+                elif etype == "error":
+                    raw_err = str(evt.get("message") or "").strip()
+                    if raw_err:
+                        err_msg = raw_err
+                        run.broadcast({"type": "error", "message_id": asst_msg["id"], "message": err_msg})
+        except Exception as exc:
+            err_msg = str(exc) or "Unexpected error running agent turn."
+            run.broadcast({"type": "error", "message_id": asst_msg["id"], "message": err_msg})
+        finally:
+            final_status = "cancelled" if was_cancelled else ("error" if err_msg else "complete")
+            chat_store.update_message(
+                asst_msg["id"],
+                content="".join(run.content_parts),
+                reasoning="".join(run.reasoning_parts),
+                tool_events=run.tool_events,
+                status=final_status,
+                error=err_msg,
+            )
+            updated_thread = chat_store.update_thread(thread_id, status="idle")
+            _active_runs.pop(thread_id, None)
+            run.broadcast(
+                {
+                    "type": "turn_completed",
+                    "message_id": asst_msg["id"],
+                    "status": final_status,
+                    "thread": updated_thread,
+                }
+            )
+
+    run.task = asyncio.create_task(_worker())
+    run._initial_event = {
+        "type": "turn_started",
+        "user_message": user_msg,
+        "assistant_message": asst_msg,
+    }
+    return run
+
+
 @router.get("/api/chat/threads")
 async def list_threads(harness_id: str | None = None) -> dict:
-    return {"threads": chat_store.list_threads(harness_id=harness_id)}
+    threads = chat_store.list_threads(harness_id=harness_id)
+    for t in threads:
+        if t["id"] in _active_runs:
+            t["status"] = "running"
+    return {"threads": threads}
 
 
 @router.post("/api/chat/threads")
@@ -56,6 +252,16 @@ async def get_thread(thread_id: str) -> dict:
     thread = chat_store.get_thread(thread_id)
     if thread is None:
         raise HTTPException(status_code=404, detail="Thread not found")
+    thread = _sync_thread_from_native(thread)
+    return {"thread": thread}
+
+
+@router.post("/api/chat/threads/{thread_id}/sync")
+async def sync_thread(thread_id: str) -> dict:
+    thread = chat_store.get_thread(thread_id)
+    if thread is None:
+        raise HTTPException(status_code=404, detail="Thread not found")
+    thread = _sync_thread_from_native(thread)
     return {"thread": thread}
 
 
@@ -69,9 +275,9 @@ async def patch_thread(thread_id: str, req: UpdateThreadRequest) -> dict:
 
 @router.delete("/api/chat/threads/{thread_id}")
 async def delete_thread(thread_id: str) -> dict:
-    handle = _active_runs.pop(thread_id, None)
-    if handle:
-        await handle.cancel()
+    run = _active_runs.pop(thread_id, None)
+    if run:
+        await run.handle.cancel()
     ok = chat_store.delete_thread(thread_id)
     if not ok:
         raise HTTPException(status_code=404, detail="Thread not found")
@@ -80,11 +286,11 @@ async def delete_thread(thread_id: str) -> dict:
 
 @router.post("/api/chat/threads/{thread_id}/cancel")
 async def cancel_turn(thread_id: str) -> dict:
-    handle = _active_runs.get(thread_id)
-    if handle:
-        await handle.cancel()
-        chat_store.update_thread(thread_id, status="idle")
+    run = _active_runs.get(thread_id)
+    if run:
+        await run.handle.cancel()
         return {"ok": True, "cancelled": True}
+    chat_store.update_thread(thread_id, status="idle")
     return {"ok": True, "cancelled": False}
 
 
@@ -110,153 +316,30 @@ async def drop_to_terminal(thread_id: str) -> dict:
 @router.websocket("/ws/chat/{thread_id}")
 async def chat_ws(websocket: WebSocket, thread_id: str) -> None:
     await websocket.accept()
-    thread = chat_store.get_thread(thread_id)
-    if thread is None:
+    if chat_store.get_thread(thread_id) is None:
         await websocket.send_json({"type": "error", "message": "Thread not found"})
         await websocket.close(code=1008)
         return
 
-    run_task: asyncio.Task | None = None
+    queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=2000)
 
-    async def _run_turn(prompt: str) -> None:
-        current = chat_store.get_thread(thread_id)
-        if current is None:
-            return
+    def _attach_if_running() -> ActiveThreadRun | None:
+        existing = _active_runs.get(thread_id)
+        if existing is not None:
+            existing.subscribers.add(queue)
+        return existing
 
-        # Auto-title new threads from the first user prompt
-        if current["title"].startswith("New ") and not current.get("messages"):
-            short_title = prompt.strip().splitlines()[0][:56]
-            if short_title:
-                chat_store.update_thread(thread_id, title=short_title)
+    attached_run = _attach_if_running()
 
-        user_msg = chat_store.add_message(thread_id, role="user", content=prompt, status="complete")
-        asst_msg = chat_store.add_message(thread_id, role="assistant", content="", status="streaming")
-        chat_store.update_thread(thread_id, status="running")
-
-        await websocket.send_json(
-            {
-                "type": "turn_started",
-                "user_message": user_msg,
-                "assistant_message": asst_msg,
-            }
-        )
-
-        handle = ChatRunHandle()
-        _active_runs[thread_id] = handle
-
-        content_parts: list[str] = []
-        reasoning_parts: list[str] = []
-        tool_events: list[dict[str, Any]] = []
-        tool_index: dict[str, int] = {}
-        err_msg: str | None = None
-        was_cancelled = False
-
+    async def _sender() -> None:
         try:
-            async for evt in stream_harness_turn(
-                harness_id=current["harness_id"],
-                prompt=prompt,
-                workspace=current["workspace_path"],
-                provider_session_id=current.get("provider_session_id"),
-                model=current.get("model"),
-                handle=handle,
-            ):
-                etype = evt.get("type")
-                if etype == "session_bound":
-                    sid = evt["provider_session_id"]
-                    chat_store.update_thread(thread_id, provider_session_id=sid)
-                    await websocket.send_json({"type": "session_bound", "provider_session_id": sid})
+            while True:
+                evt = await queue.get()
+                await websocket.send_json(evt)
+        except (WebSocketDisconnect, asyncio.CancelledError):
+            pass
 
-                elif etype == "text_delta":
-                    chunk = evt["text"]
-                    content_parts.append(chunk)
-                    await websocket.send_json(
-                        {"type": "text_delta", "message_id": asst_msg["id"], "text": chunk}
-                    )
-
-                elif etype == "reasoning_delta":
-                    chunk = evt["text"]
-                    reasoning_parts.append(chunk)
-                    await websocket.send_json(
-                        {"type": "reasoning_delta", "message_id": asst_msg["id"], "text": chunk}
-                    )
-
-                elif etype == "tool_use":
-                    item = {
-                        "id": evt.get("id") or f"tool-{len(tool_events)}",
-                        "name": evt.get("name") or "tool",
-                        "summary": evt.get("summary") or "",
-                        "status": "running",
-                        "output": "",
-                    }
-                    tool_index[item["id"]] = len(tool_events)
-                    tool_events.append(item)
-                    await websocket.send_json(
-                        {"type": "tool_use", "message_id": asst_msg["id"], "tool": item}
-                    )
-
-                elif etype == "tool_result":
-                    tid = evt.get("id") or ""
-                    is_err = bool(evt.get("is_error"))
-                    output = evt.get("output") or ""
-                    idx = tool_index.get(tid)
-                    if idx is not None:
-                        tool_events[idx]["status"] = "error" if is_err else "done"
-                        tool_events[idx]["output"] = output
-                    await websocket.send_json(
-                        {
-                            "type": "tool_result",
-                            "message_id": asst_msg["id"],
-                            "id": tid,
-                            "is_error": is_err,
-                            "output": output,
-                        }
-                    )
-
-                elif etype == "usage":
-                    chat_store.update_thread(
-                        thread_id,
-                        add_cost_usd=float(evt.get("cost_usd") or 0.0),
-                        add_input_tokens=int(evt.get("input_tokens") or 0),
-                        add_output_tokens=int(evt.get("output_tokens") or 0),
-                    )
-
-                elif etype == "cancelled":
-                    was_cancelled = True
-
-                elif etype == "error":
-                    err_msg = evt.get("message") or "Unknown agent error"
-                    await websocket.send_json(
-                        {"type": "error", "message_id": asst_msg["id"], "message": err_msg}
-                    )
-        except Exception as exc:
-            err_msg = str(exc)
-            try:
-                await websocket.send_json({"type": "error", "message_id": asst_msg["id"], "message": err_msg})
-            except Exception:
-                pass
-        finally:
-            _active_runs.pop(thread_id, None)
-            final_status = "cancelled" if was_cancelled else ("error" if err_msg else "complete")
-            chat_store.update_message(
-                asst_msg["id"],
-                content="".join(content_parts),
-                reasoning="".join(reasoning_parts),
-                tool_events=tool_events,
-                status=final_status,
-                error=err_msg,
-            )
-            updated_thread = chat_store.update_thread(thread_id, status="idle")
-            try:
-                await websocket.send_json(
-                    {
-                        "type": "turn_completed",
-                        "message_id": asst_msg["id"],
-                        "status": final_status,
-                        "thread": updated_thread,
-                    }
-                )
-            except Exception:
-                pass
+    sender_task = asyncio.create_task(_sender())
 
     try:
         while True:
@@ -271,21 +354,26 @@ async def chat_ws(websocket: WebSocket, thread_id: str) -> None:
                 prompt = str(payload.get("prompt") or "").strip()
                 if not prompt:
                     continue
-                if run_task and not run_task.done():
+                if thread_id in _active_runs:
                     await websocket.send_json(
                         {"type": "error", "message": "A turn is already running on this thread."}
                     )
                     continue
-                run_task = asyncio.create_task(_run_turn(prompt))
+                run = _start_background_turn(thread_id, prompt)
+                run.subscribers.add(queue)
+                attached_run = run
+                await websocket.send_json(run._initial_event)
             elif action == "cancel":
-                handle = _active_runs.get(thread_id)
-                if handle:
-                    await handle.cancel()
+                run = _active_runs.get(thread_id)
+                if run:
+                    await run.handle.cancel()
     except (WebSocketDisconnect, asyncio.CancelledError):
         pass
     finally:
-        handle = _active_runs.get(thread_id)
-        if handle:
-            await handle.cancel()
-        if run_task and not run_task.done():
-            run_task.cancel()
+        # IMPORTANT: Unsubscribe this WebSocket ONLY — never cancel the running agent turn!
+        if attached_run is not None:
+            attached_run.subscribers.discard(queue)
+        current_run = _active_runs.get(thread_id)
+        if current_run is not None:
+            current_run.subscribers.discard(queue)
+        sender_task.cancel()

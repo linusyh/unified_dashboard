@@ -285,6 +285,14 @@ export function TerminalView({
             <Plus className="h-3.5 w-3.5 text-emerald-300" />
             Codex CLI
           </button>
+          <button
+            disabled={creating}
+            onClick={() => createPreset('agy', 'agy')}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 px-2.5 py-1.5 text-xs font-medium text-slate-100 disabled:opacity-50"
+          >
+            <Plus className="h-3.5 w-3.5 text-cyan-300" />
+            Antigravity CLI
+          </button>
         </div>
 
         <div className="flex items-center gap-2">

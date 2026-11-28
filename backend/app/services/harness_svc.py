@@ -51,24 +51,28 @@ class AntigravityAdapter(HarnessAdapter):
     id = "antigravity"
     name = "Antigravity"
     vendor = "Google"
-    description = "Local Antigravity sessions via ConversationService HTTP+JSON API"
-    login_command = None
-    launch_command = None
-    supports_terminal = False
+    description = "Antigravity CLI (`agy`) & local ConversationService with full streaming and tmux fallback"
+    login_command = "agy"
+    launch_command = "agy"
+    supports_terminal = True
 
     async def get_status(self) -> dict[str, Any]:
         ls_addr = os.environ.get("ANTIGRAVITY_LS_ADDRESS")
         csrf = os.environ.get("ANTIGRAVITY_CSRF_TOKEN")
         agy_bin = shutil.which("agy")
 
-        authenticated = False
+        authenticated = bool(agy_bin)
         details: dict[str, Any] = {
             "cli_path": agy_bin,
             "service_configured": bool(ls_addr and csrf),
             "conversations_count": None,
         }
-        status_label = "Desktop Session"
-        message = "Sign in via the Antigravity desktop app. Export ANTIGRAVITY_LS_ADDRESS + CSRF token or launch from Antigravity to connect."
+        status_label = "CLI Ready" if agy_bin else "Desktop Session"
+        message = (
+            "Ready via `agy` CLI (`--output-format=stream-json` + `--resume`)."
+            if agy_bin
+            else "Install `agy` CLI or launch from Antigravity desktop session."
+        )
 
         if ls_addr and csrf:
             try:
@@ -87,11 +91,9 @@ class AntigravityAdapter(HarnessAdapter):
                     authenticated = True
                     status_label = "Connected"
                     details["conversations_count"] = len(payload.get("conversations") or [])
-                    message = f"Connected to local ConversationService ({details['conversations_count']} active conversations)."
-                else:
-                    message = f"ConversationService responded with HTTP {resp.status_code}."
-            except Exception as exc:
-                message = f"Local ConversationService unreachable: {exc}"
+                    message = f"Ready via `agy` CLI + ConversationService ({details['conversations_count']} active conversations)."
+            except Exception:
+                pass
 
         return {
             "id": self.id,
@@ -100,7 +102,7 @@ class AntigravityAdapter(HarnessAdapter):
             "description": self.description,
             "installed": bool(agy_bin or ls_addr),
             "binary_path": agy_bin or "local-service",
-            "version": "Local API" if ls_addr else None,
+            "version": "agy CLI" if agy_bin else ("Local API" if ls_addr else None),
             "authenticated": authenticated,
             "status_label": status_label,
             "account": None,
