@@ -18,6 +18,7 @@ dir and only creates and kills tmux sessions named after its own random thread i
 from __future__ import annotations
 
 import asyncio
+import os
 import shutil
 import signal
 import subprocess
@@ -38,6 +39,12 @@ pytestmark = pytest.mark.live
 HARNESSES = ["opencode", "codex", "claude", "antigravity"]
 CLI = {"opencode": "opencode", "codex": "codex", "claude": "claude", "antigravity": "agy"}
 TURN_TIMEOUT = 240
+# Per-harness model override (AOD_E2E_MODEL_<HARNESS>); OpenCode defaults to the local model.
+DEFAULT_MODELS = {"opencode": "gptoss/gpt-oss-20b"}
+
+
+def _model(harness: str) -> str | None:
+    return os.environ.get(f"AOD_E2E_MODEL_{harness.upper()}") or DEFAULT_MODELS.get(harness)
 SHELLS = {"bash", "zsh", "fish", "sh"}
 
 
@@ -138,7 +145,13 @@ def test_live_engine_single_writer_lifecycle(harness, live_app, watchdog):
 
     thread = c.post(
         "/api/chat/threads",
-        json={"harness_id": harness, "workspace_path": str(ws_dir), "engine": "live", "permission_mode": "auto"},
+        json={
+            "harness_id": harness,
+            "workspace_path": str(ws_dir),
+            "engine": "live",
+            "permission_mode": "auto",
+            "model": _model(harness),
+        },
     ).json()["thread"]
     tmux_name = f"{harness}-{thread['id'][:8]}"
     try:
@@ -168,7 +181,7 @@ def test_live_engine_single_writer_lifecycle(harness, live_app, watchdog):
             assert (_pane_command(tmux_name) or "zsh") not in SHELLS, "shared TUI should stay attached"
 
         # 3. ground truth is linear
-        history = asyncio.run(engine.load_history(sid))
+        history = c.portal.call(engine.load_history, sid)
         _assert_linear(history, prompts)
         synced = c.get(f"/api/chat/threads/{thread['id']}", params={"sync": "true"}).json()["thread"]
         assert sum(1 for m in synced["messages"] if m["role"] == "user") >= 3
@@ -192,7 +205,7 @@ def test_live_adopt_outside_session(harness, live_app, watchdog):
                 prompt=f"Reply with exactly: OUTSIDE-{tag}",
                 workspace=str(ws_dir),
                 provider_session_id=None,
-                model=None,
+                model=_model(harness),
                 handle=ChatRunHandle(),
             ):
                 if evt["type"] == "session_bound":
@@ -214,12 +227,15 @@ def test_live_adopt_outside_session(harness, live_app, watchdog):
         )
         assert adopted.status_code == 200, adopted.text
         thread = adopted.json()["thread"]
+        if _model(harness):
+            thread = c.patch(f"/api/chat/threads/{thread['id']}", json={"model": _model(harness)}).json()["thread"]
+            thread["messages"] = adopted.json()["thread"]["messages"]
         assert any(f"OUTSIDE-{tag}" in (m["content"] or "") for m in thread["messages"])
 
         cont = _turn(c, thread["id"], f"Reply with exactly: RESUMED-{tag}")
         assert f"RESUMED-{tag}" in cont["text"]
         assert cont["thread"]["provider_session_id"] == outside_sid, "adopted session was not resumed"
-        history = asyncio.run(engine.load_history(outside_sid))
+        history = c.portal.call(engine.load_history, outside_sid)
         _assert_linear(history, [f"OUTSIDE-{tag}", f"RESUMED-{tag}"])
     finally:
         shutil.rmtree(ws_dir, ignore_errors=True)
