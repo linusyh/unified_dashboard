@@ -8,6 +8,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  ChevronUp,
   Copy,
   Cpu,
   FolderOpen,
@@ -392,7 +393,38 @@ export const ChatView = memo(function ChatView({
   const pastedRefCount = (prompt.match(/@ref\(\s*thread=[a-zA-Z0-9_-]+\s*,\s*msg=[a-zA-Z0-9_-]+(?:\s*,\s*mode=(?:message|context))?\s*\)/g) ?? []).length
 
   const wsRef = useRef<WebSocket | null>(null)
-  const endRef = useRef<HTMLDivElement | null>(null)
+  const transcriptRef = useRef<HTMLDivElement>(null)
+  const transcriptContentRef = useRef<HTMLDivElement>(null)
+  const followTranscript = useRef(true)
+  const [transcriptPosition, setTranscriptPosition] = useState({ hasEarlier: false, hasLater: false })
+  const updateTranscriptPosition = (fromScroll = false) => {
+    const transcript = transcriptRef.current
+    if (!transcript) return
+    const remaining = transcript.scrollHeight - transcript.clientHeight - transcript.scrollTop
+    const hasEarlier = transcript.scrollTop > 1
+    const hasLater = remaining > 1
+    if (fromScroll) followTranscript.current = remaining <= 24
+    setTranscriptPosition((previous) =>
+      previous.hasEarlier === hasEarlier && previous.hasLater === hasLater ? previous : { hasEarlier, hasLater },
+    )
+  }
+  const jumpTranscript = (edge: 'top' | 'bottom') => {
+    const transcript = transcriptRef.current
+    if (!transcript) return
+    followTranscript.current = edge === 'bottom'
+    transcript.scrollTop = edge === 'top' ? 0 : transcript.scrollHeight
+  }
+
+  useEffect(() => {
+    const transcript = transcriptRef.current
+    const content = transcriptContentRef.current
+    if (!transcript || !content) return
+    const observer = new ResizeObserver(() => updateTranscriptPosition())
+    observer.observe(transcript)
+    observer.observe(content)
+    return () => observer.disconnect()
+  }, [])
+
   const threadCacheRef = useRef<Map<string, ChatThread>>(new Map())
   const threadsRef = useRef(threads)
   threadsRef.current = threads
@@ -408,6 +440,7 @@ export const ChatView = memo(function ChatView({
   }, [thread, messages, activeThreadId])
 
   useEffect(() => {
+    followTranscript.current = true
     if (!activeThreadId) {
       setThread(null)
       setMessages([])
@@ -452,7 +485,9 @@ export const ChatView = memo(function ChatView({
         setMessages(res.thread.messages ?? [])
         setRunning(res.thread.status === 'running')
         setLoadingThread(false)
-        requestAnimationFrame(() => endRef.current?.scrollIntoView({ behavior: 'auto' }))
+        requestAnimationFrame(() => {
+          if (!cancelled && followTranscript.current) jumpTranscript('bottom')
+        })
       })
       .catch((err) => {
         if (cancelled || gotSync || (err instanceof DOMException && err.name === 'AbortError')) return
@@ -500,7 +535,9 @@ export const ChatView = memo(function ChatView({
             permissionsFromSnapshot(prev, data.thread.messages ?? [], data.thread.pending_permissions),
           )
           if (firstSync) {
-            requestAnimationFrame(() => endRef.current?.scrollIntoView({ behavior: 'auto' }))
+            requestAnimationFrame(() => {
+              if (!cancelled && followTranscript.current) jumpTranscript('bottom')
+            })
           }
         } else if (data.type === 'agent_message') {
           setAgentMsgTick((n) => n + 1)
@@ -644,9 +681,7 @@ export const ChatView = memo(function ChatView({
   }
 
   useEffect(() => {
-    if (running) {
-      endRef.current?.scrollIntoView({ behavior: 'auto' })
-    }
+    if (running && followTranscript.current) jumpTranscript('bottom')
   }, [messages, running])
 
   const handleCreateThread = async () => {
@@ -780,6 +815,7 @@ export const ChatView = memo(function ChatView({
   const sendPrompt = () => {
     const trimmed = prompt.trim()
     if (!trimmed || running || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return
+    followTranscript.current = true
     setError(null)
     wsRef.current.send(
       JSON.stringify({
@@ -1615,9 +1651,11 @@ export const ChatView = memo(function ChatView({
         )}
 
         {/* Messages */}
-        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-2.5 sm:p-4 space-y-4">
+        <div className="relative min-h-0 flex-1">
+        <div ref={transcriptRef} onScroll={() => updateTranscriptPosition(true)} className="h-full overflow-y-auto overscroll-contain">
+          <div ref={transcriptContentRef} className="flex min-h-full flex-col space-y-4 p-2.5 sm:p-4">
           {!thread ? (
-            <div className="h-full flex flex-col items-center justify-center text-center gap-3 p-6">
+            <div className="flex flex-1 flex-col items-center justify-center text-center gap-3 p-6">
               <Bot className="h-10 w-10 text-cyan-400/70" />
               <div className="text-base font-semibold text-slate-100">Unified Multi-Harness Chat</div>
               <p className="text-xs text-slate-400 max-w-md leading-relaxed">
@@ -1632,12 +1670,12 @@ export const ChatView = memo(function ChatView({
               </button>
             </div>
           ) : loadingThread ? (
-            <div className="h-full flex items-center justify-center gap-2 text-xs text-slate-400">
+            <div className="flex flex-1 items-center justify-center gap-2 text-xs text-slate-400">
               <Loader2 className="h-4 w-4 animate-spin text-cyan-400" />
               Loading messages...
             </div>
           ) : messages.length === 0 ? (
-            <div className="h-full flex flex-col items-center justify-center text-center gap-2 text-slate-400 p-6">
+            <div className="flex flex-1 flex-col items-center justify-center text-center gap-2 text-slate-400 p-6">
               <Bot className="h-8 w-8 text-slate-600" />
               <div className="text-sm text-slate-200">
                 Ready to chat with <strong className="capitalize">{thread.harness_id}</strong>
@@ -1867,7 +1905,32 @@ export const ChatView = memo(function ChatView({
               </div>
             ))
           )}
-          <div ref={endRef} />
+          </div>
+        </div>
+        {thread && messages.length > 0 && !loadingThread && (transcriptPosition.hasEarlier || transcriptPosition.hasLater) && (
+          <div className="absolute bottom-2 right-3 z-10 flex gap-1 rounded-xl border border-slate-700 bg-slate-950 p-0.5 shadow-lg">
+            <button
+              type="button"
+              aria-label="Jump to top"
+              title="Jump to top"
+              onClick={() => jumpTranscript('top')}
+              disabled={!transcriptPosition.hasEarlier}
+              className={`grid size-11 place-items-center rounded-lg text-slate-300 enabled:hover:bg-slate-800 disabled:opacity-35 ${FOCUS_RING}`}
+            >
+              <ChevronUp className="size-4" />
+            </button>
+            <button
+              type="button"
+              aria-label="Jump to bottom"
+              title="Jump to bottom"
+              onClick={() => jumpTranscript('bottom')}
+              disabled={!transcriptPosition.hasLater}
+              className={`grid size-11 place-items-center rounded-lg text-slate-300 enabled:hover:bg-slate-800 disabled:opacity-35 ${FOCUS_RING}`}
+            >
+              <ChevronDown className="size-4" />
+            </button>
+          </div>
+        )}
         </div>
 
         {/* Composer */}
