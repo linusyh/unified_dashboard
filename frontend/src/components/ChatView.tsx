@@ -1,14 +1,15 @@
 import {
   Archive,
   ArchiveRestore,
+  ArrowDownToLine,
   ArrowLeft,
+  ArrowUpToLine,
   AtSign,
   Bot,
   Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
-  ChevronUp,
   Copy,
   Cpu,
   FolderOpen,
@@ -396,23 +397,69 @@ export const ChatView = memo(function ChatView({
   const transcriptRef = useRef<HTMLDivElement>(null)
   const transcriptContentRef = useRef<HTMLDivElement>(null)
   const followTranscript = useRef(true)
+  const transcriptScrollTarget = useRef<number | null>(null)
+  const transcriptIdleTimer = useRef<number | null>(null)
+  const transcriptMomentumFrame = useRef<number | null>(null)
+  const [showTranscriptJumps, setShowTranscriptJumps] = useState(false)
+  const [transcriptJumpSide, setTranscriptJumpSide] = useState<'left' | 'right'>('right')
   const [transcriptPosition, setTranscriptPosition] = useState({ hasEarlier: false, hasLater: false })
-  const updateTranscriptPosition = (fromScroll = false) => {
+  const updateTranscriptPosition = () => {
     const transcript = transcriptRef.current
     if (!transcript) return
     const remaining = transcript.scrollHeight - transcript.clientHeight - transcript.scrollTop
     const hasEarlier = transcript.scrollTop > 1
     const hasLater = remaining > 1
-    if (fromScroll) followTranscript.current = remaining <= 24
     setTranscriptPosition((previous) =>
       previous.hasEarlier === hasEarlier && previous.hasLater === hasLater ? previous : { hasEarlier, hasLater },
     )
   }
-  const jumpTranscript = (edge: 'top' | 'bottom') => {
+  const hideTranscriptJumps = () => {
+    if (transcriptIdleTimer.current !== null) window.clearTimeout(transcriptIdleTimer.current)
+    transcriptIdleTimer.current = null
+    setShowTranscriptJumps(false)
+  }
+  const handleTranscriptScroll = () => {
+    const transcript = transcriptRef.current
+    if (!transcript) return
+    updateTranscriptPosition()
+    if (
+      transcriptMomentumFrame.current !== null ||
+      (transcriptScrollTarget.current !== null && Math.abs(transcript.scrollTop - transcriptScrollTarget.current) <= 1)
+    ) return
+
+    transcriptScrollTarget.current = null
+    followTranscript.current = transcript.scrollHeight - transcript.clientHeight - transcript.scrollTop <= 24
+    if (transcriptIdleTimer.current !== null) window.clearTimeout(transcriptIdleTimer.current)
+    setShowTranscriptJumps(true)
+    transcriptIdleTimer.current = window.setTimeout(hideTranscriptJumps, 850)
+  }
+  const jumpTranscript = (edge: 'top' | 'bottom', interruptMomentum = false) => {
     const transcript = transcriptRef.current
     if (!transcript) return
     followTranscript.current = edge === 'bottom'
-    transcript.scrollTop = edge === 'top' ? 0 : transcript.scrollHeight
+    const align = () => {
+      const target = edge === 'top' ? 0 : Math.max(0, transcript.scrollHeight - transcript.clientHeight)
+      transcriptScrollTarget.current = target
+      transcript.scrollTop = target
+    }
+    if (!interruptMomentum) {
+      align()
+      return
+    }
+
+    hideTranscriptJumps()
+    transcript.focus({ preventScroll: true })
+    // Let the disabled scroll layer paint once to interrupt native momentum.
+    transcript.style.overflowY = 'hidden'
+    align()
+    transcriptMomentumFrame.current = window.requestAnimationFrame(() => {
+      transcriptMomentumFrame.current = window.requestAnimationFrame(() => {
+        transcript.style.removeProperty('overflow-y')
+        align()
+        transcriptMomentumFrame.current = null
+        updateTranscriptPosition()
+      })
+    })
   }
 
   useEffect(() => {
@@ -422,7 +469,14 @@ export const ChatView = memo(function ChatView({
     const observer = new ResizeObserver(() => updateTranscriptPosition())
     observer.observe(transcript)
     observer.observe(content)
-    return () => observer.disconnect()
+    return () => {
+      observer.disconnect()
+      if (transcriptIdleTimer.current !== null) window.clearTimeout(transcriptIdleTimer.current)
+      if (transcriptMomentumFrame.current !== null) {
+        window.cancelAnimationFrame(transcriptMomentumFrame.current)
+        transcript.style.removeProperty('overflow-y')
+      }
+    }
   }, [])
 
   const threadCacheRef = useRef<Map<string, ChatThread>>(new Map())
@@ -441,6 +495,7 @@ export const ChatView = memo(function ChatView({
 
   useEffect(() => {
     followTranscript.current = true
+    hideTranscriptJumps()
     if (!activeThreadId) {
       setThread(null)
       setMessages([])
@@ -1652,7 +1707,19 @@ export const ChatView = memo(function ChatView({
 
         {/* Messages */}
         <div className="relative min-h-0 flex-1">
-        <div ref={transcriptRef} onScroll={() => updateTranscriptPosition(true)} className="h-full overflow-y-auto overscroll-contain">
+        <div
+          ref={transcriptRef}
+          onPointerDown={(event) => {
+            if (event.pointerType !== 'touch' && event.pointerType !== 'pen') return
+            const { left, width } = event.currentTarget.getBoundingClientRect()
+            setTranscriptJumpSide(event.clientX < left + width / 2 ? 'left' : 'right')
+          }}
+          onScroll={handleTranscriptScroll}
+          role="region"
+          aria-label="Chat transcript"
+          tabIndex={0}
+          className="h-full overflow-y-auto overscroll-contain focus-visible:outline-cyan-500"
+        >
           <div ref={transcriptContentRef} className="flex min-h-full flex-col space-y-4 p-2.5 sm:p-4">
           {!thread ? (
             <div className="flex flex-1 flex-col items-center justify-center text-center gap-3 p-6">
@@ -1907,27 +1974,31 @@ export const ChatView = memo(function ChatView({
           )}
           </div>
         </div>
-        {thread && messages.length > 0 && !loadingThread && (transcriptPosition.hasEarlier || transcriptPosition.hasLater) && (
-          <div className="absolute bottom-2 right-3 z-10 flex gap-1 rounded-xl border border-slate-700 bg-slate-950 p-0.5 shadow-lg">
+        {thread && messages.length > 0 && !loadingThread && showTranscriptJumps && (transcriptPosition.hasEarlier || transcriptPosition.hasLater) && (
+          <div
+            className={`absolute top-[55%] z-10 flex -translate-y-1/2 flex-col gap-1 rounded-xl border border-slate-700 bg-slate-950 p-0.5 shadow-lg [@media(max-height:375px)]:flex-row sm:top-auto sm:right-3 sm:bottom-2 sm:translate-y-0 sm:flex-row ${
+              transcriptJumpSide === 'left' ? 'max-sm:left-2' : 'right-2'
+            }`}
+          >
             <button
               type="button"
               aria-label="Jump to top"
               title="Jump to top"
-              onClick={() => jumpTranscript('top')}
+              onClick={() => jumpTranscript('top', true)}
               disabled={!transcriptPosition.hasEarlier}
               className={`grid size-11 place-items-center rounded-lg text-slate-300 enabled:hover:bg-slate-800 disabled:opacity-35 ${FOCUS_RING}`}
             >
-              <ChevronUp className="size-4" />
+              <ArrowUpToLine className="size-5" />
             </button>
             <button
               type="button"
               aria-label="Jump to bottom"
               title="Jump to bottom"
-              onClick={() => jumpTranscript('bottom')}
+              onClick={() => jumpTranscript('bottom', true)}
               disabled={!transcriptPosition.hasLater}
               className={`grid size-11 place-items-center rounded-lg text-slate-300 enabled:hover:bg-slate-800 disabled:opacity-35 ${FOCUS_RING}`}
             >
-              <ChevronDown className="size-4" />
+              <ArrowDownToLine className="size-5" />
             </button>
           </div>
         )}
