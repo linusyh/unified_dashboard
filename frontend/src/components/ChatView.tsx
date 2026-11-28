@@ -27,6 +27,7 @@ import {
   RefreshCw,
   Send,
   Shield,
+  SlidersHorizontal,
   Square,
   Terminal,
   Trash2,
@@ -101,7 +102,7 @@ function writeListCollapsed(collapsed: boolean) {
 const FOCUS_RING = 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500/60'
 
 // Chat header actions share one look so none reads as dimmed or disabled by accident.
-const HEADER_BTN_BASE = `inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${FOCUS_RING}`
+const HEADER_BTN_BASE = `inline-flex min-h-11 items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors sm:min-h-0 ${FOCUS_RING}`
 const HEADER_BTN = `${HEADER_BTN_BASE} bg-slate-900 hover:bg-slate-800 border-slate-800 text-slate-300 hover:text-slate-100 disabled:opacity-60 disabled:cursor-not-allowed`
 
 /** The assistant message a sync snapshot's pending permissions belong to (the streaming one). */
@@ -245,6 +246,7 @@ export const ChatView = memo(function ChatView({
   const [thread, setThread] = useState<ChatThread | null>(null)
   const [agentMsgTick, setAgentMsgTick] = useState(0)
   const [mobileHeaderOpen, setMobileHeaderOpen] = useState(false)
+  const [composerOptionsOpen, setComposerOptionsOpen] = useState(false)
   useEffect(() => setMobileHeaderOpen(false), [activeThreadId])
   const [messages, setMessages] = useState<ChatMessage[]>([])
   const [prompt, setPrompt] = useState('')
@@ -1149,37 +1151,55 @@ export const ChatView = memo(function ChatView({
     </div>
   )
 
+  // Badge on the phone options button: attachments plus settings changed from the defaults.
+  const composerOptionCount =
+    attachedContextIds.length +
+    (pastedRefCount > 0 ? 1 : 0) +
+    (thread?.model ? 1 : 0) +
+    (thread?.effort ? 1 : 0) +
+    (thread && (thread.permission_mode || 'auto') !== 'auto' ? 1 : 0)
+
   // Header details and actions: inline from sm up; behind the hamburger on phones.
   const headerDetails = thread ? (
     <>
-        <span className="inline-flex min-w-0 max-w-[260px] items-center gap-1">
-          <FolderOpen className="h-3 w-3 shrink-0" />
-          <span className="truncate">{thread.workspace_path}</span>
+      <span className="inline-flex min-w-0 max-w-[260px] items-center gap-1">
+        <FolderOpen className="h-3 w-3 shrink-0" />
+        <span className="truncate">{thread.workspace_path}</span>
+      </span>
+      {thread.provider_session_id && (
+        <span className="text-slate-500">sid: {thread.provider_session_id.slice(0, 12)}</span>
+      )}
+      {thread.forked_from_thread_id && (
+        <button
+          onClick={() => onSelectThread(thread.forked_from_thread_id ?? null)}
+          title={`Jump to parent thread (${thread.forked_from_thread_id})`}
+          className="inline-flex items-center gap-1 rounded bg-slate-800/90 hover:bg-slate-700 border border-slate-700/80 px-1.5 py-0.5 text-[10px] text-cyan-300 transition-colors"
+        >
+          <GitFork className="h-2.5 w-2.5" />
+          Forked from {thread.forked_from_thread_id.slice(0, 8)}
+        </button>
+      )}
+      {(thread.input_tokens > 0 || thread.output_tokens > 0) && (
+        <span className="tabular-nums text-slate-500">
+          {thread.input_tokens.toLocaleString()} in / {thread.output_tokens.toLocaleString()} out
+          {thread.total_cost_usd > 0 ? ` · $${thread.total_cost_usd.toFixed(4)}` : ''}
         </span>
-        {thread.provider_session_id && (
-          <span className="text-slate-500">sid: {thread.provider_session_id.slice(0, 12)}</span>
-        )}
-        {thread.forked_from_thread_id && (
-          <button
-            onClick={() => onSelectThread(thread.forked_from_thread_id ?? null)}
-            title={`Jump to parent thread (${thread.forked_from_thread_id})`}
-            className="inline-flex items-center gap-1 rounded bg-slate-800/90 hover:bg-slate-700 border border-slate-700/80 px-1.5 py-0.5 text-[10px] text-cyan-300 transition-colors"
-          >
-            <GitFork className="h-2.5 w-2.5" />
-            Forked from {thread.forked_from_thread_id.slice(0, 8)}
-          </button>
-        )}
-        {(thread.input_tokens > 0 || thread.output_tokens > 0) && (
-          <span className="tabular-nums text-slate-500">
-            {thread.input_tokens.toLocaleString()} in / {thread.output_tokens.toLocaleString()} out
-            {thread.total_cost_usd > 0 ? ` · $${thread.total_cost_usd.toFixed(4)}` : ''}
-          </span>
-        )}
+      )}
     </>
   ) : null
 
+  const startHeaderRename = (title: string) => {
+    setHeaderRenameDraft(title)
+    setRenamingHeader(true)
+    setMobileHeaderOpen(false)
+  }
+
   const headerActions = thread ? (
     <>
+      <button onClick={() => startHeaderRename(thread.title)} className={`${HEADER_BTN} sm:hidden`}>
+        <Pencil className="h-3.5 w-3.5" />
+        Rename
+      </button>
       {(threadIsLive || threadEngineCaps) && (
         <EngineToggle
           value={threadIsLive ? 'live' : 'legacy'}
@@ -1191,11 +1211,12 @@ export const ChatView = memo(function ChatView({
         />
       )}
       <AgentInboxButton
+        key={thread.id}
         thread={thread}
         refreshKey={agentMsgTick}
         className={HEADER_BTN}
         onThreadChange={(t) => {
-          setThread((prev) => (prev ? { ...prev, accept_agent_messages: t.accept_agent_messages } : prev))
+          setThread((prev) => (prev?.id === t.id ? { ...prev, accept_agent_messages: t.accept_agent_messages } : prev))
           void onRefreshThreads()
         }}
         onOpenThread={openThread}
@@ -1211,7 +1232,7 @@ export const ChatView = memo(function ChatView({
         ) : (
           <Archive className="h-3.5 w-3.5 text-slate-400" />
         )}
-        <span className="hidden md:inline">{thread.archived ? 'Unarchive' : 'Archive'}</span>
+        <span className="sm:max-md:hidden">{thread.archived ? 'Unarchive' : 'Archive'}</span>
       </button>
       <button
         disabled={syncing}
@@ -1220,7 +1241,7 @@ export const ChatView = memo(function ChatView({
         title="Sync messages from harness native transcript (includes turns sent in CLI terminal)"
       >
         <RefreshCw className={`h-3.5 w-3.5 ${syncing ? 'animate-spin text-cyan-400' : 'text-slate-400'}`} />
-        <span className="hidden md:inline">Sync</span>
+        <span className="sm:max-md:hidden">Sync</span>
       </button>
       <button
         disabled={droppingTerminal || terminalBlocked}
@@ -1249,7 +1270,7 @@ export const ChatView = memo(function ChatView({
         ) : (
           <Terminal className={`h-3.5 w-3.5 ${running ? 'text-emerald-300' : 'text-cyan-400'}`} />
         )}
-        <span className="hidden sm:inline">
+        <span>
           {droppingTerminal ? 'Opening...' : running && terminalMidTurnOk ? 'Attach live' : 'Drop to Terminal'}
         </span>
         {running && terminalMidTurnOk && !droppingTerminal && (
@@ -1367,22 +1388,16 @@ export const ChatView = memo(function ChatView({
                   ) : (
                     <div className="group/title flex items-center gap-1.5 min-w-0">
                       <h2
-                        onDoubleClick={() => {
-                          setHeaderRenameDraft(thread.title)
-                          setRenamingHeader(true)
-                        }}
+                        onDoubleClick={() => startHeaderRename(thread.title)}
                         title="Double-click or click pencil to rename"
                         className="text-sm font-semibold text-slate-100 truncate cursor-text"
                       >
                         {thread.title}
                       </h2>
                       <button
-                        onClick={() => {
-                          setHeaderRenameDraft(thread.title)
-                          setRenamingHeader(true)
-                        }}
+                        onClick={() => startHeaderRename(thread.title)}
                         title="Rename thread"
-                        className="rounded p-1 text-slate-500 hover:bg-slate-800 hover:text-cyan-300 transition-colors shrink-0"
+                        className="hidden rounded p-1 text-slate-500 hover:bg-slate-800 hover:text-cyan-300 transition-colors shrink-0 sm:block"
                       >
                         <Pencil className="h-3 w-3" />
                       </button>
@@ -1404,41 +1419,38 @@ export const ChatView = memo(function ChatView({
           </div>
 
           {thread && (
-            <>
-              <div className="ml-auto hidden sm:flex items-center gap-1.5 shrink-0">{headerActions}</div>
-              <button
-                onClick={() => setMobileHeaderOpen((v) => !v)}
-                className={`sm:hidden ml-auto min-h-11 min-w-11 shrink-0 inline-flex items-center justify-center rounded-lg border border-slate-800 bg-slate-900 hover:bg-slate-800 text-slate-300 ${FOCUS_RING}`}
-                aria-label={mobileHeaderOpen ? 'Hide thread details and actions' : 'Show thread details and actions'}
-                aria-expanded={mobileHeaderOpen}
-                aria-controls="chat-mobile-header-panel"
-              >
-                {mobileHeaderOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
-              </button>
-            </>
+            <button
+              onClick={() => setMobileHeaderOpen((v) => !v)}
+              className={`sm:hidden ml-auto min-h-11 min-w-11 shrink-0 inline-flex items-center justify-center rounded-lg border border-slate-800 bg-slate-900 hover:bg-slate-800 text-slate-300 ${FOCUS_RING}`}
+              aria-label={mobileHeaderOpen ? 'Hide thread details and actions' : 'Show thread details and actions'}
+              aria-expanded={mobileHeaderOpen}
+              aria-controls="chat-mobile-header-panel"
+            >
+              {mobileHeaderOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
+            </button>
+          )}
+          {thread && (
+            <div
+              id="chat-mobile-header-panel"
+              className={`${mobileHeaderOpen ? 'flex' : 'hidden'} w-full min-w-0 flex-col gap-2 border-t border-slate-800/80 pt-2 sm:ml-auto sm:flex sm:w-auto sm:flex-row sm:border-0 sm:pt-0`}
+            >
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11px] text-slate-400 sm:hidden">{headerDetails}</div>
+              <div className="flex flex-wrap items-center gap-1.5">{headerActions}</div>
+            </div>
           )}
         </div>
-        {thread && mobileHeaderOpen && (
-          <div
-            id="chat-mobile-header-panel"
-            className="sm:hidden space-y-2.5 border-t border-slate-800/80 px-3 py-2.5 [&_.hidden]:inline"
-          >
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-400 font-mono">{headerDetails}</div>
-            <div className="flex flex-wrap items-center gap-1.5">{headerActions}</div>
-          </div>
-        )}
         {thread && terminalBlocked && (
           <div
             id="drop-terminal-hint"
             role="status"
-            className="flex items-center justify-end gap-1.5 px-3 sm:px-4 pb-2 -mt-1 text-[11px] text-amber-300/90"
+            className={`${mobileHeaderOpen ? 'flex' : 'hidden'} items-center justify-end gap-1.5 px-3 pb-2 text-[11px] text-amber-300/90 sm:-mt-1 sm:flex sm:px-4`}
           >
             <Hourglass className="h-3 w-3 shrink-0" />
             <span>Drop to Terminal: wait for this turn to finish (or press Stop).</span>
           </div>
         )}
         {thread && running && terminalMidTurnOk && (
-          <div className="flex items-center justify-end gap-1.5 px-3 sm:px-4 pb-2 -mt-1 text-[11px] text-emerald-300/90">
+          <div className={`${mobileHeaderOpen ? 'flex' : 'hidden'} items-center justify-end gap-1.5 px-3 pb-2 text-[11px] text-emerald-300/90 sm:-mt-1 sm:flex sm:px-4`}>
             <Terminal className="h-3 w-3 shrink-0" />
             <span>Safe to attach a terminal mid-turn: it shares this live session.</span>
           </div>
@@ -1745,8 +1757,12 @@ export const ChatView = memo(function ChatView({
         {/* Composer */}
         {thread && (
           <div className="shrink-0 p-2 sm:p-3 border-t border-slate-800/80 bg-slate-900/70 space-y-2">
-            {/* Composer toolbar: Attach Context + Model / Effort / Permission selectors */}
-            <div className="flex flex-wrap items-center justify-between gap-2 relative">
+            {/* Composer toolbar: Attach Context + Model / Effort / Permission selectors.
+                On phones it folds behind the single options button next to the input. */}
+            <div
+              id="chat-composer-options"
+              className={`${composerOptionsOpen ? 'flex' : 'hidden'} sm:flex flex-wrap items-center justify-between gap-2 relative`}
+            >
               <div className="flex flex-wrap items-center gap-1.5">
                 <button
                   onClick={() => setShowContextPicker((v) => !v)}
@@ -1923,6 +1939,24 @@ export const ChatView = memo(function ChatView({
             </div>
 
             <div className="flex items-end gap-2">
+              <button
+                onClick={() => setComposerOptionsOpen((v) => !v)}
+                className={`sm:hidden relative inline-flex h-[44px] w-11 shrink-0 items-center justify-center rounded-xl border ${
+                  composerOptionsOpen
+                    ? 'border-cyan-500/60 bg-cyan-500/15 text-cyan-200'
+                    : 'border-slate-800 bg-slate-950 text-slate-300'
+                } ${FOCUS_RING}`}
+                aria-label={composerOptionsOpen ? 'Hide message options' : 'Message options: context, model, effort, permissions'}
+                aria-expanded={composerOptionsOpen}
+                aria-controls="chat-composer-options"
+              >
+                <SlidersHorizontal className="h-4 w-4" />
+                {composerOptionCount > 0 && (
+                  <span className="absolute -right-1 -top-1 rounded-full bg-cyan-400 px-1 text-[10px] font-semibold tabular-nums text-slate-950">
+                    {composerOptionCount}
+                  </span>
+                )}
+              </button>
               <textarea
                 rows={2}
                 name="agent-chat-message"
