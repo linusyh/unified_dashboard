@@ -1,18 +1,12 @@
-import { Bot, Braces, Feather, Orbit, SquareTerminal, type LucideIcon } from 'lucide-react'
+import { Bot, Square } from 'lucide-react'
 
-/**
- * Small per-harness glyph. These are deliberately generic lucide icons (not vendor logos or
- * brand marks), each with an accent colour matching that harness's badge. The text label is
- * always rendered next to it by the caller, so the icon itself is decorative (aria-hidden).
- */
-const HARNESS_ICONS: Record<string, { icon: LucideIcon; color: string }> = {
-  claude: { icon: Feather, color: 'text-amber-300' },
-  codex: { icon: Braces, color: 'text-emerald-300' },
-  opencode: { icon: SquareTerminal, color: 'text-violet-400' },
-  antigravity: { icon: Orbit, color: 'text-sky-400' },
+// Marks from the Claude Platform docs, the AGENTS.md project, and the Google
+// Antigravity press kit.
+const HARNESS_MARKS: Record<string, string> = {
+  claude: new URL('../assets/harnesses/claude.svg', import.meta.url).href,
+  codex: new URL('../assets/harnesses/codex.svg', import.meta.url).href,
+  antigravity: new URL('../assets/harnesses/antigravity.svg', import.meta.url).href,
 }
-
-const FALLBACK = { icon: Bot, color: 'text-slate-400' }
 
 export function HarnessIcon({
   harness,
@@ -20,12 +14,19 @@ export function HarnessIcon({
   colored = true,
 }: {
   harness: string
-  /** Size (and any extra) classes; defaults to 12px. */
   className?: string
-  /** Use the harness accent colour (default) or inherit the surrounding text colour. */
   colored?: boolean
 }) {
-  const { icon: Icon, color } = HARNESS_ICONS[harness] ?? FALLBACK
+  const mark = HARNESS_MARKS[harness]
+  if (mark) {
+    return (
+      <img src={mark} alt="" aria-hidden="true" data-harness-icon={harness} className={`shrink-0 object-contain ${className}`} />
+    )
+  }
+
+  const isOpenCode = harness === 'opencode'
+  const Icon = isOpenCode ? Square : Bot
+  const color = isOpenCode ? 'text-violet-400' : 'text-slate-400'
   return (
     <Icon
       aria-hidden="true"

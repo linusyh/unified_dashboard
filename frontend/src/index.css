@@ -32,6 +32,10 @@
   color-scheme: light;
 }
 
+:root[data-theme="dark"] img[data-harness-icon="codex"] {
+  filter: invert(1);
+}
+
 /* Accent: Green (default) */
 :root,
 :root[data-theme="dark"][data-accent="green"] {
