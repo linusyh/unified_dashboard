@@ -12,12 +12,12 @@ import {
   RefreshCw,
   Search,
   Terminal as TerminalIcon,
-  Trash2,
   X,
 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { api, wsUrl } from '../api/client'
 import type { AccentColor, TmuxSession } from '../types/api'
+import { SessionGroupsPicker, SessionGroupsSidebar } from './TerminalSessionGroups'
 
 interface TerminalViewProps {
   sessions: TmuxSession[]
@@ -25,7 +25,36 @@ interface TerminalViewProps {
   onSelectSession: (name: string) => void
   onRefreshSessions: () => Promise<void>
   accentColor: AccentColor
+  /** Session to open on mount (e.g. from the URL); ignored if it doesn't exist. */
+  initialSession?: string | null
+  /** Called whenever the selected session changes. */
+  onSessionChange?: (name: string | null) => void
 }
+
+const LAST_SESSION_KEY = 'aod-terminal-last-session'
+
+function readLastSession(): string | null {
+  try {
+    return localStorage.getItem(LAST_SESSION_KEY)
+  } catch {
+    return null
+  }
+}
+
+function writeLastSession(name: string) {
+  try {
+    localStorage.setItem(LAST_SESSION_KEY, name)
+  } catch {
+    // storage unavailable — the last session just isn't remembered
+  }
+}
+
+// Page-lifetime state (survives the view unmounting when switching dashboard tabs).
+// The remembered session is restored once per page load; after that the parent's
+// activeSession (which it keeps across tab switches) is authoritative.
+let restoredThisPageLoad = false
+let lastAppliedInitialSession: string | null = null
+const PAGE_LOADED_AT_MS = Date.now()
 
 const ACCENT_HEX: Record<AccentColor, string> = {
   green: '#4ade80',
@@ -70,6 +99,8 @@ export function TerminalView({
   onSelectSession,
   onRefreshSessions,
   accentColor,
+  initialSession,
+  onSessionChange,
 }: TerminalViewProps) {
   const containerRef = useRef<HTMLDivElement | null>(null)
   const termRef = useRef<XTerm | null>(null)
@@ -91,6 +122,48 @@ export function TerminalView({
   const [captureQuery, setCaptureQuery] = useState('')
   const [joinWrapped, setJoinWrapped] = useState(true)
   const capturePreRef = useRef<HTMLPreElement | null>(null)
+  // Don't attach to anything until we've decided which session to restore,
+  // so a reload doesn't briefly attach to the default session first.
+  const [restoreDone, setRestoreDone] = useState(restoredThisPageLoad)
+  const reportedSessionRef = useRef<string | null | undefined>(undefined)
+
+  useEffect(() => {
+    if (sessions.length === 0) return // wait for the session list to load
+    const exists = (name: string | null | undefined): name is string => !!name && sessions.some((s) => s.name === name)
+
+    if (initialSession && initialSession !== lastAppliedInitialSession) {
+      lastAppliedInitialSession = initialSession
+      if (exists(initialSession)) {
+        restoredThisPageLoad = true
+        setRestoreDone(true)
+        if (initialSession !== activeSession) onSelectSession(initialSession)
+        return
+      }
+    }
+
+    if (!restoredThisPageLoad) {
+      restoredThisPageLoad = true
+      const remembered = readLastSession()
+      // If the parent just pointed us at a session created after this page loaded
+      // (e.g. "Open terminal" from Harnesses), respect it instead of the remembered one.
+      const current = sessions.find((s) => s.name === activeSession)
+      const currentIsFresh = !!current && current.created * 1000 >= PAGE_LOADED_AT_MS - 5000
+      if (exists(remembered) && remembered !== activeSession && !currentIsFresh) {
+        onSelectSession(remembered)
+      }
+    }
+    setRestoreDone(true)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessions, initialSession])
+
+  useEffect(() => {
+    if (!restoreDone) return
+    if (activeSession) writeLastSession(activeSession)
+    if (reportedSessionRef.current !== activeSession) {
+      reportedSessionRef.current = activeSession
+      onSessionChange?.(activeSession)
+    }
+  }, [restoreDone, activeSession, onSessionChange])
 
   const flashCopyToast = (msg: string) => {
     setCopyToast(msg)
@@ -232,7 +305,7 @@ export function TerminalView({
   }
 
   useEffect(() => {
-    if (!activeSession || !containerRef.current) {
+    if (!restoreDone || !activeSession || !containerRef.current) {
       setStatus('idle')
       return
     }
@@ -370,7 +443,7 @@ export function TerminalView({
       termRef.current = null
       fitRef.current = null
     }
-  }, [activeSession, reconnectSeq])
+  }, [activeSession, reconnectSeq, restoreDone])
 
   // Refit terminal immediately when entering/exiting fullscreen
   useEffect(() => {
@@ -378,9 +451,7 @@ export function TerminalView({
       try {
         fitRef.current?.fit()
         if (termRef.current && wsRef.current?.readyState === WebSocket.OPEN) {
-          wsRef.current.send(
-            JSON.stringify({ type: 'resize', rows: termRef.current.rows, cols: termRef.current.cols }),
-          )
+          wsRef.current.send(JSON.stringify({ type: 'resize', rows: termRef.current.rows, cols: termRef.current.cols }))
         }
         termRef.current?.focus()
       } catch {
@@ -405,11 +476,12 @@ export function TerminalView({
           <button
             disabled={creating}
             onClick={() => createPreset('shell')}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 px-2.5 py-1.5 text-xs font-medium text-cyan-200 disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 border border-cyan-400 px-3 py-1.5 text-xs font-semibold text-slate-950 shadow-sm shadow-cyan-500/20 disabled:opacity-50"
           >
             <Plus className="h-3.5 w-3.5" />
-            {creating ? 'Creating...' : 'Shell'}
+            {creating ? 'Creating...' : 'New Shell'}
           </button>
+          <span className="hidden sm:block h-5 w-px bg-slate-800" aria-hidden="true" />
           <button
             disabled={creating}
             onClick={() => createPreset('claude', 'claude')}
@@ -431,7 +503,7 @@ export function TerminalView({
             onClick={() => createPreset('agy', 'agy')}
             className="inline-flex items-center gap-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 px-2.5 py-1.5 text-xs font-medium text-slate-100 disabled:opacity-50"
           >
-            <Plus className="h-3.5 w-3.5 text-cyan-300" />
+            <Plus className="h-3.5 w-3.5 text-sky-300" />
             Antigravity CLI
           </button>
           <button
@@ -479,308 +551,299 @@ export function TerminalView({
         </div>
       )}
 
-      {/* Session Tabs */}
-      <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
-        {sessions.map((s) => {
-          const active = s.name === activeSession
-          return (
-            <div
-              key={s.name}
-              className={`inline-flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs shrink-0 transition-colors ${
-                active
-                  ? 'bg-cyan-500/15 border-cyan-500/40 text-cyan-200'
-                  : 'bg-slate-900/75 border-slate-800 text-slate-300 hover:bg-slate-800/80'
-              }`}
-            >
-              <button onClick={() => onSelectSession(s.name)} className="flex items-center gap-1.5 font-mono">
-                <TerminalIcon className="h-3 w-3" />
-                {s.name}
-                <span className="text-[10px] text-slate-400">({s.current_command})</span>
-              </button>
-              <button
-                onClick={() => killSession(s.name)}
-                className="text-slate-500 hover:text-rose-400 p-0.5"
-                title={`Kill tmux session ${s.name}`}
+      {/* Session picker (narrow screens) */}
+      <SessionGroupsPicker
+        sessions={sessions}
+        activeSession={activeSession}
+        onSelectSession={onSelectSession}
+        onKillSession={killSession}
+      />
+
+      <div className="flex flex-1 min-h-0 gap-3">
+        {/* Grouped session list (wide screens) */}
+        <SessionGroupsSidebar
+          sessions={sessions}
+          activeSession={activeSession}
+          onSelectSession={onSelectSession}
+          onKillSession={killSession}
+          onNewShell={() => createPreset('shell')}
+          creating={creating}
+        />
+
+        {/* Terminal Viewport (always dark surface even in light mode) */}
+        <div
+          className={
+            isFullscreen
+              ? 'fixed inset-0 z-[58] bg-[#050507] flex flex-col overflow-hidden'
+              : 'flex-1 min-w-0 min-h-0 rounded-xl bg-[#050507] border border-slate-800/90 flex flex-col overflow-hidden'
+          }
+        >
+          <div className="flex items-center justify-between gap-2 px-3 py-1.5 bg-[#0d0d10] border-b border-[#1a1a20] text-[11px] text-[#9b9ba8]">
+            <div className="flex items-center gap-2 min-w-0">
+              {activeSession && renaming ? (
+                <div className="flex items-center gap-1">
+                  <span className="font-mono text-[#71717e]">tmux:</span>
+                  <input
+                    autoFocus
+                    value={renameDraft}
+                    onChange={(e) => setRenameDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault()
+                        commitRename()
+                      } else if (e.key === 'Escape') {
+                        setRenaming(false)
+                      }
+                    }}
+                    className="w-40 rounded bg-[#050507] border border-cyan-500/60 px-2 py-0.5 text-[11px] font-mono text-[#f4f4f6] focus:outline-none"
+                  />
+                  <button
+                    onClick={commitRename}
+                    className="rounded p-0.5 text-emerald-400 hover:bg-[#1a1a20]"
+                    title="Save session name"
+                  >
+                    <Check className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    onClick={() => setRenaming(false)}
+                    className="rounded p-0.5 text-[#9b9ba8] hover:bg-[#1a1a20]"
+                    title="Cancel rename"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              ) : (
+                <>
+                  <span className="font-mono truncate">
+                    {activeSession ? `tmux attach -t ${activeSession}` : 'No session selected'}
+                  </span>
+                  {activeSession && (
+                    <button
+                      onClick={startRename}
+                      className="rounded p-1 text-[#9b9ba8] hover:bg-[#1a1a20] hover:text-[#f4f4f6] transition-colors"
+                      title="Rename tmux session"
+                      aria-label="Rename tmux session"
+                    >
+                      <Pencil className="h-3 w-3" />
+                    </button>
+                  )}
+                </>
+              )}
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              {copyToast && (
+                <span className="inline-flex items-center gap-1 rounded bg-emerald-500/15 border border-emerald-500/35 px-2 py-0.5 text-[10px] font-medium text-emerald-300">
+                  <Check className="h-3 w-3" />
+                  {copyToast}
+                </span>
+              )}
+              {activeSession && (
+                <>
+                  <button
+                    onClick={() => (selectModeOpen ? setSelectModeOpen(false) : openSelectMode())}
+                    className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] transition-colors border ${
+                      selectModeOpen
+                        ? 'bg-cyan-500/20 border-cyan-500/40 text-cyan-200'
+                        : 'bg-[#1a1a20] hover:bg-[#292932] border-transparent text-[#e5e5ea]'
+                    }`}
+                    title="Open clean plain-text Select & Copy view (bypasses tmux/CLI mouse capture, joins wrapped lines; Cmd/Ctrl+Shift+S)"
+                  >
+                    <FileText className="h-3 w-3 text-cyan-400" />
+                    <span>{selectModeOpen ? 'Back to Live' : 'Select / Copy'}</span>
+                  </button>
+                  <button
+                    onClick={copySelectionOrScreen}
+                    className="inline-flex items-center gap-1 rounded bg-[#1a1a20] hover:bg-[#292932] px-2 py-0.5 text-[11px] text-[#e5e5ea] transition-colors"
+                    title={
+                      selectionText
+                        ? 'Copy current terminal selection (Cmd+C / Ctrl+Shift+C)'
+                        : 'Copy recent terminal output (or hold Option/Shift + drag to select directly)'
+                    }
+                  >
+                    <Copy className="h-3 w-3 text-cyan-400" />
+                    <span className="hidden md:inline">{selectionText ? 'Copy Selection' : 'Copy Output'}</span>
+                  </button>
+                </>
+              )}
+              {status === 'closed' && activeSession && (
+                <button
+                  onClick={() => setReconnectSeq((n) => n + 1)}
+                  className="rounded bg-[#1a1a20] hover:bg-[#292932] px-2 py-0.5 text-[11px] text-cyan-300"
+                >
+                  Reconnect
+                </button>
+              )}
+              <span
+                className={
+                  status === 'connected'
+                    ? 'text-emerald-400'
+                    : status === 'connecting'
+                      ? 'text-amber-400'
+                      : 'text-[#71717e]'
+                }
               >
-                <Trash2 className="h-3 w-3" />
+                {status}
+              </span>
+              <button
+                onClick={() => setIsFullscreen((v) => !v)}
+                className="inline-flex items-center gap-1 rounded bg-[#1a1a20] hover:bg-[#292932] px-2 py-0.5 text-[11px] text-[#e5e5ea] transition-colors"
+                title={isFullscreen ? 'Exit fullscreen' : 'Fullscreen terminal'}
+                aria-label={isFullscreen ? 'Exit fullscreen' : 'Fullscreen terminal'}
+              >
+                {isFullscreen ? <Minimize2 className="h-3 w-3" /> : <Maximize2 className="h-3 w-3" />}
+                <span className="hidden sm:inline">{isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}</span>
               </button>
             </div>
-          )
-        })}
-      </div>
+          </div>
 
-      {/* Terminal Viewport (always dark surface even in light mode) */}
-      <div
-        className={
-          isFullscreen
-            ? 'fixed inset-0 z-[58] bg-[#050507] flex flex-col overflow-hidden'
-            : 'flex-1 min-h-0 rounded-xl bg-[#050507] border border-slate-800/90 flex flex-col overflow-hidden'
-        }
-      >
-        <div className="flex items-center justify-between gap-2 px-3 py-1.5 bg-[#0d0d10] border-b border-[#1a1a20] text-[11px] text-[#9b9ba8]">
-          <div className="flex items-center gap-2 min-w-0">
-            {activeSession && renaming ? (
-              <div className="flex items-center gap-1">
-                <span className="font-mono text-[#71717e]">tmux:</span>
-                <input
-                  autoFocus
-                  value={renameDraft}
-                  onChange={(e) => setRenameDraft(e.target.value)}
+          {activeSession ? (
+            <div className="relative flex-1 min-h-0 w-full overflow-hidden">
+              <div ref={containerRef} className="h-full w-full overflow-hidden" />
+
+              {/* Floating quick-copy pill whenever user selects text directly (e.g. Option+drag) */}
+              {!selectModeOpen && selectionText && (
+                <button
+                  onClick={() => {
+                    copyToClipboard(selectionText, `Copied ${selectionText.length} chars`)
+                    termRef.current?.clearSelection()
+                    termRef.current?.focus()
+                  }}
+                  className="absolute top-2.5 right-3 z-20 inline-flex items-center gap-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 px-3 py-1.5 text-xs font-semibold shadow-xl"
+                >
+                  <Copy className="h-3.5 w-3.5" />
+                  Copy Selection ({selectionText.length} chars)
+                </button>
+              )}
+
+              {/* Clean plain-text Select & Copy overlay (completely bypasses tmux & CLI mouse interception) */}
+              {selectModeOpen && (
+                <div
                   onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault()
-                      commitRename()
-                    } else if (e.key === 'Escape') {
-                      setRenaming(false)
+                    if (e.key === 'Escape') {
+                      setSelectModeOpen(false)
+                      termRef.current?.focus()
                     }
                   }}
-                  className="w-40 rounded bg-[#050507] border border-cyan-500/60 px-2 py-0.5 text-[11px] font-mono text-[#f4f4f6] focus:outline-none"
-                />
-                <button
-                  onClick={commitRename}
-                  className="rounded p-0.5 text-emerald-400 hover:bg-[#1a1a20]"
-                  title="Save session name"
+                  className="absolute inset-0 z-30 flex flex-col bg-[#050507]/98 backdrop-blur-sm"
                 >
-                  <Check className="h-3.5 w-3.5" />
-                </button>
-                <button
-                  onClick={() => setRenaming(false)}
-                  className="rounded p-0.5 text-[#9b9ba8] hover:bg-[#1a1a20]"
-                  title="Cancel rename"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              </div>
-            ) : (
-              <>
-                <span className="font-mono truncate">
-                  {activeSession ? `tmux attach -t ${activeSession}` : 'No session selected'}
-                </span>
-                {activeSession && (
-                  <button
-                    onClick={startRename}
-                    className="rounded p-1 text-[#9b9ba8] hover:bg-[#1a1a20] hover:text-[#f4f4f6] transition-colors"
-                    title="Rename tmux session"
-                    aria-label="Rename tmux session"
-                  >
-                    <Pencil className="h-3 w-3" />
-                  </button>
-                )}
-              </>
-            )}
-          </div>
-
-          <div className="flex items-center gap-1.5 shrink-0">
-            {copyToast && (
-              <span className="inline-flex items-center gap-1 rounded bg-emerald-500/15 border border-emerald-500/35 px-2 py-0.5 text-[10px] font-medium text-emerald-300">
-                <Check className="h-3 w-3" />
-                {copyToast}
-              </span>
-            )}
-            {activeSession && (
-              <>
-                <button
-                  onClick={() => (selectModeOpen ? setSelectModeOpen(false) : openSelectMode())}
-                  className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] transition-colors border ${
-                    selectModeOpen
-                      ? 'bg-cyan-500/20 border-cyan-500/40 text-cyan-200'
-                      : 'bg-[#1a1a20] hover:bg-[#292932] border-transparent text-[#e5e5ea]'
-                  }`}
-                  title="Open clean plain-text Select & Copy view (bypasses tmux/CLI mouse capture, joins wrapped lines; Cmd/Ctrl+Shift+S)"
-                >
-                  <FileText className="h-3 w-3 text-cyan-400" />
-                  <span>{selectModeOpen ? 'Back to Live' : 'Select / Copy'}</span>
-                </button>
-                <button
-                  onClick={copySelectionOrScreen}
-                  className="inline-flex items-center gap-1 rounded bg-[#1a1a20] hover:bg-[#292932] px-2 py-0.5 text-[11px] text-[#e5e5ea] transition-colors"
-                  title={
-                    selectionText
-                      ? 'Copy current terminal selection (Cmd+C / Ctrl+Shift+C)'
-                      : 'Copy recent terminal output (or hold Option/Shift + drag to select directly)'
-                  }
-                >
-                  <Copy className="h-3 w-3 text-cyan-400" />
-                  <span className="hidden md:inline">{selectionText ? 'Copy Selection' : 'Copy Output'}</span>
-                </button>
-              </>
-            )}
-            {status === 'closed' && activeSession && (
-              <button
-                onClick={() => setReconnectSeq((n) => n + 1)}
-                className="rounded bg-[#1a1a20] hover:bg-[#292932] px-2 py-0.5 text-[11px] text-cyan-300"
-              >
-                Reconnect
-              </button>
-            )}
-            <span
-              className={
-                status === 'connected'
-                  ? 'text-emerald-400'
-                  : status === 'connecting'
-                    ? 'text-amber-400'
-                    : 'text-[#71717e]'
-              }
-            >
-              {status}
-            </span>
-            <button
-              onClick={() => setIsFullscreen((v) => !v)}
-              className="inline-flex items-center gap-1 rounded bg-[#1a1a20] hover:bg-[#292932] px-2 py-0.5 text-[11px] text-[#e5e5ea] transition-colors"
-              title={isFullscreen ? 'Exit fullscreen' : 'Fullscreen terminal'}
-              aria-label={isFullscreen ? 'Exit fullscreen' : 'Fullscreen terminal'}
-            >
-              {isFullscreen ? <Minimize2 className="h-3 w-3" /> : <Maximize2 className="h-3 w-3" />}
-              <span className="hidden sm:inline">{isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}</span>
-            </button>
-          </div>
-        </div>
-
-        {activeSession ? (
-          <div className="relative flex-1 min-h-0 w-full overflow-hidden">
-            <div ref={containerRef} className="h-full w-full overflow-hidden" />
-
-            {/* Floating quick-copy pill whenever user selects text directly (e.g. Option+drag) */}
-            {!selectModeOpen && selectionText && (
-              <button
-                onClick={() => {
-                  copyToClipboard(selectionText, `Copied ${selectionText.length} chars`)
-                  termRef.current?.clearSelection()
-                  termRef.current?.focus()
-                }}
-                className="absolute top-2.5 right-3 z-20 inline-flex items-center gap-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 px-3 py-1.5 text-xs font-semibold shadow-xl"
-              >
-                <Copy className="h-3.5 w-3.5" />
-                Copy Selection ({selectionText.length} chars)
-              </button>
-            )}
-
-            {/* Clean plain-text Select & Copy overlay (completely bypasses tmux & CLI mouse interception) */}
-            {selectModeOpen && (
-              <div
-                onKeyDown={(e) => {
-                  if (e.key === 'Escape') {
-                    setSelectModeOpen(false)
-                    termRef.current?.focus()
-                  }
-                }}
-                className="absolute inset-0 z-30 flex flex-col bg-[#050507]/98 backdrop-blur-sm"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 bg-[#0d0d10] border-b border-[#1a1a20] text-xs">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-semibold text-cyan-300">Plain-Text Select &amp; Copy</span>
-                    <span className="text-[11px] text-[#9b9ba8] hidden sm:inline">
-                      Drag freely with mouse/trackpad · Cmd+C · no tmux/TUI mouse capture
-                    </span>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <div className="relative">
-                      <Search className="h-3 w-3 text-[#71717e] absolute left-2 top-1/2 -translate-y-1/2" />
-                      <input
-                        name="terminal-copy-filter"
-                        autoComplete="off"
-                        data-1p-ignore="true"
-                        data-lpignore="true"
-                        data-form-type="other"
-                        value={captureQuery}
-                        onChange={(e) => setCaptureQuery(e.target.value)}
-                        placeholder="Filter lines..."
-                        className="w-36 sm:w-44 rounded bg-[#050507] border border-[#27272f] pl-6 pr-2 py-1 text-[11px] text-[#f4f4f6] placeholder:text-[#71717e] focus:outline-none focus:border-cyan-500"
-                      />
+                  <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 bg-[#0d0d10] border-b border-[#1a1a20] text-xs">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-semibold text-cyan-300">Plain-Text Select &amp; Copy</span>
+                      <span className="text-[11px] text-[#9b9ba8] hidden sm:inline">
+                        Drag freely with mouse/trackpad · Cmd+C · no tmux/TUI mouse capture
+                      </span>
                     </div>
-                    <label className="inline-flex items-center gap-1 text-[11px] text-[#cbcbd4] cursor-pointer px-1.5">
-                      <input
-                        type="checkbox"
-                        checked={joinWrapped}
-                        onChange={(e) => {
-                          const next = e.target.checked
-                          setJoinWrapped(next)
-                          loadCaptureOverlay(next)
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <div className="relative">
+                        <Search className="h-3 w-3 text-[#71717e] absolute left-2 top-1/2 -translate-y-1/2" />
+                        <input
+                          name="terminal-copy-filter"
+                          autoComplete="off"
+                          data-1p-ignore="true"
+                          data-lpignore="true"
+                          data-form-type="other"
+                          value={captureQuery}
+                          onChange={(e) => setCaptureQuery(e.target.value)}
+                          placeholder="Filter lines..."
+                          className="w-36 sm:w-44 rounded bg-[#050507] border border-[#27272f] pl-6 pr-2 py-1 text-[11px] text-[#f4f4f6] placeholder:text-[#71717e] focus:outline-none focus:border-cyan-500"
+                        />
+                      </div>
+                      <label className="inline-flex items-center gap-1 text-[11px] text-[#cbcbd4] cursor-pointer px-1.5">
+                        <input
+                          type="checkbox"
+                          checked={joinWrapped}
+                          onChange={(e) => {
+                            const next = e.target.checked
+                            setJoinWrapped(next)
+                            loadCaptureOverlay(next)
+                          }}
+                          className="accent-cyan-400"
+                        />
+                        Join wraps
+                      </label>
+                      <button
+                        onClick={() => loadCaptureOverlay(joinWrapped)}
+                        disabled={captureLoading}
+                        className="rounded bg-[#1a1a20] hover:bg-[#292932] px-2 py-1 text-[11px] text-[#e5e5ea]"
+                        title="Refresh captured scrollback"
+                      >
+                        <RefreshCw className={`h-3 w-3 ${captureLoading ? 'animate-spin text-cyan-400' : ''}`} />
+                      </button>
+                      <button
+                        onClick={() => {
+                          const sel = window.getSelection()?.toString()
+                          const textToCopy =
+                            sel ||
+                            (captureQuery.trim()
+                              ? capturedText
+                                  .split('\n')
+                                  .filter((ln) => ln.toLowerCase().includes(captureQuery.trim().toLowerCase()))
+                                  .join('\n')
+                              : capturedText)
+                          copyToClipboard(textToCopy, sel ? 'Copied selection' : 'Copied buffer')
                         }}
-                        className="accent-cyan-400"
-                      />
-                      Join wraps
-                    </label>
-                    <button
-                      onClick={() => loadCaptureOverlay(joinWrapped)}
-                      disabled={captureLoading}
-                      className="rounded bg-[#1a1a20] hover:bg-[#292932] px-2 py-1 text-[11px] text-[#e5e5ea]"
-                      title="Refresh captured scrollback"
-                    >
-                      <RefreshCw className={`h-3 w-3 ${captureLoading ? 'animate-spin text-cyan-400' : ''}`} />
-                    </button>
-                    <button
-                      onClick={() => {
-                        const sel = window.getSelection()?.toString()
-                        const textToCopy =
-                          sel ||
-                          (captureQuery.trim()
-                            ? capturedText
-                                .split('\n')
-                                .filter((ln) => ln.toLowerCase().includes(captureQuery.trim().toLowerCase()))
-                                .join('\n')
-                            : capturedText)
-                        copyToClipboard(textToCopy, sel ? 'Copied selection' : 'Copied buffer')
-                      }}
-                      className="inline-flex items-center gap-1 rounded bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-500/40 px-2.5 py-1 text-[11px] font-medium text-cyan-200"
-                    >
-                      <Copy className="h-3 w-3" />
-                      Copy
-                    </button>
-                    <button
-                      onClick={() => {
-                        setSelectModeOpen(false)
-                        termRef.current?.focus()
-                      }}
-                      className="inline-flex items-center gap-1 rounded bg-[#1a1a20] hover:bg-[#292932] px-2 py-1 text-[11px] text-[#e5e5ea]"
-                      title="Return to live terminal (Esc)"
-                    >
-                      <X className="h-3 w-3" />
-                      Close
-                    </button>
+                        className="inline-flex items-center gap-1 rounded bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-500/40 px-2.5 py-1 text-[11px] font-medium text-cyan-200"
+                      >
+                        <Copy className="h-3 w-3" />
+                        Copy
+                      </button>
+                      <button
+                        onClick={() => {
+                          setSelectModeOpen(false)
+                          termRef.current?.focus()
+                        }}
+                        className="inline-flex items-center gap-1 rounded bg-[#1a1a20] hover:bg-[#292932] px-2 py-1 text-[11px] text-[#e5e5ea]"
+                        title="Return to live terminal (Esc)"
+                      >
+                        <X className="h-3 w-3" />
+                        Close
+                      </button>
+                    </div>
                   </div>
+
+                  <pre
+                    ref={capturePreRef}
+                    className="flex-1 overflow-auto p-3.5 font-mono text-[12.5px] leading-relaxed text-[#f4f4f6] select-text whitespace-pre-wrap break-words selection:bg-cyan-500/35 selection:text-white"
+                  >
+                    {captureLoading && !capturedText
+                      ? 'Capturing tmux scrollback...'
+                      : captureQuery.trim()
+                        ? capturedText
+                            .split('\n')
+                            .filter((ln) => ln.toLowerCase().includes(captureQuery.trim().toLowerCase()))
+                            .join('\n') || '(No matching lines)'
+                        : capturedText || '(Terminal buffer is empty)'}
+                  </pre>
                 </div>
+              )}
+            </div>
+          ) : (
+            <div className="flex-1 flex flex-col items-center justify-center gap-3 text-slate-400 p-6 text-center">
+              <TerminalIcon className="h-8 w-8 text-slate-600" />
+              <div className="text-sm font-medium text-slate-200">Persistent Host Terminal (tmux)</div>
+              <p className="text-xs text-slate-400 max-w-md">
+                Launch a Shell, Claude CLI, or Codex CLI above. Sessions persist in tmux on your CachyOS host across
+                browser reloads and Tailscale switches.
+              </p>
+            </div>
+          )}
 
-                <pre
-                  ref={capturePreRef}
-                  className="flex-1 overflow-auto p-3.5 font-mono text-[12.5px] leading-relaxed text-[#f4f4f6] select-text whitespace-pre-wrap break-words selection:bg-cyan-500/35 selection:text-white"
+          {/* Touch / Mobile Modifier Bar */}
+          {activeSession && (
+            <div className="flex items-center gap-1.5 overflow-x-auto px-2.5 py-2 bg-slate-900/90 border-t border-slate-800">
+              {MOBILE_KEYS.map((k) => (
+                <button
+                  key={k.label}
+                  onClick={() => sendRaw(k.seq)}
+                  className="rounded-md bg-slate-800 hover:bg-slate-700 active:bg-cyan-500/30 border border-slate-700 px-2.5 py-1 text-[11px] font-mono text-slate-200 shrink-0"
                 >
-                  {captureLoading && !capturedText
-                    ? 'Capturing tmux scrollback...'
-                    : captureQuery.trim()
-                      ? capturedText
-                          .split('\n')
-                          .filter((ln) => ln.toLowerCase().includes(captureQuery.trim().toLowerCase()))
-                          .join('\n') || '(No matching lines)'
-                      : capturedText || '(Terminal buffer is empty)'}
-                </pre>
-              </div>
-            )}
-          </div>
-        ) : (
-          <div className="flex-1 flex flex-col items-center justify-center gap-3 text-slate-400 p-6 text-center">
-            <TerminalIcon className="h-8 w-8 text-slate-600" />
-            <div className="text-sm font-medium text-slate-200">Persistent Host Terminal (tmux)</div>
-            <p className="text-xs text-slate-400 max-w-md">
-              Launch a Shell, Claude CLI, or Codex CLI above. Sessions persist in tmux on your CachyOS host across browser reloads and Tailscale switches.
-            </p>
-          </div>
-        )}
-
-        {/* Touch / Mobile Modifier Bar */}
-        {activeSession && (
-          <div className="flex items-center gap-1.5 overflow-x-auto px-2.5 py-2 bg-slate-900/90 border-t border-slate-800">
-            {MOBILE_KEYS.map((k) => (
-              <button
-                key={k.label}
-                onClick={() => sendRaw(k.seq)}
-                className="rounded-md bg-slate-800 hover:bg-slate-700 active:bg-cyan-500/30 border border-slate-700 px-2.5 py-1 text-[11px] font-mono text-slate-200 shrink-0"
-              >
-                {k.label}
-              </button>
-            ))}
-          </div>
-        )}
+                  {k.label}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
       </div>
     </div>
   )
