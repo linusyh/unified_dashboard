@@ -15,6 +15,7 @@ const OPTION_LABEL: Record<string, string> = {
   allow_once: 'Allow once',
   allow_always: 'Always allow',
   deny: 'Deny',
+  external: 'Answered in terminal',
 }
 
 function optionLabel(opt: string): string {
