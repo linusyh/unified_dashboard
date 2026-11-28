@@ -130,7 +130,7 @@ export function CommentsDrawer({
   return (
     <div
       data-comment-ui="true"
-      className="fixed inset-y-0 right-0 z-[68] flex flex-col w-full sm:w-[420px] bg-slate-950/98 border-l border-slate-800 shadow-2xl shadow-black/80"
+      className="fixed right-0 top-0 z-[68] flex h-[var(--dashboard-height,100dvh)] w-full flex-col bg-slate-950/98 border-l border-slate-800 shadow-2xl shadow-black/80 sm:w-[420px]"
     >
       {/* Header */}
       <div className="flex items-center justify-between px-4 py-3 border-b border-slate-800 bg-slate-900/80">
@@ -145,14 +145,14 @@ export function CommentsDrawer({
           <button
             onClick={() => onRefresh()}
             title="Refresh comments from disk"
-            className="rounded-md p-1.5 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+            className="grid size-11 place-items-center rounded-md text-slate-400 hover:bg-slate-800 hover:text-slate-100 md:size-7"
           >
             <RefreshCw className="h-3.5 w-3.5" />
           </button>
           <button
             onClick={onClose}
             title="Close drawer"
-            className="rounded-md p-1.5 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+            className="grid size-11 place-items-center rounded-md text-slate-400 hover:bg-slate-800 hover:text-slate-100 md:size-7"
           >
             <X className="h-4 w-4" />
           </button>
@@ -166,7 +166,7 @@ export function CommentsDrawer({
           <select
             value={activeSet?.name ?? 'default'}
             onChange={(e) => onSwitchSet(e.target.value)}
-            className="flex-1 rounded-lg bg-slate-950 border border-slate-800 px-2.5 py-1.5 text-xs font-mono text-slate-100 focus:outline-none focus:border-cyan-500"
+            className="min-w-0 flex-1 rounded-lg bg-slate-950 border border-slate-800 px-2.5 py-1.5 text-base md:text-xs font-mono text-slate-100 focus:outline-none focus:border-cyan-500"
           >
             {sets.map((s) => (
               <option key={s.name} value={s.name}>

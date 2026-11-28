@@ -278,6 +278,8 @@ export interface ChatThread {
   forked_from_message_id?: string | null
   status: 'idle' | 'running'
   engine?: ChatEngine
+  /** Other agents may message this thread (agent-to-agent messaging opt-in). */
+  accept_agent_messages?: boolean
   /** Present on WebSocket `sync` snapshots while a live turn waits on a permission answer. */
   pending_permissions?: PendingPermission[]
   total_cost_usd: number
@@ -409,3 +411,24 @@ export type ThemeMode = 'dark' | 'light'
 export type AccentColor = 'green' | 'orange' | 'purple' | 'cyan'
 
 export type NavTab = 'overview' | 'chat' | 'brain' | 'terminal' | 'harnesses' | 'docker' | 'system'
+
+/** A message between agent threads (`shared-brain send` / MCP send_agent_message). */
+export interface AgentMessage {
+  id: string
+  from_thread_id: string | null
+  from_harness: string | null
+  from_label: string
+  to_thread_id: string
+  body: string
+  hop: number
+  auto_reply: boolean
+  in_reply_to: string | null
+  status: 'queued' | 'delivering' | 'answered' | 'failed' | 'rejected'
+  error: string | null
+  attempts: number
+  reply_message_id: string | null
+  reply_text: string | null
+  created_at: number
+  delivered_at: number | null
+  answered_at: number | null
+}

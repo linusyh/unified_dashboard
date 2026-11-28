@@ -1,4 +1,4 @@
-import { Menu, MessageSquarePlus, PanelLeftOpen } from 'lucide-react'
+import { Menu, MessageSquare, MessageSquarePlus, PanelLeftOpen } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, wsUrl } from './api/client'
 import { BrainView } from './components/BrainView'
@@ -8,7 +8,7 @@ import { CommentsDrawer } from './components/CommentsDrawer'
 import { DockerView } from './components/DockerView'
 import { HarnessesView } from './components/HarnessesView'
 import { OverviewView } from './components/OverviewView'
-import { Sidebar } from './components/Sidebar'
+import { NAV_ITEMS, Sidebar } from './components/Sidebar'
 import { SystemView } from './components/SystemView'
 import { TerminalView } from './components/TerminalView'
 import type {
@@ -29,6 +29,7 @@ import type { DomTargetInfo } from './utils/domCommentTarget'
 import { buildPath, parseRoute } from './utils/route'
 
 export default function App() {
+  const viewportRef = useRef<HTMLDivElement>(null)
   // Navigation state is mirrored in the URL (see utils/route.ts) so reloads,
   // deep links and Back/Forward restore the same view.
   const [initialRoute] = useState(() => parseRoute(window.location.pathname))
@@ -37,6 +38,7 @@ export default function App() {
     return localStorage.getItem('aod-sidebar-hidden') === 'true'
   })
   const [mobileOpen, setMobileOpen] = useState(false)
+  const closeMobileNavigation = useCallback(() => setMobileOpen(false), [])
   const [wsConnected, setWsConnected] = useState(false)
 
   const [snapshot, setSnapshot] = useState<SystemSnapshot | null>(null)
@@ -79,6 +81,21 @@ export default function App() {
   useEffect(() => {
     localStorage.setItem('aod-sidebar-hidden', String(desktopSidebarHidden))
   }, [desktopSidebarHidden])
+
+  useEffect(() => {
+    const shell = viewportRef.current
+    const viewport = window.visualViewport
+    if (!shell || !viewport) return
+
+    // Mobile browsers may shrink only the visual viewport when the keyboard opens.
+    const updateHeight = () => {
+      if (viewport.scale === 1) shell.style.setProperty('--dashboard-height', `${viewport.height}px`)
+      else shell.style.removeProperty('--dashboard-height')
+    }
+    updateHeight()
+    viewport.addEventListener('resize', updateHeight)
+    return () => viewport.removeEventListener('resize', updateHeight)
+  }, [])
 
   // --- URL <-> view state -------------------------------------------------
   // User navigation pushes a history entry *before* the state update, so the
@@ -162,7 +179,11 @@ export default function App() {
 
   // UI Comment Mode & Review Sets state
   const [commentMode, setCommentMode] = useState(false)
-  const [showPins, setShowPins] = useState(true)
+  // Pins are off by default; leaving comment mode (button, header or Esc) hides them again.
+  const [showPins, setShowPins] = useState(false)
+  useEffect(() => {
+    if (!commentMode) setShowPins(false)
+  }, [commentMode])
   const [commentsDrawerOpen, setCommentsDrawerOpen] = useState(false)
   const [commentSets, setCommentSets] = useState<CommentSetSummary[]>([])
   const [activeCommentSet, setActiveCommentSet] = useState<CommentSetDetail | null>(null)
@@ -377,16 +398,18 @@ export default function App() {
 
   const runningContainers = docker?.containers.filter((c) => c.status === 'running').length ?? 0
   const openCommentCount = (activeCommentSet?.comments ?? []).filter((c) => c.status === 'open').length
+  const activeTabLabel = NAV_ITEMS.find((item) => item.id === activeTab)?.label
+  const isWorkspace = activeTab === 'chat' || activeTab === 'terminal'
 
   return (
-    <div className="flex h-screen w-screen overflow-hidden bg-slate-950 text-slate-100">
+    <div ref={viewportRef} className="flex h-[var(--dashboard-height,100dvh)] w-full overflow-hidden bg-slate-950 text-slate-100">
       <Sidebar
         activeTab={activeTab}
         onSelect={navigateTab}
         desktopHidden={desktopSidebarHidden}
         onHideDesktop={() => setDesktopSidebarHidden(true)}
         mobileOpen={mobileOpen}
-        onCloseMobile={() => setMobileOpen(false)}
+        onCloseMobile={closeMobileNavigation}
         wsConnected={wsConnected}
         tailscale={tailscale}
         sessionCount={sessions.length}
@@ -442,41 +465,54 @@ export default function App() {
         )}
 
         {/* Mobile top header */}
-        <header className="flex md:hidden items-center justify-between px-4 py-3 border-b border-slate-800/80 bg-slate-950">
+        <header data-comment-ui="true" className="flex shrink-0 md:hidden items-center gap-2 px-2 py-1 border-b border-slate-800/80 bg-slate-950">
           <button
             onClick={() => setMobileOpen(true)}
-            className="rounded-md p-1.5 text-slate-300 hover:bg-slate-800"
+            className="grid size-11 shrink-0 place-items-center rounded-md text-slate-300 hover:bg-slate-800"
             aria-label="Open navigation"
+            aria-haspopup="dialog"
+            aria-expanded={mobileOpen}
           >
             <Menu className="h-5 w-5" />
           </button>
-          <span className="text-sm font-semibold text-slate-100">Agent Ops</span>
-          <div data-comment-ui="true" className="flex items-center gap-2">
+          <span className="min-w-0 flex-1 truncate text-sm font-semibold text-slate-100">{activeTabLabel}</span>
+          <div className="flex shrink-0 items-center gap-1">
             <button
               onClick={() => setCommentMode((v) => !v)}
-              className={`rounded-md p-1.5 ${
+              className={`grid size-11 place-items-center rounded-md ${
                 commentMode ? 'bg-cyan-400 text-slate-950' : 'text-slate-300 hover:bg-slate-800'
               }`}
-              aria-label="Toggle Comment Mode"
+              aria-label="Comment mode"
+              aria-pressed={commentMode}
             >
-              <MessageSquarePlus className="h-4 w-4" />
+              <MessageSquarePlus className="h-5 w-5" />
             </button>
             <button
               onClick={() => setCommentsDrawerOpen((v) => !v)}
-              className="rounded-full bg-slate-800 px-2 py-0.5 text-[11px] font-semibold tabular-nums text-cyan-300"
-              aria-label="Open Comments Drawer"
+              className="relative grid size-11 place-items-center rounded-md text-slate-300 hover:bg-slate-800"
+              aria-label={`UI comments (${openCommentCount} open)`}
+              aria-expanded={commentsDrawerOpen}
             >
-              {openCommentCount}
+              <MessageSquare className="h-5 w-5" />
+              {openCommentCount > 0 && (
+                <span className="absolute right-0.5 top-0.5 rounded-full bg-cyan-400 px-1 text-[10px] font-semibold tabular-nums text-slate-950">
+                  {openCommentCount}
+                </span>
+              )}
             </button>
-            <span className={`h-2.5 w-2.5 rounded-full ${wsConnected ? 'bg-emerald-400' : 'bg-amber-400'}`} />
+            <span
+              role="img"
+              aria-label={wsConnected ? 'Live stream connected' : 'Live stream reconnecting'}
+              className={`mx-1 h-2 w-2 rounded-full ${wsConnected ? 'bg-emerald-400' : 'bg-amber-400'}`}
+            />
           </div>
         </header>
 
-        <main className="flex-1 overflow-y-auto p-4 md:p-6">
-          <div className="mx-auto max-w-7xl">
+        <main className={`min-h-0 flex-1 overflow-y-auto ${isWorkspace ? 'p-2 md:p-3' : 'p-3 sm:p-4 md:p-6'}`}>
+          <div className={isWorkspace ? 'flex h-full flex-col' : 'mx-auto max-w-7xl'}>
             {bannerError && (
-              <div className="mb-4 flex items-center justify-between rounded-lg bg-rose-500/10 border border-rose-500/30 px-4 py-2.5 text-xs text-rose-200">
-                <span>{bannerError}</span>
+              <div className="mb-4 flex shrink-0 items-center justify-between rounded-lg bg-rose-500/10 border border-rose-500/30 px-4 py-2.5 text-xs text-rose-200">
+                <span className="min-w-0 wrap-anywhere">{bannerError}</span>
                 <button onClick={() => setBannerError(null)} className="text-rose-300 hover:text-rose-100 ml-4">
                   Dismiss
                 </button>

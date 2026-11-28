@@ -16,6 +16,8 @@ import {
   Terminal,
   X,
 } from 'lucide-react'
+import { useEffect, useRef } from 'react'
+import { usePingLatency } from '../hooks/usePingLatency'
 import type { AccentColor, NavTab, TailscaleStatus, ThemeMode } from '../types/api'
 
 interface SidebarProps {
@@ -51,7 +53,7 @@ const ACCENT_SWATCHES: Array<{ id: AccentColor; label: string; dot: string }> = 
   { id: 'cyan', label: 'Cyan', dot: '#06b6d4' },
 ]
 
-const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: typeof LayoutDashboard; badgeKey?: 'sessions' | 'docker' | 'threads' }> = [
+export const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: typeof LayoutDashboard; badgeKey?: 'sessions' | 'docker' | 'threads' }> = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
   { id: 'chat', label: 'Unified Chat', icon: MessageSquare, badgeKey: 'threads' },
   { id: 'brain', label: 'Shared Brain', icon: Brain },
@@ -86,8 +88,27 @@ export function Sidebar({
   accentColor,
   onChangeAccentColor,
 }: SidebarProps) {
+  const pingMs = usePingLatency()
+  const mobileDialogRef = useRef<HTMLDialogElement>(null)
+
+  useEffect(() => {
+    const dialog = mobileDialogRef.current
+    if (!dialog || !mobileOpen) return
+    const desktop = window.matchMedia('(min-width: 48rem)')
+    if (desktop.matches) {
+      onCloseMobile()
+      return
+    }
+    dialog.showModal()
+    desktop.addEventListener('change', onCloseMobile)
+    return () => {
+      desktop.removeEventListener('change', onCloseMobile)
+      dialog.close()
+    }
+  }, [mobileOpen, onCloseMobile])
+
   const content = (
-    <div className="flex h-full flex-col bg-slate-950 border-r border-slate-800/80 w-64">
+    <div className="flex min-h-full flex-col bg-slate-950 border-r border-slate-800/80 w-64 max-w-full md:h-full">
       <div className="px-4 py-3.5 border-b border-slate-800/80 space-y-3">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2.5">
@@ -110,7 +131,7 @@ export function Sidebar({
             </button>
             <button
               onClick={onCloseMobile}
-              className="md:hidden rounded-md p-1.5 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+              className="grid size-11 shrink-0 place-items-center rounded-md text-slate-400 hover:bg-slate-800 hover:text-slate-100 md:hidden"
               aria-label="Close navigation"
             >
               <X className="h-4 w-4" />
@@ -125,7 +146,10 @@ export function Sidebar({
         >
           <div className="flex items-center gap-1.5">
             <button
-              onClick={onToggleCommentMode}
+              onClick={() => {
+                onToggleCommentMode()
+                onCloseMobile()
+              }}
               title="Toggle Comment Mode (Alt+C)"
               className={`flex-1 inline-flex items-center justify-center gap-1.5 rounded-md px-2 py-1.5 text-[11px] font-medium transition-colors ${
                 commentMode
@@ -152,7 +176,10 @@ export function Sidebar({
 
           {/* Active comment set file: own row so the name has room; long names truncate with a tooltip */}
           <button
-            onClick={onToggleCommentsDrawer}
+            onClick={() => {
+              onToggleCommentsDrawer()
+              onCloseMobile()
+            }}
             title={`Open comments drawer (${activeCommentSetName}.json)`}
             className={`w-full min-w-0 flex items-center justify-between gap-2 rounded-md px-2 py-1.5 text-[11px] font-medium transition-colors ${
               commentsDrawerOpen
@@ -174,7 +201,7 @@ export function Sidebar({
         </div>
       </div>
 
-      <nav className="flex-1 space-y-1 p-3 overflow-y-auto">
+      <nav aria-label="Dashboard" className="flex-1 space-y-1 p-3 md:overflow-y-auto">
         {NAV_ITEMS.map((item) => {
           const Icon = item.icon
           const active = activeTab === item.id
@@ -190,11 +217,12 @@ export function Sidebar({
           return (
             <button
               key={item.id}
+              aria-current={active ? 'page' : undefined}
               onClick={() => {
                 onSelect(item.id)
                 onCloseMobile()
               }}
-              className={`w-full flex items-center justify-between rounded-lg px-3 py-2 text-sm font-medium transition-colors ${
+              className={`w-full flex min-h-11 md:min-h-0 items-center justify-between rounded-lg px-3 py-2 text-sm font-medium transition-colors ${
                 active
                   ? 'bg-cyan-500/15 text-cyan-300 border border-cyan-500/30'
                   : 'text-slate-300 hover:bg-slate-900 hover:text-slate-100 border border-transparent'
@@ -268,8 +296,20 @@ export function Sidebar({
             <ShieldCheck className="h-3.5 w-3.5" />
             Tailscale
           </span>
-          <span className={`font-medium ${tailscale?.running ? 'text-emerald-400' : 'text-slate-400'}`}>
-            {tailscale?.running ? 'Online' : tailscale?.backend_state ?? 'Checking'}
+          <span className="flex items-center gap-1.5">
+            {pingMs !== null && (
+              <span
+                className={`font-mono text-[11px] tabular-nums ${
+                  pingMs < 80 ? 'text-slate-400' : pingMs < 250 ? 'text-amber-400' : 'text-rose-400'
+                }`}
+                title="Round trip from this browser to the dashboard (median of the last 3 pings, every 10s)"
+              >
+                {pingMs} ms
+              </span>
+            )}
+            <span className={`font-medium ${tailscale?.running ? 'text-emerald-400' : 'text-slate-400'}`}>
+              {tailscale?.running ? 'Online' : tailscale?.backend_state ?? 'Checking'}
+            </span>
           </span>
         </div>
       </div>
@@ -279,12 +319,22 @@ export function Sidebar({
   return (
     <>
       {!desktopHidden && <aside className="hidden md:block shrink-0">{content}</aside>}
-      {mobileOpen && (
-        <div className="fixed inset-0 z-50 flex md:hidden">
-          <div className="fixed inset-0 bg-black/70 backdrop-blur-xs" onClick={onCloseMobile} />
-          <div className="relative z-10">{content}</div>
-        </div>
-      )}
+      <dialog
+        ref={mobileDialogRef}
+        data-comment-ui="true"
+        aria-label="Navigation"
+        aria-modal="true"
+        onCancel={(event) => {
+          event.preventDefault()
+          onCloseMobile()
+        }}
+        onClick={(event) => {
+          if (event.target === event.currentTarget) onCloseMobile()
+        }}
+        className="fixed inset-y-0 left-0 m-0 h-[var(--dashboard-height,100dvh)] max-h-none w-64 max-w-[calc(100%-2rem)] overflow-y-auto overscroll-contain bg-slate-950 text-slate-100 backdrop:bg-black/70 backdrop:backdrop-blur-xs md:hidden"
+      >
+        {mobileOpen && content}
+      </dialog>
     </>
   )
 }

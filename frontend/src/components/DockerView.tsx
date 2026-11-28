@@ -169,7 +169,7 @@ export function DockerView({ docker, onRefresh }: DockerViewProps) {
 
         <div className="flex flex-wrap items-center gap-2">
           {/* Sub-tabs */}
-          <div className="inline-flex items-center rounded-lg bg-slate-900 border border-slate-800 p-0.5 text-xs">
+          <div className="inline-flex max-w-full flex-wrap items-center rounded-lg bg-slate-900 border border-slate-800 p-0.5 text-xs">
             {(
               [
                 { id: 'containers', label: 'Containers', count: containers.length, icon: Box },

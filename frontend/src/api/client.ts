@@ -1,4 +1,5 @@
 import type {
+  AgentMessage,
   BrainMemory,
   BrainSkill,
   ChatEngine,
@@ -150,12 +151,17 @@ export const api = {
       permission_mode?: string
       archived?: boolean
       engine?: ChatEngine
+      accept_agent_messages?: boolean
     },
   ) =>
     fetchJson<{ thread: ChatThread }>(`/api/chat/threads/${encodeURIComponent(threadId)}`, {
       method: 'PATCH',
       body: JSON.stringify(payload),
     }),
+  agentMessages: (threadId: string, limit = 30) =>
+    fetchJson<{ messages: AgentMessage[] }>(
+      `/api/agents/messages?thread_id=${encodeURIComponent(threadId)}&limit=${limit}`,
+    ),
   getChatThread: (threadId: string, signal?: AbortSignal) =>
     fetchJson<{ thread: ChatThread }>(`/api/chat/threads/${encodeURIComponent(threadId)}`, { signal }),
   syncChatThread: (threadId: string) =>
