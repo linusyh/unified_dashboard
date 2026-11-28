@@ -1,0 +1,39 @@
+# Repository Agent Instructions
+
+This file defines shared project conventions for all AI coding agents working in this repository (Antigravity, Claude Code, Codex, and future harnesses).
+
+## Project Overview
+
+Personal CachyOS management dashboard (`backend/`: Python 3.13 + FastAPI + `uv`; `frontend/`: React 19 + TypeScript + Vite + Tailwind CSS v4 + `xterm.js`), accessed privately over Tailscale.
+
+## Git Branching & Release Conventions
+
+Follow these branch naming conventions strictly:
+
+- **Mainline**: `master`
+- **Long-term feature building**: `trunk/<feature_name>` (e.g., `trunk/unified-chat`, `trunk/shared-brain`)
+- **Short-term fixes / patches**: `tmp/<name>` (e.g., `tmp/docker-log-fix`)
+- **Gradual feature merges**: `merge/<src_branch>/<target_branch>`
+- **Major releases**: Mark with Git tags (e.g., `v0.1.0`, `v1.0.0`)
+
+Do not commit directly to `master` for feature work or patches; develop on the appropriate branch above and merge into `master`.
+
+## Architecture & Security Rules
+
+- **Loopback-only binding**: Keep backend (`127.0.0.1:8420`) and Vite dev (`127.0.0.1:5173`) bound to `127.0.0.1`; publish privately via `tailscale serve`.
+- **Delegated authentication**: Never store raw subscription passwords or scrape vendor auth tokens. Delegate login to each harness's native CLI/OAuth flow.
+- **Pluggable harnesses**: Extend `HarnessAdapter` in `backend/app/services/harness_svc.py` for new AI agent providers.
+
+## Build & Verification Commands
+
+```bash
+# Backend tests
+cd backend && uv run pytest -v
+
+# Frontend type-check & production build
+cd frontend && npm run build
+
+# Dev mode (hot reload) / Production single-port server
+./scripts/dev.sh
+./scripts/start.sh
+```
