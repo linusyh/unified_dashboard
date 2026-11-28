@@ -457,7 +457,20 @@ def _start_background_turn(
 
                 elif etype == "permission_resolved":
                     rid = str(evt.get("request_id") or "")
-                    run.pending_permissions.pop(rid, None)
+                    req = run.pending_permissions.pop(rid, None) or {}
+                    decision = str(evt.get("decision") or "")
+                    # Keep a durable record of the decision alongside the turn's tool calls.
+                    record = {
+                        "id": f"permission-{rid}",
+                        "name": f"Permission · {req.get('tool') or 'tool'}",
+                        "summary": req.get("summary") or "",
+                        "status": "error" if decision == "deny" else "done",
+                        "output": decision,
+                    }
+                    run.tool_index[record["id"]] = len(run.tool_events)
+                    run.tool_events.append(record)
+                    run.broadcast({"type": "tool_use", "message_id": asst_msg["id"], "tool": record})
+                    _flush()
                     run.broadcast(
                         {
                             "type": "permission_resolved",

@@ -212,6 +212,8 @@ def test_permission_prompt_round_trip_and_reconnect_snapshot(fake_engine, tmp_pa
     assert "permission:perm-1:allow_always" in fake_engine.calls
     stored = client.get(f"/api/chat/threads/{thread['id']}").json()["thread"]
     assert stored["messages"][-1]["content"] == "decision=allow_always"
+    record = next(t for t in stored["messages"][-1]["tool_events"] if t["id"] == "permission-perm-1")
+    assert record["output"] == "allow_always" and record["summary"] == "rm -rf build/"
     assert "pending_permissions" not in stored  # nothing pending once idle
 
 
