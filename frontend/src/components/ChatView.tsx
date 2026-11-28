@@ -401,7 +401,6 @@ export const ChatView = memo(function ChatView({
   const transcriptIdleTimer = useRef<number | null>(null)
   const transcriptMomentumFrame = useRef<number | null>(null)
   const [showTranscriptJumps, setShowTranscriptJumps] = useState(false)
-  const [transcriptJumpSide, setTranscriptJumpSide] = useState<'left' | 'right'>('right')
   const [transcriptPosition, setTranscriptPosition] = useState({ hasEarlier: false, hasLater: false })
   const updateTranscriptPosition = () => {
     const transcript = transcriptRef.current
@@ -1709,11 +1708,6 @@ export const ChatView = memo(function ChatView({
         <div className="relative min-h-0 flex-1">
         <div
           ref={transcriptRef}
-          onPointerDown={(event) => {
-            if (event.pointerType !== 'touch' && event.pointerType !== 'pen') return
-            const { left, width } = event.currentTarget.getBoundingClientRect()
-            setTranscriptJumpSide(event.clientX < left + width / 2 ? 'left' : 'right')
-          }}
           onScroll={handleTranscriptScroll}
           role="region"
           aria-label="Chat transcript"
@@ -1975,11 +1969,7 @@ export const ChatView = memo(function ChatView({
           </div>
         </div>
         {thread && messages.length > 0 && !loadingThread && showTranscriptJumps && (transcriptPosition.hasEarlier || transcriptPosition.hasLater) && (
-          <div
-            className={`absolute top-[55%] z-10 flex -translate-y-1/2 flex-col gap-1 rounded-xl border border-slate-700 bg-slate-950 p-0.5 shadow-lg [@media(max-height:375px)]:flex-row sm:top-auto sm:right-3 sm:bottom-2 sm:translate-y-0 sm:flex-row ${
-              transcriptJumpSide === 'left' ? 'max-sm:left-2' : 'right-2'
-            }`}
-          >
+          <div className="absolute top-1/2 left-1/2 z-10 flex -translate-1/2 flex-col gap-1 rounded-xl border border-slate-700 bg-slate-950 p-0.5 shadow-lg [@media(max-height:375px)]:flex-row sm:inset-auto sm:right-3 sm:bottom-2 sm:translate-0 sm:flex-row">
             <button
               type="button"
               aria-label="Jump to top"
