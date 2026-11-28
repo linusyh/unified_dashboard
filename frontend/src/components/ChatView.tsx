@@ -1188,7 +1188,7 @@ export const ChatView = memo(function ChatView({
                       />
                     </div>
                   ) : (
-                    <div className="mt-1 line-clamp-2 wrap-anywhere text-xs font-medium text-slate-100 lg:line-clamp-1" title={t.title}>
+                    <div className="mt-1 line-clamp-2 wrap-anywhere text-base leading-snug font-semibold text-slate-100 lg:line-clamp-1 lg:text-sm" title={t.title}>
                       {t.title}
                     </div>
                   )}
