@@ -214,6 +214,42 @@ export interface ChatModelsResponse {
   efforts: string[]
 }
 
+export type ChatEngine = 'legacy' | 'live'
+export type PermissionDecision = 'allow_once' | 'allow_always' | 'deny'
+
+export interface EngineCapabilities {
+  shared_terminal: boolean
+  permission_prompts: boolean
+  token_streaming: boolean
+  list_sessions: boolean
+}
+
+export interface ChatEnginesResponse {
+  engines: Record<string, EngineCapabilities>
+}
+
+export interface PendingPermission {
+  request_id: string
+  tool: string
+  summary: string
+  options: string[]
+}
+
+export interface NativeSessionInfo {
+  harness_id: string
+  provider_session_id: string
+  title: string
+  workspace: string | null
+  updated_at: number | null
+  message_count: number | null
+  thread_id: string | null
+}
+
+export interface NativeSessionsResponse {
+  sessions: NativeSessionInfo[]
+  errors: Record<string, string>
+}
+
 export interface ChatThread {
   id: string
   harness_id: string
@@ -227,6 +263,9 @@ export interface ChatThread {
   forked_from_thread_id?: string | null
   forked_from_message_id?: string | null
   status: 'idle' | 'running'
+  engine?: ChatEngine
+  /** Present on WebSocket `sync` snapshots while a live turn waits on a permission answer. */
+  pending_permissions?: PendingPermission[]
   total_cost_usd: number
   input_tokens: number
   output_tokens: number
