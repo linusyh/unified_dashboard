@@ -117,7 +117,7 @@ export default function App() {
       setThreads(res.threads)
       setActiveThreadId((prev) => {
         if (prev && res.threads.some((t) => t.id === prev)) return prev
-        return res.threads[0]?.id ?? null
+        return res.threads.find((t) => !t.archived)?.id ?? res.threads[0]?.id ?? null
       })
     } catch {
       // ignore

@@ -43,7 +43,9 @@ class ChatStore:
                 title TEXT NOT NULL,
                 workspace_path TEXT NOT NULL,
                 model TEXT,
+                effort TEXT,
                 permission_mode TEXT NOT NULL DEFAULT 'auto',
+                archived INTEGER NOT NULL DEFAULT 0,
                 provider_session_id TEXT,
                 forked_from_thread_id TEXT,
                 forked_from_message_id TEXT,
@@ -77,6 +79,10 @@ class ChatStore:
         cols = {row["name"] for row in conn.execute("PRAGMA table_info(threads)").fetchall()}
         if "permission_mode" not in cols:
             conn.execute("ALTER TABLE threads ADD COLUMN permission_mode TEXT NOT NULL DEFAULT 'auto'")
+        if "effort" not in cols:
+            conn.execute("ALTER TABLE threads ADD COLUMN effort TEXT")
+        if "archived" not in cols:
+            conn.execute("ALTER TABLE threads ADD COLUMN archived INTEGER NOT NULL DEFAULT 0")
         if "forked_from_thread_id" not in cols:
             conn.execute("ALTER TABLE threads ADD COLUMN forked_from_thread_id TEXT")
         if "forked_from_message_id" not in cols:
@@ -101,7 +107,9 @@ class ChatStore:
             "title": row["title"],
             "workspace_path": row["workspace_path"],
             "model": row["model"],
+            "effort": row["effort"] if "effort" in keys else None,
             "permission_mode": row["permission_mode"] if "permission_mode" in keys else "auto",
+            "archived": bool(row["archived"]) if "archived" in keys else False,
             "provider_session_id": row["provider_session_id"],
             "forked_from_thread_id": row["forked_from_thread_id"] if "forked_from_thread_id" in keys else None,
             "forked_from_message_id": row["forked_from_message_id"] if "forked_from_message_id" in keys else None,
@@ -130,18 +138,26 @@ class ChatStore:
             "created_at": row["created_at"],
         }
 
-    def list_threads(self, harness_id: str | None = None, limit: int = 100) -> list[dict[str, Any]]:
+    def list_threads(
+        self,
+        harness_id: str | None = None,
+        limit: int = 100,
+        include_archived: bool = True,
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if harness_id:
+            clauses.append("harness_id = ?")
+            params.append(harness_id)
+        if not include_archived:
+            clauses.append("COALESCE(archived, 0) = 0")
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(limit)
         with self._connect() as conn:
-            if harness_id:
-                rows = conn.execute(
-                    "SELECT * FROM threads WHERE harness_id = ? ORDER BY updated_at DESC LIMIT ?",
-                    (harness_id, limit),
-                ).fetchall()
-            else:
-                rows = conn.execute(
-                    "SELECT * FROM threads ORDER BY updated_at DESC LIMIT ?",
-                    (limit,),
-                ).fetchall()
+            rows = conn.execute(
+                f"SELECT * FROM threads {where} ORDER BY updated_at DESC LIMIT ?",
+                tuple(params),
+            ).fetchall()
             return [self._row_to_thread(r) for r in rows]
 
     def create_thread(
@@ -150,6 +166,7 @@ class ChatStore:
         title: str | None = None,
         workspace_path: str | None = None,
         model: str | None = None,
+        effort: str | None = None,
         permission_mode: str = "auto",
         provider_session_id: str | None = None,
         forked_from_thread_id: str | None = None,
@@ -162,22 +179,26 @@ class ChatStore:
             cwd = settings.default_cwd
         clean_title = (title or "").strip() or f"New {harness_id.capitalize()} Chat"
         perm = permission_mode if permission_mode in ("auto", "acceptEdits", "plan", "bypass") else "auto"
+        clean_effort = (effort or "").strip().lower() or None
+        if clean_effort not in (None, "low", "medium", "high", "xhigh", "max"):
+            clean_effort = None
 
         with self._connect() as conn:
             conn.execute(
                 """
                 INSERT INTO threads (
-                    id, harness_id, title, workspace_path, model, permission_mode,
-                    provider_session_id, forked_from_thread_id, forked_from_message_id,
+                    id, harness_id, title, workspace_path, model, effort, permission_mode,
+                    archived, provider_session_id, forked_from_thread_id, forked_from_message_id,
                     status, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'idle', ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 'idle', ?, ?)
                 """,
                 (
                     thread_id,
                     harness_id,
                     clean_title,
                     cwd,
-                    model or None,
+                    (model or "").strip() or None,
+                    clean_effort,
                     perm,
                     provider_session_id,
                     forked_from_thread_id,
@@ -229,6 +250,7 @@ class ChatStore:
             title=fork_title[:80],
             workspace_path=source["workspace_path"],
             model=source["model"] if target_harness == source["harness_id"] else None,
+            effort=source.get("effort"),
             permission_mode=source.get("permission_mode") or "auto",
             provider_session_id=None,
             forked_from_thread_id=source_thread_id,
@@ -256,7 +278,10 @@ class ChatStore:
         thread_id: str,
         *,
         title: str | None = None,
+        model: str | None = ...,  # type: ignore[assignment]
+        effort: str | None = ...,  # type: ignore[assignment]
         permission_mode: str | None = None,
+        archived: bool | None = None,
         provider_session_id: str | None = None,
         status: str | None = None,
         add_cost_usd: float = 0.0,
@@ -270,11 +295,23 @@ class ChatStore:
                 return None
 
             new_title = title if title is not None else existing["title"]
+            if model is ...:
+                new_model = existing["model"]
+            else:
+                new_model = (model or "").strip() or None
+
+            if effort is ...:
+                new_effort = existing["effort"] if "effort" in existing.keys() else None
+            else:
+                ce = (effort or "").strip().lower() or None
+                new_effort = ce if ce in (None, "low", "medium", "high", "xhigh", "max") else None
+
             new_perm = (
                 permission_mode
                 if permission_mode in ("auto", "acceptEdits", "plan", "bypass")
                 else existing["permission_mode"]
             )
+            new_archived = int(archived) if archived is not None else int(existing["archived"] or 0)
             new_sid = provider_session_id if provider_session_id is not None else existing["provider_session_id"]
             new_status = status if status is not None else existing["status"]
             new_cost = (existing["total_cost_usd"] or 0.0) + add_cost_usd
@@ -284,12 +321,26 @@ class ChatStore:
             conn.execute(
                 """
                 UPDATE threads
-                SET title = ?, permission_mode = ?, provider_session_id = ?, status = ?,
+                SET title = ?, model = ?, effort = ?, permission_mode = ?, archived = ?,
+                    provider_session_id = ?, status = ?,
                     total_cost_usd = ?, input_tokens = ?, output_tokens = ?,
                     updated_at = ?
                 WHERE id = ?
                 """,
-                (new_title, new_perm, new_sid, new_status, new_cost, new_in, new_out, now, thread_id),
+                (
+                    new_title,
+                    new_model,
+                    new_effort,
+                    new_perm,
+                    new_archived,
+                    new_sid,
+                    new_status,
+                    new_cost,
+                    new_in,
+                    new_out,
+                    now,
+                    thread_id,
+                ),
             )
             conn.commit()
             row = conn.execute("SELECT * FROM threads WHERE id = ?", (thread_id,)).fetchone()

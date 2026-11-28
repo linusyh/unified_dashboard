@@ -100,7 +100,16 @@ def test_unified_chat_crud_streaming_and_terminal_handoff(tmp_path, monkeypatch)
     test_store = ChatStore(db_path=tmp_path / "test_chat.db")
     monkeypatch.setattr(chat_router, "chat_store", test_store)
 
-    async def fake_stream(harness_id, prompt, workspace, provider_session_id, model, handle, permission_mode="auto"):
+    async def fake_stream(
+        harness_id,
+        prompt,
+        workspace,
+        provider_session_id,
+        model,
+        handle,
+        permission_mode="auto",
+        effort=None,
+    ):
         yield {"type": "session_bound", "provider_session_id": "sess-xyz-123"}
         yield {"type": "reasoning_delta", "text": "Checking files..."}
         yield {"type": "tool_use", "id": "t1", "name": "Shell", "summary": "ls -la", "status": "running"}
@@ -148,11 +157,32 @@ def test_unified_chat_crud_streaming_and_terminal_handoff(tmp_path, monkeypatch)
     assert thread["messages"][1]["content"] == "Echo from claude: List project files"
     assert thread["messages"][1]["tool_events"][0]["status"] == "done"
 
-    # Verify 1-click terminal fallback command builds resume session with consistent permission mode
+    # Verify rename, archive/unarchive, and model/effort/permission patching + /api/chat/models
+    patched = client.patch(
+        f"/api/chat/threads/{thread_id}",
+        json={"title": "Renamed Project Chat", "model": "opus", "effort": "high", "archived": True},
+    )
+    assert patched.status_code == 200
+    pt = patched.json()["thread"]
+    assert pt["title"] == "Renamed Project Chat"
+    assert pt["model"] == "opus"
+    assert pt["effort"] == "high"
+    assert pt["archived"] is True
+
+    active_only = client.get("/api/chat/threads", params={"include_archived": "false"}).json()["threads"]
+    assert all(t["id"] != thread_id for t in active_only)
+    all_threads = client.get("/api/chat/threads", params={"include_archived": "true"}).json()["threads"]
+    assert any(t["id"] == thread_id and t["archived"] is True for t in all_threads)
+
+    models_resp = client.get("/api/chat/models")
+    assert models_resp.status_code == 200
+    assert "models" in models_resp.json() and "efforts" in models_resp.json()
+
+    # Verify 1-click terminal fallback command builds resume session with consistent permission, model & effort
     term = client.post(f"/api/chat/threads/{thread_id}/terminal")
     assert term.status_code == 200
     term_body = term.json()
-    assert term_body["command"] == "claude --permission-mode auto --resume sess-xyz-123"
+    assert term_body["command"] == "claude --permission-mode auto --model opus --effort high --resume sess-xyz-123"
     client.delete(f"/api/terminal/sessions/{term_body['session']['name']}")
 
     # Verify Fork from specific message (both same-harness and cross-harness) + first-turn history seeding
@@ -373,7 +403,16 @@ def test_shared_brain_memory_skills_context_and_mcp(tmp_path, monkeypatch):
 
     captured_prompts = []
 
-    async def fake_stream(harness_id, prompt, workspace, provider_session_id, model, handle, permission_mode="auto"):
+    async def fake_stream(
+        harness_id,
+        prompt,
+        workspace,
+        provider_session_id,
+        model,
+        handle,
+        permission_mode="auto",
+        effort=None,
+    ):
         captured_prompts.append(prompt)
         yield {"type": "text_delta", "text": "Received shared context!"}
 

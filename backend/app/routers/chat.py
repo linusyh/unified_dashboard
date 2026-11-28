@@ -13,6 +13,7 @@ from app.services.brain_svc import brain_service
 from app.services.chat_runner import (
     ChatRunHandle,
     build_resume_terminal_command,
+    discover_harness_models,
     stream_harness_turn,
 )
 from app.services.chat_store import chat_store
@@ -52,12 +53,16 @@ class CreateThreadRequest(BaseModel):
     title: str | None = None
     workspace_path: str | None = None
     model: str | None = None
+    effort: str | None = None
     permission_mode: str = "auto"
 
 
 class UpdateThreadRequest(BaseModel):
     title: str | None = None
+    model: str | None = None
+    effort: str | None = None
     permission_mode: str | None = None
+    archived: bool | None = None
 
 
 class ForkThreadRequest(BaseModel):
@@ -247,6 +252,7 @@ def _start_background_turn(
                 provider_session_id=current.get("provider_session_id"),
                 model=current.get("model"),
                 permission_mode=current.get("permission_mode") or "auto",
+                effort=current.get("effort"),
                 handle=run.handle,
             ):
                 etype = evt.get("type")
@@ -353,9 +359,18 @@ def _start_background_turn(
     return run
 
 
+@router.get("/api/chat/models")
+async def list_models(refresh: bool = False) -> dict:
+    models = await asyncio.to_thread(discover_harness_models, refresh)
+    return {
+        "models": models,
+        "efforts": ["low", "medium", "high", "xhigh", "max"],
+    }
+
+
 @router.get("/api/chat/threads")
-async def list_threads(harness_id: str | None = None) -> dict:
-    threads = chat_store.list_threads(harness_id=harness_id)
+async def list_threads(harness_id: str | None = None, include_archived: bool = True) -> dict:
+    threads = chat_store.list_threads(harness_id=harness_id, include_archived=include_archived)
     for t in threads:
         if t["id"] in _active_runs:
             t["status"] = "running"
@@ -371,6 +386,7 @@ async def create_thread(req: CreateThreadRequest) -> dict:
         title=req.title,
         workspace_path=req.workspace_path,
         model=req.model,
+        effort=req.effort,
         permission_mode=req.permission_mode,
     )
     return {"thread": thread}
@@ -412,11 +428,21 @@ async def fork_thread(thread_id: str, req: ForkThreadRequest) -> dict:
 
 @router.patch("/api/chat/threads/{thread_id}")
 async def patch_thread(thread_id: str, req: UpdateThreadRequest) -> dict:
-    updated = chat_store.update_thread(
-        thread_id,
-        title=req.title.strip() if req.title is not None else None,
-        permission_mode=req.permission_mode,
-    )
+    kwargs: dict[str, Any] = {}
+    if "title" in req.model_fields_set and req.title is not None:
+        clean = req.title.strip()
+        if clean:
+            kwargs["title"] = clean[:120]
+    if "model" in req.model_fields_set:
+        kwargs["model"] = req.model
+    if "effort" in req.model_fields_set:
+        kwargs["effort"] = req.effort
+    if "permission_mode" in req.model_fields_set and req.permission_mode is not None:
+        kwargs["permission_mode"] = req.permission_mode
+    if "archived" in req.model_fields_set and req.archived is not None:
+        kwargs["archived"] = req.archived
+
+    updated = chat_store.update_thread(thread_id, **kwargs)
     if updated is None:
         raise HTTPException(status_code=404, detail="Thread not found")
     return {"thread": updated}
@@ -453,6 +479,8 @@ async def drop_to_terminal(thread_id: str) -> dict:
             thread["harness_id"],
             thread.get("provider_session_id"),
             permission_mode=thread.get("permission_mode") or "auto",
+            model=thread.get("model"),
+            effort=thread.get("effort"),
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

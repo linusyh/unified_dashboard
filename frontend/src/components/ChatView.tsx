@@ -1,4 +1,6 @@
 import {
+  Archive,
+  ArchiveRestore,
   AtSign,
   Bot,
   Check,
@@ -6,7 +8,9 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
+  Cpu,
   FolderOpen,
+  Gauge,
   GitFork,
   GripVertical,
   Layers,
@@ -14,8 +18,10 @@ import {
   Loader2,
   MessageSquarePlus,
   PanelLeft,
+  Pencil,
   RefreshCw,
   Send,
+  Shield,
   Square,
   Terminal,
   Trash2,
@@ -26,7 +32,7 @@ import {
 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { api, wsUrl } from '../api/client'
-import type { ChatMessage, ChatThread, ChatToolEvent, HarnessStatus } from '../types/api'
+import type { ChatMessage, ChatModelOption, ChatThread, ChatToolEvent, HarnessStatus } from '../types/api'
 import { MarkdownMessage } from './MarkdownMessage'
 
 interface ChatViewProps {
@@ -143,6 +149,28 @@ export function ChatView({
   const [copiedAction, setCopiedAction] = useState<string | null>(null)
   const [openMenu, setOpenMenu] = useState<{ msgId: string; kind: 'copy' | 'fork' } | null>(null)
   const [forkingMsgId, setForkingMsgId] = useState<string | null>(null)
+
+  // Archive, inline rename, and live model/effort catalog state
+  const [showArchived, setShowArchived] = useState(false)
+  const [renamingThreadId, setRenamingThreadId] = useState<string | null>(null)
+  const [renameDraft, setRenameDraft] = useState('')
+  const [renamingHeader, setRenamingHeader] = useState(false)
+  const [headerRenameDraft, setHeaderRenameDraft] = useState('')
+  const [modelCatalog, setModelCatalog] = useState<Record<string, ChatModelOption[]>>({})
+  const [customModelMode, setCustomModelMode] = useState(false)
+  const [customModelDraft, setCustomModelDraft] = useState('')
+
+  useEffect(() => {
+    api
+      .chatModels()
+      .then((res) => setModelCatalog(res.models ?? {}))
+      .catch(() => {})
+  }, [])
+
+  useEffect(() => {
+    setRenamingHeader(false)
+    setCustomModelMode(false)
+  }, [activeThreadId])
 
   useEffect(() => {
     if (!openMenu) return
@@ -354,6 +382,66 @@ export function ChatView({
     }
   }
 
+  const handleToggleArchive = async (target: ChatThread) => {
+    const nextArchived = !target.archived
+    setError(null)
+    try {
+      const res = await api.updateChatThread(target.id, { archived: nextArchived })
+      if (thread?.id === target.id) {
+        setThread((prev) => (prev ? { ...prev, archived: res.thread.archived } : prev))
+      }
+      await onRefreshThreads()
+      if (nextArchived && activeThreadId === target.id && !showArchived) {
+        const nextActive = threads.find((t) => t.id !== target.id && !t.archived)
+        onSelectThread(nextActive?.id ?? null)
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  const commitRename = async (id: string, nextTitle: string) => {
+    const clean = nextTitle.trim()
+    setRenamingThreadId(null)
+    setRenamingHeader(false)
+    if (!clean) return
+    setError(null)
+    try {
+      const res = await api.updateChatThread(id, { title: clean })
+      if (thread?.id === id) {
+        setThread((prev) => (prev ? { ...prev, title: res.thread.title } : prev))
+      }
+      await onRefreshThreads()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  const updateActiveThreadSettings = async (patch: {
+    model?: string | null
+    effort?: string | null
+    permission_mode?: string
+  }) => {
+    if (!thread) return
+    setError(null)
+    try {
+      const res = await api.updateChatThread(thread.id, patch)
+      setThread((prev) =>
+        prev
+          ? {
+              ...prev,
+              model: res.thread.model,
+              effort: res.thread.effort,
+              permission_mode: res.thread.permission_mode,
+            }
+          : prev,
+      )
+      await onRefreshThreads()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    }
+  }
+
   const sendPrompt = () => {
     const trimmed = prompt.trim()
     if (!trimmed || running || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return
@@ -398,8 +486,13 @@ export function ChatView({
     }
   }
 
-  const filteredThreads =
-    filterHarness === 'all' ? threads : threads.filter((t) => t.harness_id === filterHarness)
+  const activeThreadsCount = threads.filter((t) => !t.archived).length
+  const archivedThreadsCount = threads.filter((t) => Boolean(t.archived)).length
+  const filteredThreads = threads.filter((t) => {
+    if (Boolean(t.archived) !== showArchived) return false
+    if (filterHarness !== 'all' && t.harness_id !== filterHarness) return false
+    return true
+  })
 
   const threadSidebar = (
     <div className="flex flex-col h-full bg-slate-900/60 border-r border-slate-800/80 w-72 shrink-0">
@@ -499,30 +592,55 @@ export function ChatView({
             </button>
           ))}
         </div>
+
+        {/* Active vs Archived toggle */}
+        <div className="grid grid-cols-2 gap-1 rounded-lg bg-slate-950/80 border border-slate-800/80 p-0.5 text-[11px]">
+          <button
+            onClick={() => setShowArchived(false)}
+            className={`rounded-md px-2 py-1 font-medium transition-colors ${
+              !showArchived ? 'bg-slate-800 text-slate-100' : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            Active ({activeThreadsCount})
+          </button>
+          <button
+            onClick={() => setShowArchived(true)}
+            className={`inline-flex items-center justify-center gap-1 rounded-md px-2 py-1 font-medium transition-colors ${
+              showArchived ? 'bg-slate-800 text-cyan-300' : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Archive className="h-3 w-3" />
+            Archived ({archivedThreadsCount})
+          </button>
+        </div>
       </div>
 
       <div className="flex-1 overflow-y-auto p-2 space-y-1">
         {filteredThreads.length === 0 ? (
           <div className="p-4 text-center text-xs text-slate-500">
-            No threads yet. Click <strong>New Agent Chat</strong> to start talking to Claude, Codex, or Antigravity.
+            {showArchived
+              ? 'No archived threads yet.'
+              : 'No active threads yet. Click New Agent Chat to start talking to Claude, Codex, OpenCode, or Antigravity.'}
           </div>
         ) : (
           filteredThreads.map((t) => {
             const active = t.id === activeThreadId
+            const isRenamingThis = renamingThreadId === t.id
             return (
               <div
                 key={t.id}
-                draggable
+                draggable={!isRenamingThis}
                 onDragStart={(e) => {
                   e.dataTransfer.setData('text/aod-thread-id', t.id)
                   e.dataTransfer.effectAllowed = 'copy'
                 }}
                 onClick={() => {
+                  if (isRenamingThis) return
                   onSelectThread(t.id)
                   setShowMobileList(false)
                 }}
                 title="Click to open · Drag onto another chat to hand off context"
-                className={`group flex items-start justify-between gap-2 rounded-lg p-2.5 cursor-pointer border transition-colors ${
+                className={`group flex items-start justify-between gap-1.5 rounded-lg p-2.5 cursor-pointer border transition-colors ${
                   active
                     ? 'bg-cyan-500/10 border-cyan-500/30'
                     : 'bg-transparent border-transparent hover:bg-slate-800/50'
@@ -550,19 +668,72 @@ export function ChatView({
                       <span className="h-1.5 w-1.5 rounded-full bg-cyan-400 animate-pulse" />
                     )}
                   </div>
-                  <div className="mt-1 text-xs font-medium text-slate-100 truncate">{t.title}</div>
+                  {isRenamingThis ? (
+                    <div
+                      className="mt-1 flex items-center gap-1"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <input
+                        autoFocus
+                        name="thread-title-rename"
+                        autoComplete="off"
+                        data-1p-ignore="true"
+                        data-lpignore="true"
+                        data-form-type="other"
+                        value={renameDraft}
+                        onChange={(e) => setRenameDraft(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') commitRename(t.id, renameDraft)
+                          if (e.key === 'Escape') setRenamingThreadId(null)
+                        }}
+                        onBlur={() => commitRename(t.id, renameDraft)}
+                        className="w-full min-w-0 rounded bg-slate-950 border border-cyan-500/60 px-1.5 py-0.5 text-xs text-slate-100 focus:outline-none"
+                      />
+                    </div>
+                  ) : (
+                    <div className="mt-1 text-xs font-medium text-slate-100 truncate">{t.title}</div>
+                  )}
                   <div className="text-[10px] font-mono text-slate-500 truncate">{t.workspace_path}</div>
                 </div>
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    handleDeleteThread(t.id)
-                  }}
-                  className="opacity-0 group-hover:opacity-100 text-slate-500 hover:text-rose-400 p-1"
-                  title="Delete thread"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
+                {!isRenamingThis && (
+                  <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity shrink-0">
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        setRenamingThreadId(t.id)
+                        setRenameDraft(t.title)
+                      }}
+                      className="text-slate-500 hover:text-cyan-300 p-1"
+                      title="Rename thread"
+                    >
+                      <Pencil className="h-3 w-3" />
+                    </button>
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        handleToggleArchive(t)
+                      }}
+                      className="text-slate-500 hover:text-amber-300 p-1"
+                      title={t.archived ? 'Unarchive thread' : 'Archive thread'}
+                    >
+                      {t.archived ? (
+                        <ArchiveRestore className="h-3.5 w-3.5" />
+                      ) : (
+                        <Archive className="h-3.5 w-3.5" />
+                      )}
+                    </button>
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        handleDeleteThread(t.id)
+                      }}
+                      className="text-slate-500 hover:text-rose-400 p-1"
+                      title="Delete thread"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                )}
               </div>
             )
           })
@@ -622,13 +793,73 @@ export function ChatView({
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
                   <span
-                    className={`rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase border ${
+                    className={`rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase border shrink-0 ${
                       HARNESS_BADGE[thread.harness_id] ?? 'bg-slate-800 text-slate-300 border-slate-700'
                     }`}
                   >
                     {thread.harness_id}
                   </span>
-                  <h2 className="text-sm font-semibold text-slate-100 truncate">{thread.title}</h2>
+                  {renamingHeader ? (
+                    <div className="flex items-center gap-1 min-w-0 flex-1">
+                      <input
+                        autoFocus
+                        name="chat-header-title-rename"
+                        autoComplete="off"
+                        data-1p-ignore="true"
+                        data-lpignore="true"
+                        data-form-type="other"
+                        value={headerRenameDraft}
+                        onChange={(e) => setHeaderRenameDraft(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') commitRename(thread.id, headerRenameDraft)
+                          if (e.key === 'Escape') setRenamingHeader(false)
+                        }}
+                        className="w-full max-w-md rounded-md bg-slate-950 border border-cyan-500/70 px-2 py-0.5 text-sm font-semibold text-slate-100 focus:outline-none"
+                      />
+                      <button
+                        onClick={() => commitRename(thread.id, headerRenameDraft)}
+                        className="rounded p-1 text-emerald-400 hover:bg-slate-800"
+                        title="Save title"
+                      >
+                        <Check className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        onClick={() => setRenamingHeader(false)}
+                        className="rounded p-1 text-slate-400 hover:bg-slate-800"
+                        title="Cancel"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="group/title flex items-center gap-1.5 min-w-0">
+                      <h2
+                        onDoubleClick={() => {
+                          setHeaderRenameDraft(thread.title)
+                          setRenamingHeader(true)
+                        }}
+                        title="Double-click or click pencil to rename"
+                        className="text-sm font-semibold text-slate-100 truncate cursor-text"
+                      >
+                        {thread.title}
+                      </h2>
+                      <button
+                        onClick={() => {
+                          setHeaderRenameDraft(thread.title)
+                          setRenamingHeader(true)
+                        }}
+                        title="Rename thread"
+                        className="rounded p-1 text-slate-500 hover:bg-slate-800 hover:text-cyan-300 transition-colors shrink-0"
+                      >
+                        <Pencil className="h-3 w-3" />
+                      </button>
+                      {thread.archived && (
+                        <span className="rounded bg-amber-500/15 border border-amber-500/35 px-1.5 py-0.5 text-[10px] font-medium text-amber-300 shrink-0">
+                          Archived
+                        </span>
+                      )}
+                    </div>
+                  )}
                 </div>
                 <div className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-slate-400 font-mono">
                   <span className="inline-flex items-center gap-1 truncate max-w-[260px]">
@@ -663,25 +894,18 @@ export function ChatView({
 
           {thread && (
             <div className="flex items-center gap-1.5 shrink-0">
-              <select
-                value={thread.permission_mode || 'auto'}
-                onChange={async (e) => {
-                  const nextPerm = e.target.value
-                  try {
-                    const res = await api.updateChatThread(thread.id, { permission_mode: nextPerm })
-                    setThread((prev) => (prev ? { ...prev, permission_mode: res.thread.permission_mode } : prev))
-                  } catch (err) {
-                    setError(err instanceof Error ? err.message : String(err))
-                  }
-                }}
-                title="Permission mode applied to both Unified Chat and Drop to Terminal"
-                className="rounded-lg bg-slate-900 border border-slate-800 px-2 py-1.5 text-[11px] font-medium text-slate-200 focus:outline-none focus:border-cyan-500"
+              <button
+                onClick={() => handleToggleArchive(thread)}
+                className="inline-flex items-center gap-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 px-2.5 py-1.5 text-xs text-slate-300 transition-colors"
+                title={thread.archived ? 'Restore thread from archive' : 'Archive this thread'}
               >
-                <option value="auto">Perm: Auto</option>
-                <option value="acceptEdits">Perm: Accept Edits</option>
-                <option value="plan">Perm: Plan (RO)</option>
-                <option value="bypass">Perm: Bypass</option>
-              </select>
+                {thread.archived ? (
+                  <ArchiveRestore className="h-3.5 w-3.5 text-amber-300" />
+                ) : (
+                  <Archive className="h-3.5 w-3.5 text-slate-400" />
+                )}
+                <span className="hidden md:inline">{thread.archived ? 'Unarchive' : 'Archive'}</span>
+              </button>
               <button
                 disabled={syncing}
                 onClick={handleSyncThread}
@@ -954,44 +1178,155 @@ export function ChatView({
         {/* Composer */}
         {thread && (
           <div className="p-3 border-t border-slate-800/80 bg-slate-900/70 space-y-2">
-            {/* Attached cross-harness context chips + @ Context picker */}
-            <div className="flex flex-wrap items-center gap-1.5 relative">
-              <button
-                onClick={() => setShowContextPicker((v) => !v)}
-                className="inline-flex items-center gap-1 rounded-md bg-slate-950 hover:bg-slate-800 border border-slate-800 px-2 py-1 text-[11px] text-slate-300"
-                title="Attach context brief from another harness thread (or drag any thread card here)"
-              >
-                <AtSign className="h-3 w-3 text-cyan-400" />
-                Attach Context
-              </button>
+            {/* Composer toolbar: Attach Context + Model / Effort / Permission selectors */}
+            <div className="flex flex-wrap items-center justify-between gap-2 relative">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  onClick={() => setShowContextPicker((v) => !v)}
+                  className="inline-flex items-center gap-1 rounded-md bg-slate-950 hover:bg-slate-800 border border-slate-800 px-2 py-1 text-[11px] text-slate-300"
+                  title="Attach context brief from another harness thread (or drag any thread card here)"
+                >
+                  <AtSign className="h-3 w-3 text-cyan-400" />
+                  Attach Context
+                </button>
 
-              {pastedRefCount > 0 && (
-                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 border border-emerald-500/35 px-2.5 py-0.5 text-[11px] text-emerald-300">
-                  <Link2 className="h-3 w-3" />
-                  {pastedRefCount} pasted @ref will auto-expand on send
-                </span>
-              )}
+                {pastedRefCount > 0 && (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 border border-emerald-500/35 px-2.5 py-0.5 text-[11px] text-emerald-300">
+                    <Link2 className="h-3 w-3" />
+                    {pastedRefCount} pasted @ref will auto-expand on send
+                  </span>
+                )}
 
-              {attachedContextIds.map((cid) => {
-                const refThread = threads.find((t) => t.id === cid)
-                return (
-                  <span
-                    key={cid}
-                    className="inline-flex items-center gap-1.5 rounded-full bg-cyan-500/15 border border-cyan-500/35 px-2.5 py-0.5 text-[11px] text-cyan-200"
-                  >
-                    <span className="font-mono uppercase text-[10px]">
-                      @{shortHarnessLabel(refThread?.harness_id ?? 'thread')}
+                {attachedContextIds.map((cid) => {
+                  const refThread = threads.find((t) => t.id === cid)
+                  return (
+                    <span
+                      key={cid}
+                      className="inline-flex items-center gap-1.5 rounded-full bg-cyan-500/15 border border-cyan-500/35 px-2.5 py-0.5 text-[11px] text-cyan-200"
+                    >
+                      <span className="font-mono uppercase text-[10px]">
+                        @{shortHarnessLabel(refThread?.harness_id ?? 'thread')}
+                      </span>
+                      <span className="max-w-[160px] truncate">{refThread?.title ?? cid}</span>
+                      <button
+                        onClick={() => setAttachedContextIds((prev) => prev.filter((x) => x !== cid))}
+                        className="hover:text-white"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
                     </span>
-                    <span className="max-w-[160px] truncate">{refThread?.title ?? cid}</span>
+                  )
+                })}
+              </div>
+
+              {/* Model, Effort & Permission Mode controls */}
+              <div className="flex flex-wrap items-center gap-1.5">
+                {customModelMode ? (
+                  <div className="inline-flex items-center gap-1">
+                    <input
+                      autoFocus
+                      name="custom-model-override"
+                      autoComplete="off"
+                      data-1p-ignore="true"
+                      data-lpignore="true"
+                      data-form-type="other"
+                      value={customModelDraft}
+                      onChange={(e) => setCustomModelDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          setCustomModelMode(false)
+                          updateActiveThreadSettings({ model: customModelDraft.trim() || '' })
+                        } else if (e.key === 'Escape') {
+                          setCustomModelMode(false)
+                        }
+                      }}
+                      placeholder="provider/model or alias"
+                      className="w-40 rounded-md bg-slate-950 border border-cyan-500/60 px-2 py-1 text-[11px] font-mono text-slate-100 focus:outline-none"
+                    />
                     <button
-                      onClick={() => setAttachedContextIds((prev) => prev.filter((x) => x !== cid))}
-                      className="hover:text-white"
+                      onClick={() => {
+                        setCustomModelMode(false)
+                        updateActiveThreadSettings({ model: customModelDraft.trim() || '' })
+                      }}
+                      className="rounded bg-slate-800 hover:bg-slate-700 p-1 text-emerald-400"
+                      title="Apply custom model"
+                    >
+                      <Check className="h-3 w-3" />
+                    </button>
+                    <button
+                      onClick={() => setCustomModelMode(false)}
+                      className="rounded bg-slate-800 hover:bg-slate-700 p-1 text-slate-400"
+                      title="Cancel"
                     >
                       <X className="h-3 w-3" />
                     </button>
-                  </span>
-                )
-              })}
+                  </div>
+                ) : (
+                  <label className="inline-flex items-center gap-1 rounded-md bg-slate-950 border border-slate-800 px-1.5 py-0.5 text-[11px] text-slate-300">
+                    <Cpu className="h-3 w-3 text-cyan-400 shrink-0" />
+                    <select
+                      aria-label="Model selector"
+                      value={thread.model || ''}
+                      onChange={(e) => {
+                        if (e.target.value === '__custom__') {
+                          setCustomModelDraft(thread.model || '')
+                          setCustomModelMode(true)
+                          return
+                        }
+                        updateActiveThreadSettings({ model: e.target.value })
+                      }}
+                      title="Model override for this thread (applies to next turn & Drop to Terminal)"
+                      className="bg-transparent text-[11px] font-medium text-slate-200 focus:outline-none max-w-[160px] truncate cursor-pointer"
+                    >
+                      <option value="">Model: Default</option>
+                      {thread.model &&
+                        !(modelCatalog[thread.harness_id] ?? []).some((opt) => opt.id === thread.model) && (
+                          <option value={thread.model}>{thread.model}</option>
+                        )}
+                      {(modelCatalog[thread.harness_id] ?? []).map((opt) => (
+                        <option key={opt.id} value={opt.id}>
+                          {opt.label}
+                        </option>
+                      ))}
+                      <option value="__custom__">Custom model...</option>
+                    </select>
+                  </label>
+                )}
+
+                <label className="inline-flex items-center gap-1 rounded-md bg-slate-950 border border-slate-800 px-1.5 py-0.5 text-[11px] text-slate-300">
+                  <Gauge className="h-3 w-3 text-cyan-400 shrink-0" />
+                  <select
+                    aria-label="Effort selector"
+                    value={thread.effort || ''}
+                    onChange={(e) => updateActiveThreadSettings({ effort: e.target.value })}
+                    title="Reasoning effort level for this thread"
+                    className="bg-transparent text-[11px] font-medium text-slate-200 focus:outline-none cursor-pointer"
+                  >
+                    <option value="">Effort: Default</option>
+                    <option value="low">Effort: Low</option>
+                    <option value="medium">Effort: Medium</option>
+                    <option value="high">Effort: High</option>
+                    <option value="xhigh">Effort: XHigh</option>
+                    <option value="max">Effort: Max</option>
+                  </select>
+                </label>
+
+                <label className="inline-flex items-center gap-1 rounded-md bg-slate-950 border border-slate-800 px-1.5 py-0.5 text-[11px] text-slate-300">
+                  <Shield className="h-3 w-3 text-cyan-400 shrink-0" />
+                  <select
+                    aria-label="Permission mode selector"
+                    value={thread.permission_mode || 'auto'}
+                    onChange={(e) => updateActiveThreadSettings({ permission_mode: e.target.value })}
+                    title="Permission mode applied to both Unified Chat and Drop to Terminal"
+                    className="bg-transparent text-[11px] font-medium text-slate-200 focus:outline-none cursor-pointer"
+                  >
+                    <option value="auto">Perm: Auto</option>
+                    <option value="acceptEdits">Perm: Accept Edits</option>
+                    <option value="plan">Perm: Plan (RO)</option>
+                    <option value="bypass">Perm: Bypass</option>
+                  </select>
+                </label>
+              </div>
 
               {showContextPicker && (
                 <div className="absolute bottom-8 left-0 z-30 w-80 max-w-[calc(100vw-48px)] rounded-xl bg-slate-950 border border-slate-700 shadow-2xl p-2 space-y-1 max-h-56 overflow-y-auto">

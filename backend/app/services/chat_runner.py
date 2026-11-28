@@ -3,7 +3,11 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import shutil
+import subprocess
+import time
+from pathlib import Path
 from typing import Any, AsyncIterator
 
 import httpx
@@ -56,6 +60,7 @@ async def stream_claude_turn(
     workspace: str,
     provider_session_id: str | None,
     model: str | None,
+    effort: str | None,
     permission_mode: str,
     handle: ChatRunHandle,
 ) -> AsyncIterator[dict[str, Any]]:
@@ -81,6 +86,9 @@ async def stream_claude_turn(
         cmd.extend(["--resume", provider_session_id])
     if model:
         cmd.extend(["--model", model])
+    if effort:
+        claude_effort = "high" if effort == "xhigh" else effort
+        cmd.extend(["--effort", claude_effort])
     cmd.append(prompt)
 
     env = _clean_shell_env()
@@ -219,6 +227,7 @@ async def stream_codex_turn(
     workspace: str,
     provider_session_id: str | None,
     model: str | None,
+    effort: str | None,
     permission_mode: str,
     handle: ChatRunHandle,
 ) -> AsyncIterator[dict[str, Any]]:
@@ -235,6 +244,10 @@ async def stream_codex_turn(
     else:
         # "auto" / "acceptEdits": allow workspace edits & shell commands cleanly without blocking on TTY approvals
         perm_flags = ["-c", 'sandbox_mode="workspace-write"', "-c", 'approval_policy="never"']
+
+    if effort:
+        codex_effort = "xhigh" if effort == "max" else effort
+        perm_flags.extend(["-c", f'model_reasoning_effort="{codex_effort}"'])
 
     if provider_session_id:
         cmd = [binary, "exec", "resume", "--json", "--skip-git-repo-check", *perm_flags]
@@ -371,6 +384,7 @@ async def stream_antigravity_turn(
     workspace: str,
     provider_session_id: str | None,
     model: str | None,
+    effort: str | None,
     permission_mode: str,
     handle: ChatRunHandle,
 ) -> AsyncIterator[dict[str, Any]]:
@@ -384,6 +398,8 @@ async def stream_antigravity_turn(
             cmd.append(f"--resume={provider_session_id}")
         if model:
             cmd.append(f"--model={model}")
+        if effort:
+            cmd.append(f"--effort={effort}")
         cmd.append(f"-p={prompt}")
 
         env = _clean_shell_env()
@@ -562,6 +578,7 @@ async def stream_opencode_turn(
     workspace: str,
     provider_session_id: str | None,
     model: str | None,
+    effort: str | None,
     permission_mode: str,
     handle: ChatRunHandle,
 ) -> AsyncIterator[dict[str, Any]]:
@@ -577,6 +594,8 @@ async def stream_opencode_turn(
         cmd.extend(["--session", provider_session_id])
     if model:
         cmd.extend(["--model", model])
+    if effort:
+        cmd.extend(["--variant", effort])
     cmd.append(prompt)
 
     env = _clean_shell_env()
@@ -694,19 +713,47 @@ def build_resume_terminal_command(
     harness_id: str,
     provider_session_id: str | None,
     permission_mode: str = "auto",
+    model: str | None = None,
+    effort: str | None = None,
 ) -> str:
     if harness_id == "claude":
         perm = _claude_perm_flag(permission_mode)
-        extra = f"--permission-mode {perm}"
+        parts = ["claude", "--permission-mode", perm]
         if perm == "bypassPermissions":
-            extra += " --allow-dangerously-skip-permissions"
-        return f"claude {extra} --resume {provider_session_id}" if provider_session_id else f"claude {extra}"
+            parts.append("--allow-dangerously-skip-permissions")
+        if model:
+            parts.extend(["--model", model])
+        if effort:
+            parts.extend(["--effort", "high" if effort == "xhigh" else effort])
+        if provider_session_id:
+            parts.extend(["--resume", provider_session_id])
+        return " ".join(parts)
     if harness_id == "codex":
-        return f"codex resume {provider_session_id}" if provider_session_id else "codex"
+        parts = ["codex"]
+        if model:
+            parts.extend(["-m", model])
+        if effort:
+            codex_effort = "xhigh" if effort == "max" else effort
+            parts.extend(["-c", f'model_reasoning_effort="{codex_effort}"'])
+        if provider_session_id:
+            parts.extend(["resume", provider_session_id])
+        return " ".join(parts)
     if harness_id == "antigravity":
-        return f"agy --resume {provider_session_id}" if provider_session_id else "agy"
+        parts = ["agy"]
+        if model:
+            parts.append(f"--model={model}")
+        if effort:
+            parts.append(f"--effort={effort}")
+        if provider_session_id:
+            parts.extend(["--resume", provider_session_id])
+        return " ".join(parts)
     if harness_id == "opencode":
-        return f"opencode -s {provider_session_id}" if provider_session_id else "opencode"
+        parts = ["opencode"]
+        if model:
+            parts.extend(["-m", model])
+        if provider_session_id:
+            parts.extend(["-s", provider_session_id])
+        return " ".join(parts)
     raise ValueError(f"{harness_id} does not support CLI terminal fallback.")
 
 
@@ -718,18 +765,128 @@ async def stream_harness_turn(
     model: str | None,
     handle: ChatRunHandle,
     permission_mode: str = "auto",
+    effort: str | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     if harness_id == "claude":
-        async for evt in stream_claude_turn(prompt, workspace, provider_session_id, model, permission_mode, handle):
+        async for evt in stream_claude_turn(prompt, workspace, provider_session_id, model, effort, permission_mode, handle):
             yield evt
     elif harness_id == "codex":
-        async for evt in stream_codex_turn(prompt, workspace, provider_session_id, model, permission_mode, handle):
+        async for evt in stream_codex_turn(prompt, workspace, provider_session_id, model, effort, permission_mode, handle):
             yield evt
     elif harness_id == "antigravity":
-        async for evt in stream_antigravity_turn(prompt, workspace, provider_session_id, model, permission_mode, handle):
+        async for evt in stream_antigravity_turn(prompt, workspace, provider_session_id, model, effort, permission_mode, handle):
             yield evt
     elif harness_id == "opencode":
-        async for evt in stream_opencode_turn(prompt, workspace, provider_session_id, model, permission_mode, handle):
+        async for evt in stream_opencode_turn(prompt, workspace, provider_session_id, model, effort, permission_mode, handle):
             yield evt
     else:
         yield {"type": "error", "message": f"Unsupported harness for chat: {harness_id}"}
+
+
+_MODEL_CACHE: tuple[float, dict[str, list[dict[str, str]]]] | None = None
+
+
+def discover_harness_models(force_refresh: bool = False) -> dict[str, list[dict[str, str]]]:
+    """Discover real available models per harness (cached for 5 minutes)."""
+    global _MODEL_CACHE
+    now = time.time()
+    if not force_refresh and _MODEL_CACHE is not None and (now - _MODEL_CACHE[0]) < 300:
+        return _MODEL_CACHE[1]
+
+    home = Path.home()
+    env = _clean_shell_env()
+    catalog: dict[str, list[dict[str, str]]] = {
+        "claude": [],
+        "codex": [],
+        "antigravity": [],
+        "opencode": [],
+    }
+
+    # 1. Claude: read configured default from ~/.claude/settings.json + standard aliases
+    claude_seen: set[str] = set()
+    claude_cfg = home / ".claude" / "settings.json"
+    if claude_cfg.is_file():
+        try:
+            cfg = json.loads(claude_cfg.read_text(encoding="utf-8"))
+            m = str(cfg.get("model") or "").strip()
+            if m and m not in claude_seen:
+                claude_seen.add(m)
+                catalog["claude"].append({"id": m, "label": f"{m} (configured)"})
+        except Exception:
+            pass
+    for mid, label in [
+        ("opus", "Claude Opus (latest)"),
+        ("sonnet", "Claude Sonnet (latest)"),
+        ("haiku", "Claude Haiku (latest)"),
+    ]:
+        if mid not in claude_seen:
+            claude_seen.add(mid)
+            catalog["claude"].append({"id": mid, "label": label})
+
+    # 2. Codex: read configured model + NUX models from ~/.codex/config.toml
+    codex_seen: set[str] = set()
+    codex_cfg = home / ".codex" / "config.toml"
+    if codex_cfg.is_file():
+        try:
+            raw = codex_cfg.read_text(encoding="utf-8", errors="replace")
+            m_match = re.search(r'^\s*model\s*=\s*"([^"]+)"', raw, re.MULTILINE)
+            if m_match:
+                cm = m_match.group(1).strip()
+                if cm and cm not in codex_seen:
+                    codex_seen.add(cm)
+                    catalog["codex"].append({"id": cm, "label": f"{cm} (configured)"})
+            for extra in re.findall(r'"(gpt-[^"]+)"\s*=\s*\d+', raw):
+                if extra not in codex_seen:
+                    codex_seen.add(extra)
+                    catalog["codex"].append({"id": extra, "label": extra})
+        except Exception:
+            pass
+    for mid in ("gpt-5.4", "o3", "o4-mini"):
+        if mid not in codex_seen:
+            codex_seen.add(mid)
+            catalog["codex"].append({"id": mid, "label": mid})
+
+    # 3. Antigravity: query `agy models`
+    agy_bin = shutil.which("agy")
+    if agy_bin:
+        try:
+            res = subprocess.run(
+                [agy_bin, "models"],
+                capture_output=True,
+                text=True,
+                timeout=6,
+                env=env,
+                close_fds=True,
+            )
+            if res.returncode == 0:
+                for line in res.stdout.splitlines():
+                    if "\t" in line:
+                        mid, label = line.split("\t", 1)
+                        mid, label = mid.strip(), label.strip()
+                        if mid:
+                            catalog["antigravity"].append({"id": mid, "label": label or mid})
+        except Exception:
+            pass
+
+    # 4. OpenCode: query `opencode models`
+    oc_bin = shutil.which("opencode")
+    if oc_bin:
+        try:
+            res = subprocess.run(
+                [oc_bin, "models"],
+                capture_output=True,
+                text=True,
+                timeout=6,
+                env=env,
+                close_fds=True,
+            )
+            if res.returncode == 0:
+                for line in res.stdout.splitlines():
+                    mid = line.strip()
+                    if "/" in mid and " " not in mid:
+                        catalog["opencode"].append({"id": mid, "label": mid})
+        except Exception:
+            pass
+
+    _MODEL_CACHE = (now, catalog)
+    return catalog

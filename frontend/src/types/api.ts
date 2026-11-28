@@ -201,6 +201,17 @@ export interface ChatMessage {
 }
 
 export type PermissionMode = 'auto' | 'acceptEdits' | 'plan' | 'bypass'
+export type EffortLevel = '' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
+
+export interface ChatModelOption {
+  id: string
+  label: string
+}
+
+export interface ChatModelsResponse {
+  models: Record<string, ChatModelOption[]>
+  efforts: string[]
+}
 
 export interface ChatThread {
   id: string
@@ -208,7 +219,9 @@ export interface ChatThread {
   title: string
   workspace_path: string
   model: string | null
+  effort?: string | null
   permission_mode: PermissionMode
+  archived?: boolean
   provider_session_id: string | null
   forked_from_thread_id?: string | null
   forked_from_message_id?: string | null

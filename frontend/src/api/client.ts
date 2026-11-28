@@ -1,6 +1,7 @@
 import type {
   BrainMemory,
   BrainSkill,
+  ChatModelsResponse,
   ChatThread,
   CommentReply,
   CommentSetDetail,
@@ -97,22 +98,36 @@ export const api = {
       method: 'DELETE',
     }),
 
-  chatThreads: (harnessId?: string) =>
-    fetchJson<{ threads: ChatThread[] }>(
-      harnessId ? `/api/chat/threads?harness_id=${encodeURIComponent(harnessId)}` : '/api/chat/threads',
-    ),
+  chatModels: (refresh = false) =>
+    fetchJson<ChatModelsResponse>(refresh ? '/api/chat/models?refresh=true' : '/api/chat/models'),
+  chatThreads: (harnessId?: string, includeArchived = true) => {
+    const usp = new URLSearchParams()
+    if (harnessId) usp.set('harness_id', harnessId)
+    usp.set('include_archived', includeArchived ? 'true' : 'false')
+    return fetchJson<{ threads: ChatThread[] }>(`/api/chat/threads?${usp.toString()}`)
+  },
   createChatThread: (payload: {
     harness_id: string
     title?: string
     workspace_path?: string
     model?: string
+    effort?: string
     permission_mode?: string
   }) =>
     fetchJson<{ thread: ChatThread }>('/api/chat/threads', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
-  updateChatThread: (threadId: string, payload: { title?: string; permission_mode?: string }) =>
+  updateChatThread: (
+    threadId: string,
+    payload: {
+      title?: string
+      model?: string | null
+      effort?: string | null
+      permission_mode?: string
+      archived?: boolean
+    },
+  ) =>
     fetchJson<{ thread: ChatThread }>(`/api/chat/threads/${encodeURIComponent(threadId)}`, {
       method: 'PATCH',
       body: JSON.stringify(payload),
