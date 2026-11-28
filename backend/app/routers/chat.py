@@ -21,7 +21,7 @@ from app.services.chat_store import chat_store
 from app.services.harness_svc import harness_registry
 from app.services.tmux_pty import (
     ensure_tmux_session,
-    list_tmux_sessions,
+    find_thread_tmux_session,
     release_interactive_cli_in_tmux,
 )
 from app.services.transcript_sync import load_native_transcript
@@ -208,12 +208,18 @@ _preparing_turns: set[str] = set()
 
 
 def _terminal_session_name(thread: dict[str, Any]) -> str:
+    """Default name of a thread's managed tmux session (it may have been renamed since)."""
     return f"{thread['harness_id']}-{thread['id'][:8]}"
 
 
+async def _thread_tmux_session_name(thread: dict[str, Any]) -> str | None:
+    """Current name of the thread's tmux session: tagged `@aod_thread` first, then the default name."""
+    found = await find_thread_tmux_session(thread["id"], _terminal_session_name(thread))
+    return found["name"] if found else None
+
+
 async def _terminal_session_exists(thread: dict[str, Any]) -> bool:
-    name = _terminal_session_name(thread)
-    return any(s["name"] == name for s in await list_tmux_sessions())
+    return await _thread_tmux_session_name(thread) is not None
 
 
 async def _reclaim_from_terminal(thread_id: str) -> bool:
@@ -231,8 +237,8 @@ async def _reclaim_from_terminal(thread_id: str) -> bool:
         # The engine knows its own writer model: shared engines no-op, owned engines make
         # sure no terminal writer is left (and raise if an unmanaged one can't be released).
         await engine.reclaim_from_terminal(_engine_session(thread))
-    elif await _terminal_session_exists(thread):
-        await release_interactive_cli_in_tmux(_terminal_session_name(thread), thread["harness_id"])
+    elif (tmux_name := await _thread_tmux_session_name(thread)) is not None:
+        await release_interactive_cli_in_tmux(tmux_name, thread["harness_id"], thread_id=thread["id"])
     else:
         return False
     if not thread.get("provider_session_id"):
@@ -698,7 +704,7 @@ async def drop_to_terminal(thread_id: str) -> dict:
             detail="A chat turn is still running on this thread. Wait for it to finish or press Stop, then Drop to Terminal.",
         )
 
-    session_name = _terminal_session_name(thread)
+    session_name = await _thread_tmux_session_name(thread) or _terminal_session_name(thread)
     if _hosted(engine):
         # The TUI in tmux IS the session: start it if needed and show it — nothing is typed.
         sess = _engine_session(thread)
@@ -741,6 +747,8 @@ async def drop_to_terminal(thread_id: str) -> dict:
         cwd=thread["workspace_path"],
         command=cmd,
         send_if_idle_shell=True,
+        harness=thread["harness_id"],
+        thread_id=thread["id"],
     )
     return {"session": session, "command": cmd, "shared_terminal": shared}
 
