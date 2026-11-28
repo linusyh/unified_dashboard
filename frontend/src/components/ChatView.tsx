@@ -1,6 +1,7 @@
 import {
   Archive,
   ArchiveRestore,
+  ArrowLeft,
   AtSign,
   Bot,
   Check,
@@ -14,11 +15,13 @@ import {
   GitFork,
   GripVertical,
   History,
+  Hourglass,
   Layers,
   Link2,
   Loader2,
   MessageSquarePlus,
-  PanelLeft,
+  PanelLeftClose,
+  PanelLeftOpen,
   Pencil,
   RefreshCw,
   Send,
@@ -72,6 +75,31 @@ const HARNESS_BADGE: Record<string, string> = {
 // 'owned': the terminal now holds the session until the next chat send). Module-level so the
 // note survives ChatView unmounting while the user is on the Terminal tab.
 const terminalHandoffs = new Map<string, 'shared' | 'owned'>()
+
+// Desktop thread-list collapse state, remembered across reloads.
+const LIST_COLLAPSED_KEY = 'aod.chat.threadListCollapsed'
+
+function readListCollapsed(): boolean {
+  try {
+    return window.localStorage.getItem(LIST_COLLAPSED_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+function writeListCollapsed(collapsed: boolean) {
+  try {
+    window.localStorage.setItem(LIST_COLLAPSED_KEY, collapsed ? '1' : '0')
+  } catch {
+    // storage unavailable (private mode, quota): the state just won't persist
+  }
+}
+
+const FOCUS_RING = 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500/60'
+
+// Chat header actions share one look so none reads as dimmed or disabled by accident.
+const HEADER_BTN_BASE = `inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${FOCUS_RING}`
+const HEADER_BTN = `${HEADER_BTN_BASE} bg-slate-900 hover:bg-slate-800 border-slate-800 text-slate-300 hover:text-slate-100 disabled:opacity-60 disabled:cursor-not-allowed`
 
 /** The assistant message a sync snapshot's pending permissions belong to (the streaming one). */
 function pendingPermissionTarget(msgs: ChatMessage[]): string | null {
@@ -192,7 +220,9 @@ export const ChatView = memo(function ChatView({
 }: ChatViewProps) {
   const [filterHarness, setFilterHarness] = useState<string>('all')
   const [showNewForm, setShowNewForm] = useState(false)
-  const [showMobileList, setShowMobileList] = useState(false)
+  // Below lg the thread list and the conversation each take the full page; this picks which.
+  const [showMobileList, setShowMobileList] = useState(() => !activeThreadId)
+  const [listCollapsed, setListCollapsed] = useState(readListCollapsed)
 
   const [newHarness, setNewHarness] = useState<string>('claude')
   const [newWorkspace, setNewWorkspace] = useState<string>('/home/leenux/work/personal_dashboard')
@@ -249,6 +279,18 @@ export const ChatView = memo(function ChatView({
   useEffect(() => {
     setHandoffMode(activeThreadId ? terminalHandoffs.get(activeThreadId) ?? null : null)
   }, [activeThreadId])
+
+  // Mobile: explicit opens (list, new chat, resume) switch to the conversation themselves; a
+  // cleared selection falls back to the list. Other selection changes (archive/delete picking a
+  // neighbour) leave the current page alone so the list doesn't jump away mid-tidy.
+  useEffect(() => {
+    if (!activeThreadId) setShowMobileList(true)
+  }, [activeThreadId])
+
+  const setCollapsed = (value: boolean) => {
+    setListCollapsed(value)
+    writeListCollapsed(value)
+  }
 
   useEffect(() => {
     setRenamingHeader(false)
@@ -746,6 +788,8 @@ export const ChatView = memo(function ChatView({
   const threadEngineCaps = thread ? engines[thread.harness_id] : undefined
   // Shared live engines can attach a terminal to the running writer mid-turn; others cannot.
   const terminalMidTurnOk = Boolean(threadIsLive && threadEngineCaps?.shared_terminal)
+  // Dropping to the terminal now would give the session a second writer.
+  const terminalBlocked = running && !terminalMidTurnOk
 
   const activeThreadsCount = threads.filter((t) => !t.archived).length
   const archivedThreadsCount = threads.filter((t) => Boolean(t.archived)).length
@@ -755,13 +799,52 @@ export const ChatView = memo(function ChatView({
     return true
   })
 
+  const openThread = (id: string) => {
+    onSelectThread(id)
+    setShowMobileList(false)
+  }
+
+  const startNewChat = () => {
+    setShowNewForm(true)
+    setShowMobileList(true)
+    setCollapsed(false)
+  }
+
+  // Desktop-only slim rail shown while the thread list is collapsed.
+  const threadRail = (
+    <div className="flex flex-col items-center gap-1.5 h-full w-12 shrink-0 py-3 bg-slate-900/60 border-r border-slate-800/80">
+      <button
+        onClick={() => setCollapsed(false)}
+        title="Expand thread list"
+        aria-label="Expand thread list"
+        aria-expanded={false}
+        aria-controls="chat-thread-list"
+        className={`rounded-lg p-2 text-slate-400 hover:bg-slate-800 hover:text-slate-100 transition-colors ${FOCUS_RING}`}
+      >
+        <PanelLeftOpen className="h-4 w-4" />
+      </button>
+      <button
+        onClick={startNewChat}
+        title="New Agent Chat"
+        aria-label="New Agent Chat"
+        className={`rounded-lg p-2 bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 text-cyan-200 transition-colors ${FOCUS_RING}`}
+      >
+        <MessageSquarePlus className="h-4 w-4" />
+      </button>
+    </div>
+  )
+
   const threadSidebar = (
-    <div className="flex flex-col h-full bg-slate-900/60 border-r border-slate-800/80 w-72 shrink-0">
+    <div
+      id="chat-thread-list"
+      className="flex flex-col h-full w-full lg:w-72 shrink-0 bg-slate-900/60 lg:border-r border-slate-800/80"
+    >
       <div className="p-3 border-b border-slate-800/80 space-y-2.5">
         <div className="flex gap-1.5">
           <button
             onClick={() => setShowNewForm((v) => !v)}
-            className="flex-1 inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 px-3 py-2 text-xs font-medium text-cyan-200 transition-colors"
+            aria-expanded={showNewForm}
+            className={`flex-1 inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 px-3 py-2 text-xs font-medium text-cyan-200 transition-colors ${FOCUS_RING}`}
           >
             <MessageSquarePlus className="h-3.5 w-3.5" />
             New Agent Chat
@@ -770,10 +853,20 @@ export const ChatView = memo(function ChatView({
             onClick={() => setShowResumePicker(true)}
             title="Resume session: pick up a session started in a harness CLI (or elsewhere)"
             aria-label="Resume session"
-            className="inline-flex items-center justify-center gap-1 whitespace-nowrap rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 px-2.5 py-2 text-xs font-medium text-slate-300 transition-colors"
+            className={`inline-flex items-center justify-center gap-1 whitespace-nowrap rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 px-2.5 py-2 text-xs font-medium text-slate-300 transition-colors ${FOCUS_RING}`}
           >
             <History className="h-3.5 w-3.5 text-cyan-400" />
             Resume
+          </button>
+          <button
+            onClick={() => setCollapsed(true)}
+            title="Collapse thread list"
+            aria-label="Collapse thread list"
+            aria-expanded={true}
+            aria-controls="chat-thread-list"
+            className={`hidden lg:inline-flex items-center justify-center rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 px-2 py-2 text-slate-400 hover:text-slate-100 transition-colors ${FOCUS_RING}`}
+          >
+            <PanelLeftClose className="h-3.5 w-3.5" />
           </button>
         </div>
 
@@ -910,13 +1003,22 @@ export const ChatView = memo(function ChatView({
             return (
               <div
                 key={t.id}
+                role="button"
+                tabIndex={isRenamingThis ? -1 : 0}
+                aria-current={active ? 'true' : undefined}
                 onClick={() => {
                   if (isRenamingThis) return
-                  onSelectThread(t.id)
-                  setShowMobileList(false)
+                  openThread(t.id)
+                }}
+                onKeyDown={(e) => {
+                  if (isRenamingThis || e.target !== e.currentTarget) return
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault()
+                    openThread(t.id)
+                  }
                 }}
                 title="Click to open · Drag the grip handle onto another chat to hand off context"
-                className={`group flex items-start justify-between gap-1.5 rounded-lg p-2.5 cursor-pointer border transition-colors select-none ${
+                className={`group flex items-start justify-between gap-1.5 rounded-lg p-2.5 cursor-pointer border transition-colors select-none ${FOCUS_RING} ${
                   active
                     ? 'bg-cyan-500/10 border-cyan-500/30'
                     : 'bg-transparent border-transparent hover:bg-slate-800/50'
@@ -984,7 +1086,7 @@ export const ChatView = memo(function ChatView({
                   <div className="text-[10px] font-mono text-slate-500 truncate">{t.workspace_path}</div>
                 </div>
                 {!isRenamingThis && (
-                  <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity shrink-0">
+                  <div className="flex items-center gap-0.5 lg:opacity-0 lg:group-hover:opacity-100 lg:group-focus-within:opacity-100 transition-opacity shrink-0">
                     <button
                       onClick={(e) => {
                         e.stopPropagation()
@@ -1039,24 +1141,21 @@ export const ChatView = memo(function ChatView({
           harnessBadge={(hid) => HARNESS_BADGE[hid] ?? 'bg-slate-800 text-slate-300 border-slate-700'}
           defaultWorkspace={newWorkspace.trim() || undefined}
           onClose={() => setShowResumePicker(false)}
-          onOpenThread={(tid) => {
-            onSelectThread(tid)
-            setShowMobileList(false)
-          }}
+          onOpenThread={openThread}
           onAdopted={handleResumeAdopted}
         />
       )}
 
-      {/* Desktop sidebar */}
-      <div className="hidden lg:block">{threadSidebar}</div>
-
-      {/* Mobile slide-over thread list */}
-      {showMobileList && (
-        <div className="fixed inset-0 z-40 flex lg:hidden">
-          <div className="fixed inset-0 bg-black/70" onClick={() => setShowMobileList(false)} />
-          <div className="relative z-10 h-full bg-slate-950">{threadSidebar}</div>
-        </div>
-      )}
+      {/* Thread list: full page below lg (alternating with the conversation), a sidebar on
+          desktop that collapses to a slim rail. */}
+      <div
+        className={`${showMobileList ? 'flex' : 'hidden'} w-full min-w-0 lg:w-auto ${
+          listCollapsed ? 'lg:hidden' : 'lg:flex'
+        }`}
+      >
+        {threadSidebar}
+      </div>
+      {listCollapsed && <div className="hidden lg:flex">{threadRail}</div>}
 
       {/* Main chat area (supports dropping thread cards for cross-harness context handoff) */}
       <div
@@ -1073,7 +1172,7 @@ export const ChatView = memo(function ChatView({
           const droppedId = e.dataTransfer.getData('text/aod-thread-id')
           if (droppedId) attachContextThread(droppedId)
         }}
-        className="flex-1 flex flex-col min-w-0 bg-slate-950/60 relative"
+        className={`${showMobileList ? 'hidden' : 'flex'} lg:flex flex-1 flex-col min-w-0 bg-slate-950/60 relative`}
       >
         {dragOverChat && (
           <div className="absolute inset-3 z-30 rounded-xl border-2 border-dashed border-cyan-400 bg-cyan-500/15 backdrop-blur-[1px] flex items-center justify-center pointer-events-none">
@@ -1083,14 +1182,17 @@ export const ChatView = memo(function ChatView({
           </div>
         )}
         {/* Header */}
-        <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-slate-800/80 bg-slate-900/70">
-          <div className="flex items-center gap-2.5 min-w-0">
+        <div className="border-b border-slate-800/80 bg-slate-900/70">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-3 sm:px-4 py-3">
+          <div className="flex items-center gap-2 sm:gap-2.5 min-w-0 flex-1 basis-56">
             <button
               onClick={() => setShowMobileList(true)}
-              className="lg:hidden rounded-md p-1.5 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
-              aria-label="Toggle threads"
+              className={`lg:hidden shrink-0 inline-flex items-center gap-1 rounded-lg border border-slate-800 bg-slate-900 hover:bg-slate-800 px-2 py-1.5 text-xs text-slate-300 hover:text-slate-100 transition-colors ${FOCUS_RING}`}
+              aria-label="Back to thread list"
+              title="Back to thread list"
             >
-              <PanelLeft className="h-4 w-4" />
+              <ArrowLeft className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Threads</span>
             </button>
             {thread ? (
               <div className="min-w-0">
@@ -1196,7 +1298,7 @@ export const ChatView = memo(function ChatView({
           </div>
 
           {thread && (
-            <div className="flex items-center gap-1.5 shrink-0">
+            <div className="ml-auto flex items-center gap-1.5 shrink-0">
               {(threadIsLive || threadEngineCaps) && (
                 <EngineToggle
                   value={threadIsLive ? 'live' : 'legacy'}
@@ -1209,7 +1311,7 @@ export const ChatView = memo(function ChatView({
               )}
               <button
                 onClick={() => handleToggleArchive(thread)}
-                className="inline-flex items-center gap-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 px-2.5 py-1.5 text-xs text-slate-300 transition-colors"
+                className={HEADER_BTN}
                 title={thread.archived ? 'Restore thread from archive' : 'Archive this thread'}
               >
                 {thread.archived ? (
@@ -1222,16 +1324,24 @@ export const ChatView = memo(function ChatView({
               <button
                 disabled={syncing}
                 onClick={handleSyncThread}
-                className="inline-flex items-center gap-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 px-2.5 py-1.5 text-xs text-slate-300 transition-colors disabled:opacity-50"
+                className={HEADER_BTN}
                 title="Sync messages from harness native transcript (includes turns sent in CLI terminal)"
               >
-                <RefreshCw className={`h-3.5 w-3.5 ${syncing ? 'animate-spin text-cyan-400' : ''}`} />
+                <RefreshCw className={`h-3.5 w-3.5 ${syncing ? 'animate-spin text-cyan-400' : 'text-slate-400'}`} />
                 <span className="hidden md:inline">Sync</span>
               </button>
               <button
-                disabled={droppingTerminal || (running && !terminalMidTurnOk)}
+                disabled={droppingTerminal || terminalBlocked}
                 onClick={handleDropToTerminal}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-100 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                aria-label={running && terminalMidTurnOk ? 'Attach live terminal' : 'Drop to Terminal'}
+                aria-describedby={terminalBlocked ? 'drop-terminal-hint' : undefined}
+                className={
+                  terminalBlocked
+                    ? `${HEADER_BTN_BASE} border-dashed border-slate-700 bg-transparent text-slate-500 cursor-not-allowed`
+                    : running
+                      ? `${HEADER_BTN_BASE} bg-emerald-500/10 hover:bg-emerald-500/20 border-emerald-500/40 text-emerald-200 disabled:opacity-60`
+                      : HEADER_BTN
+                }
                 title={
                   terminalMidTurnOk
                     ? 'Attach an interactive tmux terminal to this same live session (chat and terminal share one writer).'
@@ -1242,11 +1352,37 @@ export const ChatView = memo(function ChatView({
                         : 'Resume this exact session inside an interactive tmux terminal. Sending from chat again closes the terminal CLI and imports its turns.'
                 }
               >
-                <Terminal className="h-3.5 w-3.5 text-cyan-400" />
-                <span className="hidden sm:inline">{droppingTerminal ? 'Opening...' : 'Drop to Terminal'}</span>
+                {terminalBlocked ? (
+                  <Hourglass className="h-3.5 w-3.5 text-slate-500" />
+                ) : (
+                  <Terminal className={`h-3.5 w-3.5 ${running ? 'text-emerald-300' : 'text-cyan-400'}`} />
+                )}
+                <span className="hidden sm:inline">
+                  {droppingTerminal ? 'Opening...' : running && terminalMidTurnOk ? 'Attach live' : 'Drop to Terminal'}
+                </span>
+                {running && terminalMidTurnOk && !droppingTerminal && (
+                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" aria-hidden="true" />
+                )}
               </button>
             </div>
           )}
+        </div>
+        {thread && terminalBlocked && (
+          <div
+            id="drop-terminal-hint"
+            role="status"
+            className="flex items-center justify-end gap-1.5 px-3 sm:px-4 pb-2 -mt-1 text-[11px] text-amber-300/90"
+          >
+            <Hourglass className="h-3 w-3 shrink-0" />
+            <span>Drop to Terminal: wait for this turn to finish (or press Stop).</span>
+          </div>
+        )}
+        {thread && running && terminalMidTurnOk && (
+          <div className="flex items-center justify-end gap-1.5 px-3 sm:px-4 pb-2 -mt-1 text-[11px] text-emerald-300/90">
+            <Terminal className="h-3 w-3 shrink-0" />
+            <span>Safe to attach a terminal mid-turn: it shares this live session.</span>
+          </div>
+        )}
         </div>
 
         {thread && threadIsLive && handoffMode === 'shared' && (
@@ -1300,10 +1436,7 @@ export const ChatView = memo(function ChatView({
                 Converse with <strong>Claude Code</strong>, <strong>Codex CLI</strong>, and <strong>Antigravity</strong> in one place—with streaming output, collapsible tool cards, and a one-click <strong>Drop to Terminal</strong> fallback that resumes your exact session in tmux.
               </p>
               <button
-                onClick={() => {
-                  setShowNewForm(true)
-                  setShowMobileList(true)
-                }}
+                onClick={startNewChat}
                 className="mt-1 inline-flex items-center gap-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 px-4 py-2 text-xs font-medium text-cyan-200"
               >
                 <MessageSquarePlus className="h-4 w-4" />
