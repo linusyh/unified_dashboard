@@ -1,0 +1,45 @@
+[1m[34m  Second line: reply with exactly PONG-G1 and nothing else.[0m
+
+  PONG-G1
+
+[90m────────────────────────────────────────────────────────────[39m
+[1m[34m> Run the shell command: sleep 12 && echo SLEPT. Then reply with exactly DONE-GA.[0m
+
+[32m●[39m [1m[33mRan[0m [37m(sleep 12 && echo SLEPT)[39m [37m(ctrl+o to expand)[39m
+
+  Running the sleep command now; I'll complete the request once it finishes.
+
+  DONE-GA
+
+[90m────────────────────────────────────────────────────────────[39m
+[1m[34m> Reply with exactly QUEUED-GB.[0m
+
+  QUEUED-GB
+
+[90m────────────────────────────────────────────────────────────[39m
+[1m[34m> Run the shell command: sleep 9 && echo X. Then reply with exactly DONE-GC.[0m
+
+[90m●[39m [1m[33mRan[0m [37m(sleep 9 && echo X)[39m [37m(ctrl+o to expand)[39m
+
+[90m────────────────────────────────────────────────────────────[39m
+[1m[34m> Run the shell command: touch /tmp/aod-tmux-live-probe/y.txt[0m
+
+[90m●[39m [1m[33mRan[0m [37m(touch /tmp/aod-tmux-live-probe/y.txt)[39m [37m(ctrl+o to expand)[39m
+
+[90m────────────────────────────────────────────────────────────[39m
+[1m[34m> Run the shell command: sleep 7 && echo Z. Then reply with exactly DONE-GE.[0m
+
+[32m●[39m [1m[33mRan[0m [37m(sleep 7 && echo Z)[39m [37m(ctrl+o to expand)[39m
+
+  DONE-GE
+
+[90m────────────────────────────────────────────────────────────[39m
+[1m[34m> Reply with exactly QUEUED-GF.[0m
+
+  QUEUED-GF
+
+[90m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+[94m>[39m
+[90m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+? for shortcuts[39m                                                                                                                    [33mauto[2m[39m · Gemini 3.8 Flash · low
+

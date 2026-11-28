@@ -1,0 +1,45 @@
+
+  [38;5;246mRan [1m1[0m[38;5;246m shell command [39m
+
+[38;5;246m[48;5;237m❯ [38;5;231mReply with exactly QUEUED-B.[39m
+
+[38;5;231m[49m●[39m DONE-A
+  QUEUED-B
+
+[38;5;246m✻[39m [38;5;246mBaked for 14s · done 10:14 pm[39m
+
+[38;5;246m[48;5;237m❯ [38;5;231mUse the Bash tool to run exactly: sleep 30. Then reply DONE-C.[39m
+
+[49m  [38;5;246mRan [1m1[0m[38;5;246m shell command · [38;5;211m1 failed[38;5;246m [39m
+
+[38;5;231m●[39m The harness blocked a foreground [38;5;153msleep 30[39m, so I'll run it in the background instead.
+
+  [38;5;246mRan [1m1[0m[38;5;246m shell command [39m
+
+[38;5;231m●[39m The 30-second sleep is running in the background (task [38;5;153mb0htiqi0j[39m). I'll reply DONE-C once it completes.
+
+[38;5;246m✻[39m [38;5;246mBaked for 4s · done 10:15 pm[39m
+
+[38;5;114m●[39m Background command "Sleep 30 seconds in background" completed (exit code 0)
+
+[38;5;231m●[39m DONE-C
+
+[38;5;246m✻[39m [38;5;246mCogitated for 0s · done 10:15 pm[39m
+
+[38;5;246m[48;5;237m❯ [38;5;231mUse the Bash tool to run exactly: sleep 9 && echo X. Then reply DONE-D.[39m
+
+[49m  [38;5;246mNo result recorded for [1m1[0m[38;5;246m call [39m
+[38;5;246m  ⎿  $ sleep 9 && echo X[39m
+[38;5;246m  ⎿  Interrupted · What should Claude do instead?[39m
+
+[38;5;246m[48;5;237m❯ [38;5;231mUse the Bash tool to run exactly: sleep 7 && echo Q. Then reply with exactly DONE-E.[39m
+
+[38;5;246m[49m [39m Sleeping 7 seconds then echo Q
+[38;5;246m  ⎿  $ sleep 7 && echo Q[39m
+
+[38;5;174m✶[39m [38;5;216mWhatchamacalliting…[38;5;174m [38;5;246m(3s · ↓[39m [38;5;246m92 tokens)[39m
+                                                                                                                                  [38;5;246mctrl+y to paste deleted text[39m
+[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+[38;5;246m❯ [39m
+[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+[39m  [38;5;220m⏵⏵ auto mode on[38;5;246m (shift+tab to cycle) · esc to interrupt[39m
