@@ -1969,14 +1969,14 @@ export const ChatView = memo(function ChatView({
           </div>
         </div>
         {thread && messages.length > 0 && !loadingThread && showTranscriptJumps && (transcriptPosition.hasEarlier || transcriptPosition.hasLater) && (
-          <div className="absolute top-1/2 left-1/2 z-10 flex -translate-1/2 flex-col gap-1 rounded-xl border border-slate-700 bg-slate-950 p-0.5 shadow-lg [@media(max-height:375px)]:flex-row sm:inset-auto sm:right-3 sm:bottom-2 sm:translate-0 sm:flex-row">
+          <div className="absolute top-1/2 left-1/2 z-10 flex -translate-1/2 flex-col gap-1 rounded-xl border border-slate-700/35 bg-slate-950/45 p-0.5 shadow-sm [@media(max-height:375px)]:flex-row sm:inset-auto sm:right-3 sm:bottom-2 sm:translate-0 sm:flex-row sm:border-slate-700 sm:bg-slate-950 sm:shadow-lg">
             <button
               type="button"
               aria-label="Jump to top"
               title="Jump to top"
               onClick={() => jumpTranscript('top', true)}
               disabled={!transcriptPosition.hasEarlier}
-              className={`grid size-11 place-items-center rounded-lg text-slate-300 enabled:hover:bg-slate-800 disabled:opacity-35 ${FOCUS_RING}`}
+              className={`grid size-11 place-items-center rounded-lg text-slate-100 enabled:hover:bg-slate-800/35 disabled:opacity-35 sm:text-slate-300 sm:enabled:hover:bg-slate-800 ${FOCUS_RING}`}
             >
               <ArrowUpToLine className="size-5" />
             </button>
@@ -1986,7 +1986,7 @@ export const ChatView = memo(function ChatView({
               title="Jump to bottom"
               onClick={() => jumpTranscript('bottom', true)}
               disabled={!transcriptPosition.hasLater}
-              className={`grid size-11 place-items-center rounded-lg text-slate-300 enabled:hover:bg-slate-800 disabled:opacity-35 ${FOCUS_RING}`}
+              className={`grid size-11 place-items-center rounded-lg text-slate-100 enabled:hover:bg-slate-800/35 disabled:opacity-35 sm:text-slate-300 sm:enabled:hover:bg-slate-800 ${FOCUS_RING}`}
             >
               <ArrowDownToLine className="size-5" />
             </button>
