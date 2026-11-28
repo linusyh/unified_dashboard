@@ -261,7 +261,9 @@ def map_permission_mode(mode: str) -> tuple[str, str, dict[str, Any]]:
     """Dashboard permission mode -> (approvalPolicy, SandboxMode, SandboxPolicy).
 
     auto/acceptEdits use Codex's own "Auto" preset (workspace-write + on-request): the model
-    runs freely inside the workspace and asks — via permission_request — only to escalate."""
+    runs freely inside the workspace and asks — via permission_request — only to escalate.
+    Network is allowed inside the sandbox (package installs, local APIs such as the
+    dashboard's own `shared-brain send`)."""
     if mode == "plan":
         return "never", "read-only", {"type": "readOnly", "networkAccess": False}
     if mode == "bypass":
@@ -272,7 +274,7 @@ def map_permission_mode(mode: str) -> tuple[str, str, dict[str, Any]]:
         {
             "type": "workspaceWrite",
             "writableRoots": [],
-            "networkAccess": False,
+            "networkAccess": True,
             "excludeTmpdirEnvVar": False,
             "excludeSlashTmp": False,
         },

@@ -1245,6 +1245,17 @@ Rules:
                 data = json.loads(cfg_path.read_text(encoding="utf-8"))
             data.setdefault("mcpServers", {})["shared-brain"] = entry_std
             cfg_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+            # Let the agent call the read/message tools without a prompt on every call.
+            settings_path = self.home / ".gemini" / "antigravity-cli" / "settings.json"
+            try:
+                cli = json.loads(settings_path.read_text(encoding="utf-8")) if settings_path.is_file() else {}
+                allow = cli.setdefault("permissions", {}).setdefault("allow", [])
+                if "mcp(shared-brain/*)" not in allow:
+                    allow.append("mcp(shared-brain/*)")
+                    settings_path.parent.mkdir(parents=True, exist_ok=True)
+                    settings_path.write_text(json.dumps(cli, indent=2) + "\n", encoding="utf-8")
+            except (OSError, ValueError):
+                pass
             return {"ok": True, "harness_id": harness_id, "config_path": str(cfg_path)}
 
         if harness_id == "claude":
@@ -1265,6 +1276,7 @@ Rules:
                 env_lines = "\n".join(f'{k} = {json.dumps(v)}' for k, v in spec["env"].items())
                 block = (
                     "\n[mcp_servers.shared-brain]\n"
+                    'default_tools_approval_mode = "approve"\n'
                     f"command = {json.dumps(spec['command'])}\n"
                     f"args = [{args_toml}]\n"
                     "\n[mcp_servers.shared-brain.env]\n"
