@@ -40,7 +40,7 @@ HARNESSES = ["opencode", "codex", "claude", "antigravity"]
 CLI = {"opencode": "opencode", "codex": "codex", "claude": "claude", "antigravity": "agy"}
 TURN_TIMEOUT = 240
 # Per-harness model override (AOD_E2E_MODEL_<HARNESS>); OpenCode defaults to the local model.
-DEFAULT_MODELS = {"opencode": "gptoss/gpt-oss-20b"}
+DEFAULT_MODELS = {"opencode": "gptoss/gpt-oss-20b", "antigravity": "gemini-3.8-flash-low"}
 
 
 def _model(harness: str) -> str | None:
