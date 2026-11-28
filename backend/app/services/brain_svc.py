@@ -563,7 +563,7 @@ class BrainService:
         results.sort(key=lambda r: (r["score"], r["updated_at"]), reverse=True)
         return results[:limit]
 
-    def compile_handoff_brief(self, thread_id: str, max_chars: int = 2400) -> dict[str, Any]:
+    def compile_handoff_brief(self, thread_id: str, max_chars: int = 12000) -> dict[str, Any]:
         thread = self.store.get_thread(thread_id)
         if thread is None:
             raise KeyError(f"Thread not found: {thread_id}")
@@ -572,9 +572,10 @@ class BrainService:
         user_msgs = [m for m in msgs if m["role"] == "user" and (m.get("content") or "").strip()]
         asst_msgs = [m for m in msgs if m["role"] == "assistant" and (m.get("content") or "").strip()]
 
-        goal = user_msgs[0]["content"].strip()[:400] if user_msgs else thread["title"]
-        latest_ask = user_msgs[-1]["content"].strip()[:400] if len(user_msgs) > 1 else ""
-        latest_outcomes = [m["content"].strip()[:600] for m in asst_msgs[-2:]]
+        goal = user_msgs[0]["content"].strip()[:600] if user_msgs else thread["title"]
+        latest_ask = user_msgs[-1]["content"].strip()[:600] if len(user_msgs) > 1 else ""
+        latest_answer = asst_msgs[-1]["content"].strip()[:8000] if asst_msgs else ""
+        prev_answer = asst_msgs[-2]["content"].strip()[:1200] if len(asst_msgs) > 1 else ""
 
         tools_seen: list[str] = []
         for m in msgs:
@@ -596,12 +597,14 @@ class BrainService:
             lines.append("- **Recent Tools / Commands**:")
             for item in tools_seen[-6:]:
                 lines.append(f"  - `{item}`")
-        if latest_outcomes:
-            lines.append("- **Latest Assistant Conclusions**:")
-            for out in latest_outcomes:
-                lines.append(f"  > {out.replace(chr(10), ' ')}")
+        if prev_answer:
+            lines.append("\n#### Earlier Assistant Summary\n")
+            lines.append(prev_answer)
+        if latest_answer:
+            lines.append("\n#### Latest Assistant Response\n")
+            lines.append(latest_answer)
         lines.append(
-            f"- **Deep Pull**: Use MCP tool `read_thread_turns(thread_id=\"{thread['id']}\")` if you need exact full turns."
+            f"\n*(Deep Pull: Use MCP tool `read_thread_turns(thread_id=\"{thread['id']}\")` if you need earlier full turns.)*"
         )
 
         markdown = "\n".join(lines)
@@ -636,7 +639,7 @@ class BrainService:
                     "index": safe_start + i,
                     "id": m["id"],
                     "role": m["role"],
-                    "content": m["content"][:4000],
+                    "content": m["content"][:12000],
                     "tools": [f"{t.get('name')}: {t.get('summary')}" for t in (m.get("tool_events") or [])],
                 }
                 for i, m in enumerate(sliced)
@@ -648,7 +651,7 @@ class BrainService:
         thread_id: str,
         message_id: str,
         include_context: bool = False,
-        max_chars: int = 8000,
+        max_chars: int = 16000,
     ) -> dict[str, Any]:
         thread = self.store.get_thread(thread_id)
         if thread is None:
