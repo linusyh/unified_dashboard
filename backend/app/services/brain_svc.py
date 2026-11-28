@@ -1084,6 +1084,9 @@ class BrainService:
                 {"name": "get_message", "description": "Read a complete, untruncated message (or line/char slice) by thread_id + message_id"},
                 {"name": "search_memory", "description": "Search approved shared memories across global, machine, and project scopes"},
                 {"name": "save_memory", "description": "Save a new shared fact/decision into the dashboard review queue"},
+                {"name": "list_agents", "description": "List live agent threads that accept messages from other agents"},
+                {"name": "send_agent_message", "description": "Message another agent's thread; delivered when it is idle"},
+                {"name": "get_agent_reply", "description": "Fetch (or wait for) the answer to a sent agent message"},
             ],
             "harnesses": harnesses,
         }
