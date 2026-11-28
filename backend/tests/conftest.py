@@ -1,0 +1,61 @@
+"""Test isolation: never let the suite touch the live dashboard's data.
+
+`app.config.settings` is instantiated at import time, so the AOD_* overrides must be set
+here, before any test module imports `app`. Without this, the TestClient lifespan runs
+`chat_store.recover_stale_runs()` against ~/.local/share/agent-ops-dashboard/dashboard.db
+and marks the user's *live* streaming turns as "Interrupted by server restart".
+"""
+
+from __future__ import annotations
+
+import os
+import tempfile
+from pathlib import Path
+
+import pytest
+
+_SANDBOX = Path(tempfile.mkdtemp(prefix="aod-tests-"))
+os.environ["AOD_DATA_DIR"] = str(_SANDBOX / "data")
+os.environ["AOD_BRAIN_DIR"] = str(_SANDBOX / "data" / "brain")
+os.environ["AOD_COMMENTS_DIR"] = str(_SANDBOX / "comments")
+SANDBOX_HOME = _SANDBOX / "home"
+SANDBOX_HOME.mkdir(parents=True, exist_ok=True)
+
+LIVE = os.environ.get("AOD_LIVE_TESTS") == "1"
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    config.addinivalue_line(
+        "markers",
+        "live: drives a real harness CLI/server (costs subscription usage); run with AOD_LIVE_TESTS=1",
+    )
+
+
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    if LIVE:
+        return
+    skip_live = pytest.mark.skip(reason="live harness test; set AOD_LIVE_TESTS=1 to run")
+    for item in items:
+        if "live" in item.keywords:
+            item.add_marker(skip_live)
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _isolate_brain_home():
+    """Startup seeding installs ~/.local/bin/shared-brain and symlinks skills into every
+    harness's home config; point it at a sandbox home instead of the real one."""
+    from app.services.brain_svc import brain_service
+
+    previous = brain_service._home_dir
+    brain_service._home_dir = SANDBOX_HOME
+    yield
+    brain_service._home_dir = previous
+
+
+def test_sandbox_is_not_live_data() -> None:  # pragma: no cover - guard rail
+    from app.config import settings
+    from app.services.chat_store import chat_store
+
+    live = Path.home() / ".local" / "share" / "agent-ops-dashboard"
+    assert settings.data_dir != live
+    assert live not in chat_store.db_path.parents
