@@ -202,7 +202,7 @@ export function AgentInboxButton({
         <div
           role="dialog"
           aria-label="Agent messages"
-          className="absolute right-0 top-full z-40 mt-1.5 w-[min(26rem,calc(100vw-1.5rem))] rounded-xl border border-slate-700 bg-slate-900 p-3 shadow-2xl"
+          className="fixed inset-x-3 top-24 z-40 max-h-[70dvh] overflow-y-auto rounded-xl border border-slate-700 bg-slate-900 p-3 shadow-2xl sm:absolute sm:inset-x-auto sm:right-0 sm:top-full sm:mt-1.5 sm:max-h-none sm:w-[26rem] sm:overflow-visible"
         >
           <label className="flex cursor-pointer items-start gap-2.5">
             <input
