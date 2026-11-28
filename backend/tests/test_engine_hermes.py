@@ -85,6 +85,29 @@ def test_parse_hermes_box_dialog_and_other_tuis() -> None:
     assert parse_hermes_box((FIXTURES / "agy_idle.ansi").read_text()) is None
 
 
+def test_transient_redraw_is_not_a_dialog(monkeypatch) -> None:
+    """prompt_toolkit erases the box for a frame while printing output; only a box that stays
+    gone past `box_gone_grace` is reported as a dialog (waiting)."""
+    from app.engines import hermes_tmux
+    from app.engines.tmux_host import Host
+
+    eng = HermesTmuxEngine()
+    monkeypatch.setattr(eng, "session_id_of_pid", lambda pid: None)
+    host = Host("$1", "s", "%1", 1, pid=None, started_at=0.0)
+    busy = (FIXTURES / "hermes_busy.ansi").read_text()
+    gone = (FIXTURES / "hermes_transient_redraw.ansi").read_text()
+    assert parse_hermes_box(gone) is None
+    clock = [1000.0]
+    monkeypatch.setattr(hermes_tmux.time, "monotonic", lambda: clock[0])
+    assert asyncio.run(eng.compute_status(host, busy)).state == "busy"
+    clock[0] += 1.0
+    st = asyncio.run(eng.compute_status(host, gone))
+    assert st.state == "busy" and not st.can_paste
+    clock[0] += eng.box_gone_grace
+    st = asyncio.run(eng.compute_status(host, gone))
+    assert st.state == "waiting" and st.summary
+
+
 # ----------------------------------------------------------------------------------------
 # state.db parsing
 # ----------------------------------------------------------------------------------------
@@ -408,8 +431,9 @@ def test_interrupt_sends_one_ctrl_c(sandbox) -> None:
         assert events[-1]["type"] == "cancelled"
         after = await _wait_state(engine, sess, "idle")
         assert after.pid == st.pid  # one Ctrl+C: the CLI is still alive
-        hist = await engine.load_history(sess.provider_session_id)
-        assert hist[-1]["status"] == "cancelled"
+        # a fast cancel can end the turn before it bound the session id: ask the CLI itself
+        hist = await engine.load_history(after.provider_session_id)
+        assert hist and hist[-1]["status"] == "cancelled", (events, after.provider_session_id, hist)
 
     asyncio.run(go())
 
@@ -603,10 +627,13 @@ def test_sender_hints_inside_hermes(tmp_path: Path) -> None:
     launcher.chmod(0o755)
     env = {k: v for k, v in os.environ.items() if k not in ("AOD_THREAD_ID", "TMUX", "TMUX_PANE", "AOD_HARNESS",
                                                             "CODEX_THREAD_ID")}  # fmt: skip
-    env.update(PYTHONPATH=str(backend), HERMES_SESSION_ID="local-feed")
+    # AOD_THREAD_ID / TMUX_PANE in a Hermes tool env were inherited by the gateway from some
+    # other terminal: they must not decide the sender.
+    env.update(PYTHONPATH=str(backend), HERMES_SESSION_ID="local-feed", AOD_THREAD_ID="someone-else")
     out = subprocess.run([str(launcher)], capture_output=True, text=True, env=env, cwd=backend, timeout=30)
     hints = json.loads(out.stdout.strip().splitlines()[-1])
     assert hints["from_harness"] == "hermes" and hints["from_session_id"] == "local-feed"
+    assert hints["from_thread_id"] is None
     # MCP servers get a filtered env (no HERMES_SESSION_ID): the ancestry alone still names Hermes
     env.pop("HERMES_SESSION_ID")
     out = subprocess.run([str(launcher)], capture_output=True, text=True, env=env, cwd=backend, timeout=30)

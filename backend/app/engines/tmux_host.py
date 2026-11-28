@@ -510,6 +510,9 @@ class TmuxHostedEngine(SessionEngine):
         shared_terminal=True, permission_prompts=False, token_streaming=False, list_sessions=True
     )
     hosted_tmux = True
+    # Export AOD_THREAD_ID into the pane. Off for harnesses whose tools run in a shared daemon
+    # that could inherit it from the first pane (Hermes's gateway).
+    thread_env = True
     tui_names: tuple[str, ...] = ()
     prompt_chars: tuple[str, ...] = ("❯",)
 
@@ -666,7 +669,8 @@ class TmuxHostedEngine(SessionEngine):
         command = f'{shlex.join(argv)}; exec "${{SHELL:-/bin/sh}}"'
         env_args: list[str] = []
         # AOD_THREAD_ID lets `shared-brain send`/`whoami` inside the agent identify its thread.
-        for k, v in {**self.launch_env(), "AOD_THREAD_ID": session.thread_id}.items():
+        thread_env = {"AOD_THREAD_ID": session.thread_id} if self.thread_env else {}
+        for k, v in {**self.launch_env(), **thread_env}.items():
             env_args += ["-e", f"{k}={v}"]
         panes = await list_panes()
         pane = self._managed_pane(session, panes)

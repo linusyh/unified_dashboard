@@ -261,8 +261,12 @@ class HermesTmuxEngine(TmuxHostedEngine):
     harness_id = "hermes"
     tui_names = ("hermes",)
     prompt_chars = (PROMPT,)
+    thread_env = False  # tools run in the gateway, which may inherit the first pane's env
     startup_grace = 15.0  # loading + attaching to the gateway takes a few seconds
     idle_grace = 2.0
+    # prompt_toolkit erases the box + footer for a frame or two while it prints output above;
+    # only a box that stays gone this long is a dialog (a real dialog keeps it hidden).
+    box_gone_grace = 2.5
 
     def __init__(self, home: Path | None = None, binary: list[str] | None = None) -> None:
         super().__init__()
@@ -273,7 +277,7 @@ class HermesTmuxEngine(TmuxHostedEngine):
             self.extra_env["HERMES_HOME"] = str(home)
         elif env_home:
             self.extra_env["HERMES_HOME"] = env_home
-        self._submitted_with: dict[str, str] = {}
+        self._last_box: dict[str, tuple[float, str]] = {}  # pane id -> (seen at, idle|busy|waiting)
 
     @property
     def home(self) -> Path:
@@ -355,8 +359,15 @@ class HermesTmuxEngine(TmuxHostedEngine):
         ansi = ansi or ""
         box = parse_hermes_box(ansi)
         pane_state = hermes_pane_state(ansi, box)
-        young = time.monotonic() - host.started_at < self.startup_grace
+        now = time.monotonic()
+        young = now - host.started_at < self.startup_grace
         summary = ""
+        last = self._last_box.get(host.pane_id)
+        if pane_state != "none":
+            self._last_box[host.pane_id] = (now, pane_state)
+        if pane_state == "none" and last is not None and now - last[0] < self.box_gone_grace:
+            # transient redraw: keep the last state, but nothing can be pasted right now
+            return HostedStatus(state=last[1], provider_session_id=host.provider_session_id, can_paste=False)
         if pane_state == "none":
             state = "starting" if young else "waiting"
             if state == "waiting":

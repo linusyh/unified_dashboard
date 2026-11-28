@@ -151,8 +151,14 @@ def sender_hints(explicit_thread: str | None = None) -> dict[str, Any]:
     """Who is calling: an explicit --from, $AOD_THREAD_ID (hosted TUIs), the tmux session tag,
     and otherwise the harness from our process ancestry + cwd so the backend can match the
     thread that is mid-turn right now."""
-    thread = explicit_thread or os.environ.get("AOD_THREAD_ID") or _tmux_thread_tag()
     harness, harness_pid = _harness_from_ancestry()
+    if harness == "hermes" or os.environ.get("HERMES_SESSION_ID"):
+        # Hermes runs tools and MCP servers in its gateway daemon, which serves every session and
+        # inherited AOD_THREAD_ID / TMUX_PANE from whichever terminal happened to start it: only
+        # HERMES_SESSION_ID (bound per tool call) identifies the calling session.
+        thread = explicit_thread
+    else:
+        thread = explicit_thread or os.environ.get("AOD_THREAD_ID") or _tmux_thread_tag()
     # Sandboxed tool shells (Codex) may hide the parent processes; trust the CLI's own env marker.
     if harness is None and os.environ.get("CODEX_THREAD_ID"):
         harness = "codex"
