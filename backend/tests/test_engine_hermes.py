@@ -588,3 +588,112 @@ def test_transcript_sync_and_split_model(tmp_path: Path, monkeypatch) -> None:
     assert hstore.split_model("openrouter:google/gemini") == ("openrouter", "google/gemini")
     assert hstore.split_model("deepseek/deepseek-chat:free") == (None, "deepseek/deepseek-chat:free")
     assert hstore.split_model("deepseek-chat") == (None, "deepseek-chat")
+
+
+# ----------------------------------------------------------------------------------------
+# agent messaging identity, MCP registration, skill sync
+# ----------------------------------------------------------------------------------------
+def test_sender_hints_inside_hermes(tmp_path: Path) -> None:
+    """A tool subprocess of Hermes: an ancestor process named `hermes` (the launcher renames
+    itself) plus the HERMES_SESSION_ID Hermes binds into tool environments."""
+    backend = Path(__file__).resolve().parents[1]
+    probe = "import json; from app.agent_client import sender_hints; print(json.dumps(sender_hints()))"
+    launcher = tmp_path / "hermes"  # comm of a script process = its file name
+    launcher.write_text(f'#!/bin/sh\n"{sys.executable}" -c "{probe}"\n')
+    launcher.chmod(0o755)
+    env = {k: v for k, v in os.environ.items() if k not in ("AOD_THREAD_ID", "TMUX", "TMUX_PANE", "AOD_HARNESS",
+                                                            "CODEX_THREAD_ID")}  # fmt: skip
+    env.update(PYTHONPATH=str(backend), HERMES_SESSION_ID="local-feed")
+    out = subprocess.run([str(launcher)], capture_output=True, text=True, env=env, cwd=backend, timeout=30)
+    hints = json.loads(out.stdout.strip().splitlines()[-1])
+    assert hints["from_harness"] == "hermes" and hints["from_session_id"] == "local-feed"
+    # MCP servers get a filtered env (no HERMES_SESSION_ID): the ancestry alone still names Hermes
+    env.pop("HERMES_SESSION_ID")
+    out = subprocess.run([str(launcher)], capture_output=True, text=True, env=env, cwd=backend, timeout=30)
+    hints = json.loads(out.stdout.strip().splitlines()[-1])
+    assert hints["from_harness"] == "hermes" and hints["from_session_id"] is None
+
+
+def test_whoami_resolves_hermes_session(tmp_path: Path) -> None:
+    from fastapi.testclient import TestClient
+
+    from app.main import app
+    from app.services.chat_store import chat_store
+
+    with TestClient(app) as c:
+        t = c.post("/api/chat/threads", json={"harness_id": "hermes", "workspace_path": str(tmp_path),
+                                              "engine": "live"}).json()["thread"]  # fmt: skip
+        chat_store.update_thread(t["id"], provider_session_id="local-whoami-1")
+        data = c.post(
+            "/api/agents/whoami",
+            json={"to_thread_id": "", "body": "", "from_harness": "hermes", "from_session_id": "local-whoami-1"},
+        ).json()
+        assert data["thread"]["thread_id"] == t["id"] and data["harness_id"] == "hermes"
+        assert c.get("/api/chat/engines").json()["engines"]["hermes"]["hosted_tmux"] is True
+        assert c.delete(f"/api/chat/threads/{t['id']}").status_code == 200
+
+
+def test_register_mcp_hermes_without_cli_keeps_config(tmp_path: Path, monkeypatch) -> None:
+    from app.services import brain_svc
+
+    monkeypatch.setattr(brain_svc, "_hermes_cli", lambda: None)
+    hdir = tmp_path / ".hermes"
+    monkeypatch.setenv("HERMES_HOME", str(hdir))
+    svc = brain_svc.BrainService(brain_dir=tmp_path / "brain", home_dir=tmp_path)
+    cfg = hdir / "config.yaml"
+    hdir.mkdir()
+    original = "# my settings\nmodel:\n  default: deepseek-chat   # keep me\nmcp_servers:\n    other:\n        command: npx\n"
+    cfg.write_text(original)
+    status = {h["id"]: h for h in svc.get_mcp_status()["harnesses"]}
+    assert status["hermes"]["registered"] is False and status["hermes"]["config_path"] == str(cfg)
+    assert svc.register_mcp("hermes")["config_path"] == str(cfg)
+    text = cfg.read_text()
+    assert text.startswith("# my settings\nmodel:\n  default: deepseek-chat   # keep me\nmcp_servers:\n")
+    import yaml
+
+    data = yaml.safe_load(text)
+    assert set(data["mcp_servers"]) == {"other", "shared-brain"}
+    entry = data["mcp_servers"]["shared-brain"]
+    assert entry["args"] == ["-m", "app.mcp_server"] and "AOD_DATA_DIR" in entry["env"]
+    assert {h["id"]: h for h in svc.get_mcp_status()["harnesses"]}["hermes"]["registered"] is True
+    svc.register_mcp("hermes")  # idempotent
+    assert cfg.read_text() == text
+    # no mcp_servers key at all / empty file
+    cfg.write_text("model:\n  default: x\n")
+    svc.register_mcp("hermes")
+    assert "shared-brain" in yaml.safe_load(cfg.read_text())["mcp_servers"]
+    cfg.write_text("")
+    svc.register_mcp("hermes")
+    assert "shared-brain" in yaml.safe_load(cfg.read_text())["mcp_servers"]
+
+
+def test_register_mcp_hermes_delegates_to_cli(tmp_path: Path, monkeypatch) -> None:
+    from app.services import brain_svc
+
+    log = tmp_path / "args.json"
+    fake = tmp_path / "hermes"
+    fake.write_text(f"#!{sys.executable}\nimport json, os, sys\n"
+                    f"json.dump({{'argv': sys.argv[1:], 'home': os.environ['HERMES_HOME']}}, open({str(log)!r}, 'w'))\n")  # fmt: skip
+    fake.chmod(0o755)
+    monkeypatch.setattr(brain_svc, "_hermes_cli", lambda: str(fake))
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hh"))
+    svc = brain_svc.BrainService(brain_dir=tmp_path / "brain", home_dir=tmp_path)
+    svc.register_mcp("hermes")
+    got = json.loads(log.read_text())
+    assert got["home"] == str(tmp_path / "hh")
+    assert got["argv"][:3] == ["config", "set", "mcp_servers.shared-brain"]
+    assert json.loads(got["argv"][3])["args"] == ["-m", "app.mcp_server"]
+
+
+def test_skill_sync_links_into_hermes_skills(tmp_path: Path, monkeypatch) -> None:
+    from app.services import brain_svc
+
+    hdir = tmp_path / "hh"
+    monkeypatch.setenv("HERMES_HOME", str(hdir))
+    svc = brain_svc.BrainService(brain_dir=tmp_path / "brain", home_dir=tmp_path / "home")
+    sk = svc.upsert_skill(slug="hermes-check", name="Hermes check", description="d", body="b")
+    assert "hermes" in sk["targets"] and sk["sync_status"]["hermes"] == "synced"
+    link = hdir / "skills" / "hermes-check"
+    assert link.is_symlink() and (link / "SKILL.md").read_text().startswith("---")
+    svc.delete_skill("hermes-check")
+    assert not link.exists()

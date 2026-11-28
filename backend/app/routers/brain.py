@@ -34,7 +34,7 @@ class UpsertSkillRequest(BaseModel):
     description: str
     body: str
     enabled: bool = True
-    targets: list[str] = ["antigravity", "claude", "codex", "opencode"]
+    targets: list[str] = ["antigravity", "claude", "codex", "opencode", "hermes"]
 
 
 class ImportSessionRequest(BaseModel):
