@@ -9,6 +9,8 @@ from typing import Any
 
 from app.config import settings
 
+VALID_ENGINES = ("legacy", "live")
+
 
 class ChatStore:
     """SQLite-backed canonical thread & message store (Phase 2 Unified Chat -> Phase 3 Shared Brain)."""
@@ -87,6 +89,9 @@ class ChatStore:
             conn.execute("ALTER TABLE threads ADD COLUMN forked_from_thread_id TEXT")
         if "forked_from_message_id" not in cols:
             conn.execute("ALTER TABLE threads ADD COLUMN forked_from_message_id TEXT")
+        if "engine" not in cols:
+            # 'legacy' = per-turn headless CLI runs; 'live' = app.engines single-writer engine
+            conn.execute("ALTER TABLE threads ADD COLUMN engine TEXT NOT NULL DEFAULT 'legacy'")
         conn.commit()
 
     def recover_stale_runs(self) -> int:
@@ -113,6 +118,7 @@ class ChatStore:
             "provider_session_id": row["provider_session_id"],
             "forked_from_thread_id": row["forked_from_thread_id"] if "forked_from_thread_id" in keys else None,
             "forked_from_message_id": row["forked_from_message_id"] if "forked_from_message_id" in keys else None,
+            "engine": (row["engine"] if "engine" in keys else None) or "legacy",
             "status": row["status"],
             "total_cost_usd": row["total_cost_usd"],
             "input_tokens": row["input_tokens"],
@@ -171,9 +177,11 @@ class ChatStore:
         provider_session_id: str | None = None,
         forked_from_thread_id: str | None = None,
         forked_from_message_id: str | None = None,
+        engine: str = "legacy",
     ) -> dict[str, Any]:
         now = time.time()
         thread_id = uuid.uuid4().hex[:12]
+        clean_engine = engine if engine in VALID_ENGINES else "legacy"
         cwd = workspace_path or settings.default_cwd
         if not Path(cwd).is_dir():
             cwd = settings.default_cwd
@@ -189,8 +197,8 @@ class ChatStore:
                 INSERT INTO threads (
                     id, harness_id, title, workspace_path, model, effort, permission_mode,
                     archived, provider_session_id, forked_from_thread_id, forked_from_message_id,
-                    status, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, 'idle', ?, ?)
+                    engine, status, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, 'idle', ?, ?)
                 """,
                 (
                     thread_id,
@@ -203,6 +211,7 @@ class ChatStore:
                     provider_session_id,
                     forked_from_thread_id,
                     forked_from_message_id,
+                    clean_engine,
                     now,
                     now,
                 ),
@@ -255,6 +264,7 @@ class ChatStore:
             provider_session_id=None,
             forked_from_thread_id=source_thread_id,
             forked_from_message_id=last_src_msg_id,
+            engine=source.get("engine") or "legacy",
         )
         copied = self.replace_messages(new_thread["id"], sliced) if sliced else []
         new_thread["messages"] = copied
@@ -284,6 +294,7 @@ class ChatStore:
         archived: bool | None = None,
         provider_session_id: str | None = None,
         status: str | None = None,
+        engine: str | None = None,
         add_cost_usd: float = 0.0,
         add_input_tokens: int = 0,
         add_output_tokens: int = 0,
@@ -314,6 +325,7 @@ class ChatStore:
             new_archived = int(archived) if archived is not None else int(existing["archived"] or 0)
             new_sid = provider_session_id if provider_session_id is not None else existing["provider_session_id"]
             new_status = status if status is not None else existing["status"]
+            new_engine = engine if engine in VALID_ENGINES else existing["engine"]
             new_cost = (existing["total_cost_usd"] or 0.0) + add_cost_usd
             new_in = (existing["input_tokens"] or 0) + add_input_tokens
             new_out = (existing["output_tokens"] or 0) + add_output_tokens
@@ -322,7 +334,7 @@ class ChatStore:
                 """
                 UPDATE threads
                 SET title = ?, model = ?, effort = ?, permission_mode = ?, archived = ?,
-                    provider_session_id = ?, status = ?,
+                    provider_session_id = ?, status = ?, engine = ?,
                     total_cost_usd = ?, input_tokens = ?, output_tokens = ?,
                     updated_at = ?
                 WHERE id = ?
@@ -335,6 +347,7 @@ class ChatStore:
                     new_archived,
                     new_sid,
                     new_status,
+                    new_engine,
                     new_cost,
                     new_in,
                     new_out,
@@ -411,6 +424,16 @@ class ChatStore:
                 ),
             )
             conn.commit()
+
+    def find_thread_by_session(self, harness_id: str, provider_session_id: str) -> dict[str, Any] | None:
+        """The (non-forked) thread already bound to a harness session, if any."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT id FROM threads WHERE harness_id = ? AND provider_session_id = ? "
+                "ORDER BY forked_from_thread_id IS NOT NULL, created_at ASC LIMIT 1",
+                (harness_id, provider_session_id),
+            ).fetchone()
+        return self.get_thread(row["id"]) if row else None
 
     def replace_messages(self, thread_id: str, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Replace stored messages with authoritative synced transcript messages."""
