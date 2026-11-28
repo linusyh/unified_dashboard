@@ -71,12 +71,11 @@ class ForkThreadRequest(BaseModel):
     title: str | None = None
 
 
-def _sync_thread_from_native(thread: dict[str, Any]) -> dict[str, Any]:
-    """Hydrate missing or terminal-originated turns from the harness's native transcript file."""
+def _overlay_active_run(thread: dict[str, Any]) -> dict[str, Any]:
+    """Overlay live in-memory streaming state without any disk/subprocess I/O."""
     thread_id = thread["id"]
-    if thread_id in _active_runs:
-        # Overlay live in-memory streaming buffer onto the assistant message
-        run = _active_runs[thread_id]
+    run = _active_runs.get(thread_id)
+    if run is not None:
         for m in thread.get("messages") or []:
             if m["id"] == run.assistant_msg_id:
                 m["content"] = "".join(run.content_parts)
@@ -84,7 +83,14 @@ def _sync_thread_from_native(thread: dict[str, Any]) -> dict[str, Any]:
                 m["tool_events"] = list(run.tool_events)
                 m["status"] = "streaming"
         thread["status"] = "running"
-        return thread
+    return thread
+
+
+def _sync_thread_from_native(thread: dict[str, Any]) -> dict[str, Any]:
+    """Hydrate missing or terminal-originated turns from the harness's native transcript file."""
+    thread_id = thread["id"]
+    if thread_id in _active_runs:
+        return _overlay_active_run(thread)
 
     # Forked threads carry copied ancestor turns from SQLite before their own provider session began.
     # Avoid replacing them with a shorter native transcript from only the post-fork turns.
@@ -393,11 +399,14 @@ async def create_thread(req: CreateThreadRequest) -> dict:
 
 
 @router.get("/api/chat/threads/{thread_id}")
-async def get_thread(thread_id: str) -> dict:
+async def get_thread(thread_id: str, sync: bool = False) -> dict:
     thread = chat_store.get_thread(thread_id)
     if thread is None:
         raise HTTPException(status_code=404, detail="Thread not found")
-    thread = _sync_thread_from_native(thread)
+    if sync:
+        thread = await asyncio.to_thread(_sync_thread_from_native, thread)
+    else:
+        thread = _overlay_active_run(thread)
     return {"thread": thread}
 
 
@@ -406,7 +415,7 @@ async def sync_thread(thread_id: str) -> dict:
     thread = chat_store.get_thread(thread_id)
     if thread is None:
         raise HTTPException(status_code=404, detail="Thread not found")
-    thread = _sync_thread_from_native(thread)
+    thread = await asyncio.to_thread(_sync_thread_from_native, thread)
     return {"thread": thread}
 
 

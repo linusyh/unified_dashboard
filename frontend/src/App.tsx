@@ -214,11 +214,14 @@ export default function App() {
     }
   }
 
-  const attachSession = (name: string) => {
-    refreshSessions()
-    setActiveSession(name)
-    setActiveTab('terminal')
-  }
+  const attachSession = useCallback(
+    (name: string) => {
+      refreshSessions()
+      setActiveSession(name)
+      setActiveTab('terminal')
+    },
+    [refreshSessions],
+  )
 
   const handleCreateComment = async (target: DomTargetInfo, body: string) => {
     const setName = activeCommentSet?.name ?? 'default'

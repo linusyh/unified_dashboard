@@ -132,8 +132,8 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify(payload),
     }),
-  getChatThread: (threadId: string) =>
-    fetchJson<{ thread: ChatThread }>(`/api/chat/threads/${encodeURIComponent(threadId)}`),
+  getChatThread: (threadId: string, signal?: AbortSignal) =>
+    fetchJson<{ thread: ChatThread }>(`/api/chat/threads/${encodeURIComponent(threadId)}`, { signal }),
   syncChatThread: (threadId: string) =>
     fetchJson<{ thread: ChatThread }>(`/api/chat/threads/${encodeURIComponent(threadId)}/sync`, {
       method: 'POST',

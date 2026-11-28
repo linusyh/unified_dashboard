@@ -30,7 +30,7 @@ import {
   X,
   XCircle,
 } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { memo, useEffect, useRef, useState } from 'react'
 import { api, wsUrl } from '../api/client'
 import type { ChatMessage, ChatModelOption, ChatThread, ChatToolEvent, HarnessStatus } from '../types/api'
 import { MarkdownMessage } from './MarkdownMessage'
@@ -118,7 +118,7 @@ function MessageContent({ content, role }: { content: string; role: 'user' | 'as
   return <MarkdownMessage content={content} />
 }
 
-export function ChatView({
+export const ChatView = memo(function ChatView({
   harnesses,
   threads,
   activeThreadId,
@@ -226,8 +226,19 @@ export function ChatView({
 
   const wsRef = useRef<WebSocket | null>(null)
   const endRef = useRef<HTMLDivElement | null>(null)
+  const threadCacheRef = useRef<Map<string, ChatThread>>(new Map())
+  const threadsRef = useRef(threads)
+  threadsRef.current = threads
   const refreshThreadsRef = useRef(onRefreshThreads)
   refreshThreadsRef.current = onRefreshThreads
+  const [loadingThread, setLoadingThread] = useState(false)
+
+  // Keep local thread cache updated as streaming messages arrive
+  useEffect(() => {
+    if (thread && activeThreadId === thread.id) {
+      threadCacheRef.current.set(thread.id, { ...thread, messages })
+    }
+  }, [thread, messages, activeThreadId])
 
   useEffect(() => {
     if (!activeThreadId) {
@@ -235,30 +246,58 @@ export function ChatView({
       setMessages([])
       setRunning(false)
       setWsReady(false)
+      setLoadingThread(false)
       return
     }
 
     let cancelled = false
+    const controller = new AbortController()
     setError(null)
+    setOpenMenu(null)
+
+    // Immediately switch header & cached messages (0 ms perceived latency)
+    const cached = threadCacheRef.current.get(activeThreadId)
+    if (cached) {
+      setThread(cached)
+      setMessages(cached.messages ?? [])
+      setRunning(cached.status === 'running')
+      setLoadingThread(false)
+    } else {
+      const meta = threadsRef.current.find((t) => t.id === activeThreadId) ?? null
+      setThread(meta)
+      setMessages([])
+      setRunning(meta?.status === 'running')
+      setLoadingThread(true)
+    }
 
     api
-      .getChatThread(activeThreadId)
+      .getChatThread(activeThreadId, controller.signal)
       .then((res) => {
         if (cancelled) return
+        threadCacheRef.current.set(activeThreadId, res.thread)
         setThread(res.thread)
         setMessages(res.thread.messages ?? [])
         setRunning(res.thread.status === 'running')
+        setLoadingThread(false)
+        requestAnimationFrame(() => endRef.current?.scrollIntoView({ behavior: 'auto' }))
       })
       .catch((err) => {
-        if (!cancelled) setError(err instanceof Error ? err.message : String(err))
+        if (cancelled || (err instanceof DOMException && err.name === 'AbortError')) return
+        setLoadingThread(false)
+        setError(err instanceof Error ? err.message : String(err))
       })
 
     const socket = new WebSocket(wsUrl(`/ws/chat/${encodeURIComponent(activeThreadId)}`))
     wsRef.current = socket
-    socket.onopen = () => setWsReady(true)
-    socket.onclose = () => setWsReady(false)
+    socket.onopen = () => {
+      if (!cancelled) setWsReady(true)
+    }
+    socket.onclose = () => {
+      if (!cancelled) setWsReady(false)
+    }
 
     socket.onmessage = (evt) => {
+      if (cancelled) return
       try {
         const data = JSON.parse(String(evt.data))
         if (data.type === 'turn_started') {
@@ -325,8 +364,11 @@ export function ChatView({
 
     return () => {
       cancelled = true
+      controller.abort()
       socket.close()
-      wsRef.current = null
+      if (wsRef.current === socket) {
+        wsRef.current = null
+      }
     }
   }, [activeThreadId])
 
@@ -347,8 +389,10 @@ export function ChatView({
   }
 
   useEffect(() => {
-    endRef.current?.scrollIntoView({ behavior: 'smooth' })
-  }, [messages])
+    if (running) {
+      endRef.current?.scrollIntoView({ behavior: 'auto' })
+    }
+  }, [messages, running])
 
   const handleCreateThread = async () => {
     setCreating(true)
@@ -629,24 +673,30 @@ export function ChatView({
             return (
               <div
                 key={t.id}
-                draggable={!isRenamingThis}
-                onDragStart={(e) => {
-                  e.dataTransfer.setData('text/aod-thread-id', t.id)
-                  e.dataTransfer.effectAllowed = 'copy'
-                }}
                 onClick={() => {
                   if (isRenamingThis) return
                   onSelectThread(t.id)
                   setShowMobileList(false)
                 }}
-                title="Click to open · Drag onto another chat to hand off context"
-                className={`group flex items-start justify-between gap-1.5 rounded-lg p-2.5 cursor-pointer border transition-colors ${
+                title="Click to open · Drag the grip handle onto another chat to hand off context"
+                className={`group flex items-start justify-between gap-1.5 rounded-lg p-2.5 cursor-pointer border transition-colors select-none ${
                   active
                     ? 'bg-cyan-500/10 border-cyan-500/30'
                     : 'bg-transparent border-transparent hover:bg-slate-800/50'
                 }`}
               >
-                <GripVertical className="h-3.5 w-3.5 text-slate-600 group-hover:text-slate-400 mt-1 shrink-0 cursor-grab" />
+                <div
+                  draggable={!isRenamingThis}
+                  onClick={(e) => e.stopPropagation()}
+                  onDragStart={(e) => {
+                    e.dataTransfer.setData('text/aod-thread-id', t.id)
+                    e.dataTransfer.effectAllowed = 'copy'
+                  }}
+                  title="Drag onto another chat to attach context"
+                  className="mt-1 shrink-0 cursor-grab active:cursor-grabbing text-slate-600 hover:text-cyan-400"
+                >
+                  <GripVertical className="h-3.5 w-3.5" />
+                </div>
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-1.5">
                     <span
@@ -953,6 +1003,11 @@ export function ChatView({
                 <MessageSquarePlus className="h-4 w-4" />
                 Start a New Chat
               </button>
+            </div>
+          ) : loadingThread ? (
+            <div className="h-full flex items-center justify-center gap-2 text-xs text-slate-400">
+              <Loader2 className="h-4 w-4 animate-spin text-cyan-400" />
+              Loading messages...
             </div>
           ) : messages.length === 0 ? (
             <div className="h-full flex flex-col items-center justify-center text-center gap-2 text-slate-400 p-6">
@@ -1405,4 +1460,4 @@ export function ChatView({
       </div>
     </div>
   )
-}
+})

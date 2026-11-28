@@ -1,7 +1,7 @@
 import 'katex/dist/katex.min.css'
 import { Check, Copy } from 'lucide-react'
-import { useState } from 'react'
-import ReactMarkdown from 'react-markdown'
+import { memo, useMemo, useState } from 'react'
+import ReactMarkdown, { type Components } from 'react-markdown'
 import rehypeKatex from 'rehype-katex'
 import remarkGfm from 'remark-gfm'
 import remarkMath from 'remark-math'
@@ -52,81 +52,79 @@ function CodeBlock({ language, code }: { language: string; code: string }) {
   )
 }
 
-export function MarkdownMessage({ content }: { content: string }) {
-  const prepared = normalizeMathDelimiters(content)
+const REMARK_PLUGINS = [remarkGfm, remarkMath]
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const REHYPE_PLUGINS: any[] = [[rehypeKatex, { strict: false, throwOnError: false }]]
+
+const MD_COMPONENTS: Components = {
+  h1: ({ children }) => (
+    <h1 className="text-lg font-semibold text-slate-100 mt-3 mb-1.5 pb-1 border-b border-slate-800">
+      {children}
+    </h1>
+  ),
+  h2: ({ children }) => <h2 className="text-base font-semibold text-slate-100 mt-3 mb-1.5">{children}</h2>,
+  h3: ({ children }) => <h3 className="text-sm font-semibold text-slate-100 mt-2.5 mb-1">{children}</h3>,
+  h4: ({ children }) => (
+    <h4 className="text-xs font-semibold uppercase tracking-wide text-slate-300 mt-2 mb-1">{children}</h4>
+  ),
+  p: ({ children }) => <p className="leading-relaxed">{children}</p>,
+  ul: ({ children }) => <ul className="list-disc pl-5 space-y-1">{children}</ul>,
+  ol: ({ children }) => <ol className="list-decimal pl-5 space-y-1">{children}</ol>,
+  li: ({ children }) => <li className="leading-relaxed">{children}</li>,
+  blockquote: ({ children }) => (
+    <blockquote className="border-l-2 border-cyan-500/60 pl-3 py-0.5 text-slate-300 italic bg-slate-950/40 rounded-r">
+      {children}
+    </blockquote>
+  ),
+  hr: () => <hr className="border-slate-800 my-3" />,
+  a: ({ href, children }) => (
+    <a
+      href={href}
+      target="_blank"
+      rel="noreferrer"
+      className="text-cyan-400 hover:underline underline-offset-2"
+    >
+      {children}
+    </a>
+  ),
+  table: ({ children }) => (
+    <div className="my-2.5 overflow-x-auto rounded-lg border border-slate-800">
+      <table className="w-full text-xs border-collapse">{children}</table>
+    </div>
+  ),
+  thead: ({ children }) => <thead className="bg-slate-950/70 text-slate-300">{children}</thead>,
+  th: ({ children }) => (
+    <th className="px-3 py-2 text-left font-semibold border-b border-slate-800">{children}</th>
+  ),
+  td: ({ children }) => <td className="px-3 py-2 border-t border-slate-800/70 text-slate-200">{children}</td>,
+  pre: ({ children }) => <>{children}</>,
+  code: ({ className, children }) => {
+    const raw = String(children ?? '')
+    const match = /language-([^\s]+)/.exec(className || '')
+    const isBlock = Boolean(match) || raw.includes('\n')
+    if (isBlock) {
+      return <CodeBlock language={match?.[1] ?? ''} code={raw.replace(/\n$/, '')} />
+    }
+    return (
+      <code className="rounded bg-slate-800/80 border border-slate-700/60 px-1.5 py-0.5 font-mono text-[12px] text-cyan-300">
+        {children}
+      </code>
+    )
+  },
+}
+
+export const MarkdownMessage = memo(function MarkdownMessage({ content }: { content: string }) {
+  const prepared = useMemo(() => normalizeMathDelimiters(content), [content])
 
   return (
     <div className="md-body text-sm leading-relaxed text-slate-100 space-y-2.5 break-words">
       <ReactMarkdown
-        remarkPlugins={[remarkGfm, remarkMath]}
-        rehypePlugins={[[rehypeKatex, { strict: false, throwOnError: false }]]}
-        components={{
-          h1: ({ children }) => (
-            <h1 className="text-lg font-semibold text-slate-100 mt-3 mb-1.5 pb-1 border-b border-slate-800">
-              {children}
-            </h1>
-          ),
-          h2: ({ children }) => (
-            <h2 className="text-base font-semibold text-slate-100 mt-3 mb-1.5">{children}</h2>
-          ),
-          h3: ({ children }) => (
-            <h3 className="text-sm font-semibold text-slate-100 mt-2.5 mb-1">{children}</h3>
-          ),
-          h4: ({ children }) => (
-            <h4 className="text-xs font-semibold uppercase tracking-wide text-slate-300 mt-2 mb-1">
-              {children}
-            </h4>
-          ),
-          p: ({ children }) => <p className="leading-relaxed">{children}</p>,
-          ul: ({ children }) => <ul className="list-disc pl-5 space-y-1">{children}</ul>,
-          ol: ({ children }) => <ol className="list-decimal pl-5 space-y-1">{children}</ol>,
-          li: ({ children }) => <li className="leading-relaxed">{children}</li>,
-          blockquote: ({ children }) => (
-            <blockquote className="border-l-2 border-cyan-500/60 pl-3 py-0.5 text-slate-300 italic bg-slate-950/40 rounded-r">
-              {children}
-            </blockquote>
-          ),
-          hr: () => <hr className="border-slate-800 my-3" />,
-          a: ({ href, children }) => (
-            <a
-              href={href}
-              target="_blank"
-              rel="noreferrer"
-              className="text-cyan-400 hover:underline underline-offset-2"
-            >
-              {children}
-            </a>
-          ),
-          table: ({ children }) => (
-            <div className="my-2.5 overflow-x-auto rounded-lg border border-slate-800">
-              <table className="w-full text-xs border-collapse">{children}</table>
-            </div>
-          ),
-          thead: ({ children }) => <thead className="bg-slate-950/70 text-slate-300">{children}</thead>,
-          th: ({ children }) => (
-            <th className="px-3 py-2 text-left font-semibold border-b border-slate-800">{children}</th>
-          ),
-          td: ({ children }) => (
-            <td className="px-3 py-2 border-t border-slate-800/70 text-slate-200">{children}</td>
-          ),
-          pre: ({ children }) => <>{children}</>,
-          code: ({ className, children }) => {
-            const raw = String(children ?? '')
-            const match = /language-([^\s]+)/.exec(className || '')
-            const isBlock = Boolean(match) || raw.includes('\n')
-            if (isBlock) {
-              return <CodeBlock language={match?.[1] ?? ''} code={raw.replace(/\n$/, '')} />
-            }
-            return (
-              <code className="rounded bg-slate-800/80 border border-slate-700/60 px-1.5 py-0.5 font-mono text-[12px] text-cyan-300">
-                {children}
-              </code>
-            )
-          },
-        }}
+        remarkPlugins={REMARK_PLUGINS}
+        rehypePlugins={REHYPE_PLUGINS}
+        components={MD_COMPONENTS}
       >
         {prepared}
       </ReactMarkdown>
     </div>
   )
-}
+})
