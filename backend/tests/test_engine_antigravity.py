@@ -483,9 +483,13 @@ def test_terminal_command() -> None:
 def test_registry_exposes_engine() -> None:
     from app.engines import get_engine
 
+    from app.engines.antigravity_tmux import AntigravityTmuxEngine
+
+    # `live` antigravity threads now run the agy TUI hosted in tmux (antigravity.py keeps
+    # the ACP engine and the transcript/listing helpers).
     eng = get_engine("antigravity")
-    assert isinstance(eng, AntigravityEngine)
-    assert eng.capabilities.shared_terminal is False and eng.capabilities.permission_prompts
+    assert isinstance(eng, AntigravityTmuxEngine)
+    assert eng.capabilities.shared_terminal is True and not eng.capabilities.permission_prompts
 
 
 # ----- live: drives the real `agy acp` (costs subscription usage) ---------------------------

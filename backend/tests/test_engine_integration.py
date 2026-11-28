@@ -334,4 +334,5 @@ def test_engines_endpoint_reports_capabilities(fake_engine):
         "permission_prompts": True,
         "token_streaming": True,
         "list_sessions": True,
+        "hosted_tmux": False,
     }

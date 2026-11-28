@@ -336,6 +336,18 @@ def load_claude_history(session_id: str, claude_home: Path | None = None) -> lis
         ts = _parse_ts(rec.get("timestamp"), base_ts + idx * 0.001)
         msg = rec.get("message") or {}
         content = msg.get("content")
+        if rtype == "attachment":
+            # A message the user queued while the TUI was busy, absorbed mid-turn.
+            att = rec.get("attachment") or {}
+            prompt = str(att.get("prompt") or "").strip()
+            if (
+                att.get("type") == "queued_command"
+                and att.get("commandMode", "prompt") == "prompt"
+                and prompt
+                and not prompt.startswith(_NON_PROMPT_PREFIXES)
+            ):
+                messages.append(_message("user", prompt, ts))
+            continue
         if rtype == "user":
             texts: list[str] = []
             if isinstance(content, str):
