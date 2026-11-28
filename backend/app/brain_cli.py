@@ -189,6 +189,108 @@ def _cmd_save_memory(args: argparse.Namespace) -> int:
     return 0
 
 
+# ----------------------------------------------------------------------------- agent messaging
+
+
+def _print_agent_msg(m: dict[str, Any]) -> None:
+    print(f"{m['id']}  status={m['status']}  to={m['to_thread_id']}  from={m.get('from_thread_id') or '?'}  hop={m['hop']}")
+    if m.get("error"):
+        print(f"  note: {m['error']}")
+    if m.get("reply_text"):
+        print("--- reply ---")
+        print(m["reply_text"])
+
+
+def _cmd_agents(args: argparse.Namespace) -> int:
+    from app.agent_client import request
+
+    data = request("GET", "/api/agents" + ("?accepting_only=true" if not args.all else ""))
+    if args.json:
+        _print_json(data)
+        return 0
+    rows = data["agents"]
+    if not rows:
+        print("No threads accept agent messages yet." if not args.all else "No threads.")
+        print("(The user enables 'Accept agent messages' per thread in Unified Chat. Use --all to list every thread.)")
+        return 0
+    for a in rows:
+        flags = [a["harness_id"], "busy" if a["busy"] else "idle"]
+        if args.all:
+            flags.append("accepts" if a["accept_agent_messages"] else "closed")
+        print(f"- {a['thread_id']}  [{', '.join(flags)}]  {a['title']}  (cwd={a['workspace_path']})")
+    return 0
+
+
+def _cmd_whoami(args: argparse.Namespace) -> int:
+    from app.agent_client import request, sender_hints
+
+    hints = sender_hints(args.from_thread)
+    data = request("POST", "/api/agents/whoami", {"to_thread_id": "", "body": "", **hints})
+    if args.json:
+        _print_json({"hints": hints, **data})
+        return 0
+    t = data.get("thread")
+    if t:
+        print(f"You are thread {t['thread_id']} ({t['harness_id']} · {t['title']}).")
+    else:
+        print(f"Thread not identified (harness guess: {data.get('harness_id') or 'unknown'}). Pass --from <thread_id> when sending.")
+    return 0
+
+
+def _cmd_send(args: argparse.Namespace) -> int:
+    from app.agent_client import request, sender_hints
+
+    body = sys.stdin.read() if args.message in (None, "-") else args.message
+    payload = {"to_thread_id": args.thread_id, "body": body, "auto_reply": args.auto_reply, **sender_hints(args.from_thread)}
+    data = request("POST", "/api/agents/messages", payload)
+    m = data["message"]
+    sender = data.get("sender")
+    if not args.json:
+        who = f"as {sender['thread_id']} ({sender['harness_id']})" if sender else "as an unidentified sender"
+        queued = " - target is busy, delivery waits for its current turn" if data.get("queued_behind_running_turn") else ""
+        print(f"Queued {m['id']} to {args.thread_id} {who}{queued}.")
+    if args.wait:
+        m = request("GET", f"/api/agents/messages/{m['id']}?wait={args.timeout}", timeout=args.timeout + 15)["message"]
+    if args.json:
+        _print_json(m if args.wait else data)
+        return 0
+    if args.wait:
+        _print_agent_msg(m)
+        return 0 if m["status"] == "answered" else 2
+    if not args.auto_reply:
+        print(f"Get the answer later with: shared-brain wait-reply {m['id']}")
+    else:
+        print("The answer will be delivered to your thread as a new turn.")
+    return 0
+
+
+def _cmd_wait_reply(args: argparse.Namespace) -> int:
+    from app.agent_client import request
+
+    m = request("GET", f"/api/agents/messages/{args.message_id}?wait={args.timeout}", timeout=args.timeout + 15)["message"]
+    if args.json:
+        _print_json(m)
+    else:
+        _print_agent_msg(m)
+        if m["status"] not in ("answered", "failed", "rejected"):
+            print(f"(still {m['status']} after {args.timeout}s; run wait-reply again)")
+    return 0 if m["status"] == "answered" else 2
+
+
+def _cmd_messages(args: argparse.Namespace) -> int:
+    from app.agent_client import request, sender_hints
+
+    tid = args.thread or sender_hints(None)["from_thread_id"]
+    q = f"?limit={args.limit}" + (f"&thread_id={tid}" if tid else "")
+    data = request("GET", "/api/agents/messages" + q)
+    if args.json:
+        _print_json(data)
+        return 0
+    for m in data["messages"]:
+        print(f"- {m['id']} {m['status']:<10} {m.get('from_thread_id') or '?'} -> {m['to_thread_id']}: {m['body'][:100]!r}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="shared-brain",
@@ -257,6 +359,38 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--tags", default="")
     sp.add_argument("--author", default="Agent (CLI)")
     sp.set_defaults(func=_cmd_save_memory)
+
+    sp = sub.add_parser("agents", help="List agent threads you can message (those that accept agent messages).")
+    sp.add_argument("--all", action="store_true", help="Include threads that don't accept messages")
+    sp.add_argument("--json", action="store_true")
+    sp.set_defaults(func=_cmd_agents)
+
+    sp = sub.add_parser("send", help="Send a message to another agent's thread (delivered when it is idle).")
+    sp.add_argument("thread_id", help="Target thread ID (see `shared-brain agents`)")
+    sp.add_argument("message", nargs="?", help="Message text; '-' or omitted reads stdin")
+    sp.add_argument("--wait", action="store_true", help="Block until the target answers and print the answer")
+    sp.add_argument("--timeout", type=int, default=600, help="Seconds to wait with --wait (max 600)")
+    sp.add_argument("--auto-reply", action="store_true", help="Deliver the answer back to your own thread as a new turn")
+    sp.add_argument("--from", dest="from_thread", help="Your own thread ID, if it can't be detected")
+    sp.add_argument("--json", action="store_true")
+    sp.set_defaults(func=_cmd_send)
+
+    sp = sub.add_parser("wait-reply", help="Wait for (or fetch) the answer to a message you sent.")
+    sp.add_argument("message_id")
+    sp.add_argument("--timeout", type=int, default=600)
+    sp.add_argument("--json", action="store_true")
+    sp.set_defaults(func=_cmd_wait_reply)
+
+    sp = sub.add_parser("messages", help="List agent messages sent to or from a thread (default: your own).")
+    sp.add_argument("--thread")
+    sp.add_argument("--limit", type=int, default=20)
+    sp.add_argument("--json", action="store_true")
+    sp.set_defaults(func=_cmd_messages)
+
+    sp = sub.add_parser("whoami", help="Show which dashboard thread this agent is (used as the sender).")
+    sp.add_argument("--from", dest="from_thread")
+    sp.add_argument("--json", action="store_true")
+    sp.set_defaults(func=_cmd_whoami)
 
     return p
 

@@ -92,6 +92,35 @@ class ChatStore:
         if "engine" not in cols:
             # 'legacy' = per-turn headless CLI runs; 'live' = app.engines single-writer engine
             conn.execute("ALTER TABLE threads ADD COLUMN engine TEXT NOT NULL DEFAULT 'legacy'")
+        if "accept_agent_messages" not in cols:
+            # Opt-in: other agents may only message threads that allow it.
+            conn.execute("ALTER TABLE threads ADD COLUMN accept_agent_messages INTEGER NOT NULL DEFAULT 0")
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS agent_messages (
+                id TEXT PRIMARY KEY,
+                from_thread_id TEXT,
+                from_harness TEXT,
+                from_label TEXT NOT NULL DEFAULT '',
+                to_thread_id TEXT NOT NULL,
+                body TEXT NOT NULL,
+                hop INTEGER NOT NULL DEFAULT 1,
+                auto_reply INTEGER NOT NULL DEFAULT 0,
+                in_reply_to TEXT,
+                status TEXT NOT NULL DEFAULT 'queued',
+                error TEXT,
+                attempts INTEGER NOT NULL DEFAULT 0,
+                reply_message_id TEXT,
+                reply_text TEXT,
+                created_at REAL NOT NULL,
+                delivered_at REAL,
+                answered_at REAL
+            );
+            CREATE INDEX IF NOT EXISTS idx_agent_messages_status ON agent_messages(status, created_at);
+            CREATE INDEX IF NOT EXISTS idx_agent_messages_to ON agent_messages(to_thread_id, created_at);
+            CREATE INDEX IF NOT EXISTS idx_agent_messages_from ON agent_messages(from_thread_id, created_at);
+            """
+        )
         conn.commit()
 
     def recover_stale_runs(self) -> int:
@@ -119,6 +148,7 @@ class ChatStore:
             "forked_from_thread_id": row["forked_from_thread_id"] if "forked_from_thread_id" in keys else None,
             "forked_from_message_id": row["forked_from_message_id"] if "forked_from_message_id" in keys else None,
             "engine": (row["engine"] if "engine" in keys else None) or "legacy",
+            "accept_agent_messages": bool(row["accept_agent_messages"]) if "accept_agent_messages" in keys else False,
             "status": row["status"],
             "total_cost_usd": row["total_cost_usd"],
             "input_tokens": row["input_tokens"],
@@ -295,6 +325,7 @@ class ChatStore:
         provider_session_id: str | None = None,
         status: str | None = None,
         engine: str | None = None,
+        accept_agent_messages: bool | None = None,
         add_cost_usd: float = 0.0,
         add_input_tokens: int = 0,
         add_output_tokens: int = 0,
@@ -326,6 +357,11 @@ class ChatStore:
             new_sid = provider_session_id if provider_session_id is not None else existing["provider_session_id"]
             new_status = status if status is not None else existing["status"]
             new_engine = engine if engine in VALID_ENGINES else existing["engine"]
+            new_accept = (
+                int(accept_agent_messages)
+                if accept_agent_messages is not None
+                else int(existing["accept_agent_messages"] or 0)
+            )
             new_cost = (existing["total_cost_usd"] or 0.0) + add_cost_usd
             new_in = (existing["input_tokens"] or 0) + add_input_tokens
             new_out = (existing["output_tokens"] or 0) + add_output_tokens
@@ -334,7 +370,7 @@ class ChatStore:
                 """
                 UPDATE threads
                 SET title = ?, model = ?, effort = ?, permission_mode = ?, archived = ?,
-                    provider_session_id = ?, status = ?, engine = ?,
+                    provider_session_id = ?, status = ?, engine = ?, accept_agent_messages = ?,
                     total_cost_usd = ?, input_tokens = ?, output_tokens = ?,
                     updated_at = ?
                 WHERE id = ?
@@ -348,6 +384,7 @@ class ChatStore:
                     new_sid,
                     new_status,
                     new_engine,
+                    new_accept,
                     new_cost,
                     new_in,
                     new_out,
@@ -434,6 +471,105 @@ class ChatStore:
                 (harness_id, provider_session_id),
             ).fetchone()
         return self.get_thread(row["id"]) if row else None
+
+    # ------------------------------------------------------------------ #
+    # Agent-to-agent messages (inbox / delivery queue)
+    # ------------------------------------------------------------------ #
+
+    def _row_to_agent_message(self, row: sqlite3.Row) -> dict[str, Any]:
+        d = dict(row)
+        d["auto_reply"] = bool(d["auto_reply"])
+        return d
+
+    def add_agent_message(
+        self,
+        *,
+        to_thread_id: str,
+        body: str,
+        from_thread_id: str | None,
+        from_harness: str | None,
+        from_label: str = "",
+        hop: int = 1,
+        auto_reply: bool = False,
+        in_reply_to: str | None = None,
+    ) -> dict[str, Any]:
+        mid = f"am-{uuid.uuid4().hex[:12]}"
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO agent_messages
+                    (id, from_thread_id, from_harness, from_label, to_thread_id, body, hop,
+                     auto_reply, in_reply_to, status, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?)
+                """,
+                (mid, from_thread_id, from_harness, from_label, to_thread_id, body, hop,
+                 int(auto_reply), in_reply_to, time.time()),
+            )  # fmt: skip
+            conn.commit()
+            row = conn.execute("SELECT * FROM agent_messages WHERE id = ?", (mid,)).fetchone()
+            return self._row_to_agent_message(row)
+
+    def get_agent_message(self, message_id: str) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM agent_messages WHERE id = ?", (message_id,)).fetchone()
+            return self._row_to_agent_message(row) if row else None
+
+    def update_agent_message(self, message_id: str, **fields: Any) -> dict[str, Any] | None:
+        allowed = {"status", "error", "attempts", "reply_message_id", "reply_text", "delivered_at", "answered_at"}
+        sets = {k: v for k, v in fields.items() if k in allowed}
+        with self._connect() as conn:
+            if sets:
+                cols = ", ".join(f"{k} = ?" for k in sets)
+                conn.execute(f"UPDATE agent_messages SET {cols} WHERE id = ?", (*sets.values(), message_id))
+                conn.commit()
+            row = conn.execute("SELECT * FROM agent_messages WHERE id = ?", (message_id,)).fetchone()
+            return self._row_to_agent_message(row) if row else None
+
+    def list_agent_messages(
+        self,
+        *,
+        thread_id: str | None = None,
+        status: str | None = None,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        q = "SELECT * FROM agent_messages WHERE 1=1"
+        args: list[Any] = []
+        if thread_id:
+            q += " AND (to_thread_id = ? OR from_thread_id = ?)"
+            args += [thread_id, thread_id]
+        if status:
+            q += " AND status = ?"
+            args.append(status)
+        q += " ORDER BY created_at ASC" if status == "queued" else " ORDER BY created_at DESC"
+        q += " LIMIT ?"
+        args.append(limit)
+        with self._connect() as conn:
+            return [self._row_to_agent_message(r) for r in conn.execute(q, args).fetchall()]
+
+    def count_agent_messages_since(self, *, since: float, from_thread_id: str | None = None,
+                                   to_thread_id: str | None = None) -> int:
+        q = "SELECT COUNT(*) FROM agent_messages WHERE created_at >= ?"
+        args: list[Any] = [since]
+        if from_thread_id:
+            q += " AND from_thread_id = ?"
+            args.append(from_thread_id)
+        if to_thread_id:
+            q += " AND to_thread_id = ?"
+            args.append(to_thread_id)
+        with self._connect() as conn:
+            return int(conn.execute(q, args).fetchone()[0])
+
+    def recover_agent_messages(self) -> int:
+        """A message mid-delivery when the server stopped: its turn may or may not have reached
+        the agent, so mark it rather than risk delivering it twice."""
+        with self._connect() as conn:
+            cur = conn.execute(
+                "UPDATE agent_messages SET status = 'failed', "
+                "error = 'Interrupted by server restart during delivery; reply not captured.' "
+                "WHERE status = 'delivering'"
+            )
+            conn.commit()
+            return cur.rowcount
 
     def replace_messages(self, thread_id: str, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Replace stored messages with authoritative synced transcript messages."""

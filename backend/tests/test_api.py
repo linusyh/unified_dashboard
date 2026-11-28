@@ -501,6 +501,9 @@ def test_shared_brain_memory_skills_context_and_mcp(tmp_path, monkeypatch):
         "get_message",
         "search_memory",
         "save_memory",
+        "list_agents",
+        "send_agent_message",
+        "get_agent_reply",
     }
 
     # MCP get_message returns the complete, untruncated 30-row message
