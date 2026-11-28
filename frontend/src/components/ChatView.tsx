@@ -13,6 +13,7 @@ import {
   Gauge,
   GitFork,
   GripVertical,
+  History,
   Layers,
   Link2,
   Loader2,
@@ -31,8 +32,24 @@ import {
   XCircle,
 } from 'lucide-react'
 import { memo, useEffect, useRef, useState } from 'react'
-import { api, wsUrl } from '../api/client'
-import type { ChatMessage, ChatModelOption, ChatThread, ChatToolEvent, HarnessStatus } from '../types/api'
+import { api, errorText, wsUrl } from '../api/client'
+import type {
+  ChatEngine,
+  ChatMessage,
+  ChatModelOption,
+  ChatThread,
+  ChatToolEvent,
+  EngineCapabilities,
+  HarnessStatus,
+  PendingPermission,
+} from '../types/api'
+import {
+  EngineToggle,
+  LiveBadge,
+  PermissionCard,
+  type PermissionCardState,
+  ResumeSessionPicker,
+} from './LiveEngineParts'
 import { MarkdownMessage } from './MarkdownMessage'
 
 interface ChatViewProps {
@@ -49,6 +66,45 @@ const HARNESS_BADGE: Record<string, string> = {
   codex: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
   antigravity: 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30',
   opencode: 'bg-violet-500/15 text-violet-300 border-violet-500/30',
+}
+
+// Live-thread terminal handoffs ('shared': the terminal attached to the same live writer;
+// 'owned': the terminal now holds the session until the next chat send). Module-level so the
+// note survives ChatView unmounting while the user is on the Terminal tab.
+const terminalHandoffs = new Map<string, 'shared' | 'owned'>()
+
+/** The assistant message a sync snapshot's pending permissions belong to (the streaming one). */
+function pendingPermissionTarget(msgs: ChatMessage[]): string | null {
+  for (let i = msgs.length - 1; i >= 0; i -= 1) {
+    if (msgs[i].role === 'assistant' && msgs[i].status === 'streaming') return msgs[i].id
+  }
+  const last = msgs[msgs.length - 1]
+  return last && last.role === 'assistant' ? last.id : null
+}
+
+/** Rebuild permission cards from a snapshot: keep resolved cards for messages still shown,
+ * replace pending ones with exactly what the server says is pending. */
+function permissionsFromSnapshot(
+  prev: Record<string, PermissionCardState[]>,
+  msgs: ChatMessage[],
+  pending: PendingPermission[] | undefined,
+): Record<string, PermissionCardState[]> {
+  const ids = new Set(msgs.map((m) => m.id))
+  const pendingIds = new Set((pending ?? []).map((p) => p.request_id))
+  const next: Record<string, PermissionCardState[]> = {}
+  for (const [mid, cards] of Object.entries(prev)) {
+    if (!ids.has(mid)) continue
+    const kept = cards
+      .filter((c) => !pendingIds.has(c.request_id))
+      // A prompt that was pending before but no longer is got answered elsewhere (or the turn moved on).
+      .map((c) => (c.decision ? c : { ...c, decision: 'expired', sending: null }))
+    if (kept.length > 0) next[mid] = kept
+  }
+  const target = pendingPermissionTarget(msgs)
+  if (target && pending && pending.length > 0) {
+    next[target] = [...(next[target] ?? []), ...pending.map((p) => ({ ...p, decision: null, sending: null }))]
+  }
+  return next
 }
 
 function shortHarnessLabel(id: string): string {
@@ -134,6 +190,12 @@ export const ChatView = memo(function ChatView({
   const [newWorkspace, setNewWorkspace] = useState<string>('/home/leenux/work/personal_dashboard')
   const [newModel, setNewModel] = useState<string>('')
   const [creating, setCreating] = useState(false)
+  const [newEngine, setNewEngine] = useState<ChatEngine>('legacy')
+  const [engines, setEngines] = useState<Record<string, EngineCapabilities>>({})
+  const [permCards, setPermCards] = useState<Record<string, PermissionCardState[]>>({})
+  const [showResumePicker, setShowResumePicker] = useState(false)
+  const [switchingEngine, setSwitchingEngine] = useState(false)
+  const [handoffMode, setHandoffMode] = useState<'shared' | 'owned' | null>(null)
 
   const [thread, setThread] = useState<ChatThread | null>(null)
   const [messages, setMessages] = useState<ChatMessage[]>([])
@@ -165,7 +227,20 @@ export const ChatView = memo(function ChatView({
       .chatModels()
       .then((res) => setModelCatalog(res.models ?? {}))
       .catch(() => {})
+    api
+      .chatEngines()
+      .then((res) => setEngines(res.engines ?? {}))
+      .catch(() => {})
   }, [])
+
+  // New threads default to Live whenever the chosen harness has a live engine.
+  useEffect(() => {
+    setNewEngine(engines[newHarness] ? 'live' : 'legacy')
+  }, [newHarness, engines])
+
+  useEffect(() => {
+    setHandoffMode(activeThreadId ? terminalHandoffs.get(activeThreadId) ?? null : null)
+  }, [activeThreadId])
 
   useEffect(() => {
     setRenamingHeader(false)
@@ -216,7 +291,7 @@ export const ChatView = memo(function ChatView({
       await onRefreshThreads()
       onSelectThread(res.thread.id)
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      setError(errorText(err))
     } finally {
       setForkingMsgId(null)
     }
@@ -254,6 +329,7 @@ export const ChatView = memo(function ChatView({
     const controller = new AbortController()
     setError(null)
     setOpenMenu(null)
+    setPermCards({})
 
     // Immediately switch header & cached messages (0 ms perceived latency)
     const cached = threadCacheRef.current.get(activeThreadId)
@@ -289,7 +365,7 @@ export const ChatView = memo(function ChatView({
       .catch((err) => {
         if (cancelled || gotSync || (err instanceof DOMException && err.name === 'AbortError')) return
         setLoadingThread(false)
-        setError(err instanceof Error ? err.message : String(err))
+        setError(errorText(err))
       })
 
     let socket: WebSocket | null = null
@@ -328,11 +404,19 @@ export const ChatView = memo(function ChatView({
           setMessages(data.thread.messages ?? [])
           setRunning(data.thread.status === 'running')
           setLoadingThread(false)
+          setPermCards((prev) =>
+            permissionsFromSnapshot(prev, data.thread.messages ?? [], data.thread.pending_permissions),
+          )
           if (firstSync) {
             requestAnimationFrame(() => endRef.current?.scrollIntoView({ behavior: 'auto' }))
           }
         } else if (data.type === 'turn_started') {
           setRunning(true)
+          // A chat send reclaims an owned session from the terminal.
+          if (terminalHandoffs.get(activeThreadId) === 'owned') {
+            terminalHandoffs.delete(activeThreadId)
+            setHandoffMode(null)
+          }
           setMessages((prev) => {
             if (prev.some((m) => m.id === data.assistant_message.id)) return prev
             return [...prev, data.user_message, data.assistant_message]
@@ -368,7 +452,42 @@ export const ChatView = memo(function ChatView({
                 : m,
             ),
           )
+        } else if (data.type === 'permission_request') {
+          const card: PermissionCardState = {
+            request_id: data.request_id,
+            tool: data.tool,
+            summary: data.summary ?? '',
+            options: Array.isArray(data.options) && data.options.length > 0 ? data.options : ['allow_once', 'deny'],
+            decision: null,
+            sending: null,
+          }
+          setPermCards((prev) => {
+            const list = prev[data.message_id] ?? []
+            if (list.some((c) => c.request_id === card.request_id)) return prev
+            return { ...prev, [data.message_id]: [...list, card] }
+          })
+        } else if (data.type === 'permission_resolved') {
+          setPermCards((prev) => {
+            const next: Record<string, PermissionCardState[]> = {}
+            for (const [mid, cards] of Object.entries(prev)) {
+              next[mid] = cards.map((c) =>
+                c.request_id === data.request_id
+                  ? { ...c, decision: String(data.decision ?? 'resolved'), sending: null }
+                  : c,
+              )
+            }
+            return next
+          })
         } else if (data.type === 'error') {
+          // An error after answering a prompt (e.g. it was already answered elsewhere) unlocks its buttons.
+          setPermCards((prev) => {
+            if (!Object.values(prev).some((cards) => cards.some((c) => c.sending))) return prev
+            const next: Record<string, PermissionCardState[]> = {}
+            for (const [mid, cards] of Object.entries(prev)) {
+              next[mid] = cards.map((c) => (c.sending ? { ...c, sending: null } : c))
+            }
+            return next
+          })
           if (data.message_id) {
             setMessages((prev) =>
               prev.map((m) =>
@@ -383,6 +502,14 @@ export const ChatView = memo(function ChatView({
           setMessages((prev) =>
             prev.map((m) => (m.id === data.message_id ? { ...m, status: data.status } : m)),
           )
+          setPermCards((prev) => {
+            const cards = prev[data.message_id]
+            if (!cards || cards.every((c) => c.decision)) return prev
+            return {
+              ...prev,
+              [data.message_id]: cards.map((c) => (c.decision ? c : { ...c, decision: 'expired', sending: null })),
+            }
+          })
           if (data.thread) {
             setThread((prev) => (prev ? { ...prev, ...data.thread } : data.thread))
           }
@@ -416,7 +543,7 @@ export const ChatView = memo(function ChatView({
       setMessages(res.thread.messages ?? [])
       setRunning(res.thread.status === 'running')
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      setError(errorText(err))
     } finally {
       setSyncing(false)
     }
@@ -436,13 +563,14 @@ export const ChatView = memo(function ChatView({
         harness_id: newHarness,
         workspace_path: newWorkspace.trim() || undefined,
         model: newModel.trim() || undefined,
+        engine: newEngine,
       })
       await onRefreshThreads()
       onSelectThread(res.thread.id)
       setShowNewForm(false)
       setShowMobileList(false)
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      setError(errorText(err))
     } finally {
       setCreating(false)
     }
@@ -456,7 +584,7 @@ export const ChatView = memo(function ChatView({
       }
       await onRefreshThreads()
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      setError(errorText(err))
     }
   }
 
@@ -474,7 +602,7 @@ export const ChatView = memo(function ChatView({
         onSelectThread(nextActive?.id ?? null)
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      setError(errorText(err))
     }
   }
 
@@ -491,7 +619,7 @@ export const ChatView = memo(function ChatView({
       }
       await onRefreshThreads()
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      setError(errorText(err))
     }
   }
 
@@ -516,8 +644,45 @@ export const ChatView = memo(function ChatView({
       )
       await onRefreshThreads()
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      setError(errorText(err))
     }
+  }
+
+  const handleSwitchEngine = async (next: ChatEngine) => {
+    if (!thread || switchingEngine) return
+    setSwitchingEngine(true)
+    setError(null)
+    try {
+      const res = await api.updateChatThread(thread.id, { engine: next })
+      setThread((prev) => (prev ? { ...prev, engine: res.thread.engine ?? next } : prev))
+      await onRefreshThreads()
+    } catch (err) {
+      setError(errorText(err))
+    } finally {
+      setSwitchingEngine(false)
+    }
+  }
+
+  const answerPermission = (requestId: string, decision: string) => {
+    const sock = wsRef.current
+    if (!sock || sock.readyState !== WebSocket.OPEN) {
+      setError('Not connected to the chat stream; the prompt will reappear once it reconnects.')
+      return
+    }
+    sock.send(JSON.stringify({ type: 'permission', request_id: requestId, decision }))
+    setPermCards((prev) => {
+      const next: Record<string, PermissionCardState[]> = {}
+      for (const [mid, cards] of Object.entries(prev)) {
+        next[mid] = cards.map((c) => (c.request_id === requestId ? { ...c, sending: decision } : c))
+      }
+      return next
+    })
+  }
+
+  const handleResumeAdopted = async (threadId: string) => {
+    await onRefreshThreads()
+    onSelectThread(threadId)
+    setShowMobileList(false)
   }
 
   const sendPrompt = () => {
@@ -556,13 +721,23 @@ export const ChatView = memo(function ChatView({
     setError(null)
     try {
       const res = await api.dropThreadToTerminal(thread.id)
+      if (thread.engine === 'live') {
+        const mode = res.shared_terminal ? 'shared' : 'owned'
+        terminalHandoffs.set(thread.id, mode)
+        setHandoffMode(mode)
+      }
       onAttachTerminalSession(res.session.name)
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      setError(errorText(err))
     } finally {
       setDroppingTerminal(false)
     }
   }
+
+  const threadIsLive = thread?.engine === 'live'
+  const threadEngineCaps = thread ? engines[thread.harness_id] : undefined
+  // Shared live engines can attach a terminal to the running writer mid-turn; others cannot.
+  const terminalMidTurnOk = Boolean(threadIsLive && threadEngineCaps?.shared_terminal)
 
   const activeThreadsCount = threads.filter((t) => !t.archived).length
   const archivedThreadsCount = threads.filter((t) => Boolean(t.archived)).length
@@ -575,13 +750,24 @@ export const ChatView = memo(function ChatView({
   const threadSidebar = (
     <div className="flex flex-col h-full bg-slate-900/60 border-r border-slate-800/80 w-72 shrink-0">
       <div className="p-3 border-b border-slate-800/80 space-y-2.5">
-        <button
-          onClick={() => setShowNewForm((v) => !v)}
-          className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 px-3 py-2 text-xs font-medium text-cyan-200 transition-colors"
-        >
-          <MessageSquarePlus className="h-3.5 w-3.5" />
-          New Agent Chat
-        </button>
+        <div className="flex gap-1.5">
+          <button
+            onClick={() => setShowNewForm((v) => !v)}
+            className="flex-1 inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 px-3 py-2 text-xs font-medium text-cyan-200 transition-colors"
+          >
+            <MessageSquarePlus className="h-3.5 w-3.5" />
+            New Agent Chat
+          </button>
+          <button
+            onClick={() => setShowResumePicker(true)}
+            title="Resume session: pick up a session started in a harness CLI (or elsewhere)"
+            aria-label="Resume session"
+            className="inline-flex items-center justify-center gap-1 whitespace-nowrap rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 px-2.5 py-2 text-xs font-medium text-slate-300 transition-colors"
+          >
+            <History className="h-3.5 w-3.5 text-cyan-400" />
+            Resume
+          </button>
+        </div>
 
         {showNewForm && (
           <div className="rounded-lg bg-slate-950 border border-slate-800 p-3 space-y-2.5 text-xs">
@@ -627,6 +813,15 @@ export const ChatView = memo(function ChatView({
                 value={newWorkspace}
                 onChange={(e) => setNewWorkspace(e.target.value)}
                 className="w-full rounded-md bg-slate-900 border border-slate-800 px-2 py-1.5 text-xs font-mono text-slate-200 focus:outline-none focus:border-cyan-500"
+              />
+            </div>
+
+            <div>
+              <div className="text-[11px] text-slate-400 mb-1">Engine</div>
+              <EngineToggle
+                value={newEngine}
+                liveAvailable={Boolean(engines[newHarness])}
+                onChange={setNewEngine}
               />
             </div>
 
@@ -748,6 +943,7 @@ export const ChatView = memo(function ChatView({
                         <GitFork className="h-2.5 w-2.5" />
                       </span>
                     )}
+                    {t.engine === 'live' && <LiveBadge />}
                     {t.status === 'running' && (
                       <span className="h-1.5 w-1.5 rounded-full bg-cyan-400 animate-pulse" />
                     )}
@@ -828,6 +1024,21 @@ export const ChatView = memo(function ChatView({
 
   return (
     <div className="flex h-[calc(100vh-5.5rem)] md:h-[calc(100vh-3rem)] rounded-xl bg-slate-900/40 border border-slate-800/80 overflow-hidden relative">
+      {showResumePicker && (
+        <ResumeSessionPicker
+          engines={engines}
+          harnessLabel={shortHarnessLabel}
+          harnessBadge={(hid) => HARNESS_BADGE[hid] ?? 'bg-slate-800 text-slate-300 border-slate-700'}
+          defaultWorkspace={newWorkspace.trim() || undefined}
+          onClose={() => setShowResumePicker(false)}
+          onOpenThread={(tid) => {
+            onSelectThread(tid)
+            setShowMobileList(false)
+          }}
+          onAdopted={handleResumeAdopted}
+        />
+      )}
+
       {/* Desktop sidebar */}
       <div className="hidden lg:block">{threadSidebar}</div>
 
@@ -978,6 +1189,16 @@ export const ChatView = memo(function ChatView({
 
           {thread && (
             <div className="flex items-center gap-1.5 shrink-0">
+              {(threadIsLive || threadEngineCaps) && (
+                <EngineToggle
+                  value={threadIsLive ? 'live' : 'legacy'}
+                  liveAvailable={Boolean(threadEngineCaps)}
+                  disabled={running || switchingEngine}
+                  disabledReason={running ? "Can't switch engine while a turn is running" : 'Switching...'}
+                  onChange={handleSwitchEngine}
+                  size="xs"
+                />
+              )}
               <button
                 onClick={() => handleToggleArchive(thread)}
                 className="inline-flex items-center gap-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 px-2.5 py-1.5 text-xs text-slate-300 transition-colors"
@@ -1000,13 +1221,17 @@ export const ChatView = memo(function ChatView({
                 <span className="hidden md:inline">Sync</span>
               </button>
               <button
-                disabled={droppingTerminal || running}
+                disabled={droppingTerminal || (running && !terminalMidTurnOk)}
                 onClick={handleDropToTerminal}
                 className="inline-flex items-center gap-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-100 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                 title={
-                  running
-                    ? 'A turn is still running. Wait for it to finish (or press Stop) before dropping to the terminal, or the session would get two writers.'
-                    : 'Resume this exact session inside an interactive tmux terminal. Sending from chat again closes the terminal CLI and imports its turns.'
+                  terminalMidTurnOk
+                    ? 'Attach an interactive tmux terminal to this same live session (chat and terminal share one writer).'
+                    : threadIsLive && !running
+                      ? 'Hand this live session to an interactive tmux terminal. Sending a message here takes it back.'
+                      : running
+                        ? 'A turn is still running. Wait for it to finish (or press Stop) before dropping to the terminal, or the session would get two writers.'
+                        : 'Resume this exact session inside an interactive tmux terminal. Sending from chat again closes the terminal CLI and imports its turns.'
                 }
               >
                 <Terminal className="h-3.5 w-3.5 text-cyan-400" />
@@ -1016,9 +1241,44 @@ export const ChatView = memo(function ChatView({
           )}
         </div>
 
+        {thread && threadIsLive && handoffMode === 'shared' && (
+          <div className="mx-4 mt-2 flex items-center justify-between gap-2 text-[11px] text-slate-400">
+            <span className="inline-flex items-center gap-1.5">
+              <Terminal className="h-3 w-3 text-cyan-400" />
+              Terminal attached to the same live session
+            </span>
+            <button
+              onClick={() => {
+                terminalHandoffs.delete(thread.id)
+                setHandoffMode(null)
+              }}
+              aria-label="Dismiss terminal note"
+              className="rounded p-0.5 text-slate-500 hover:text-slate-200 hover:bg-slate-800"
+            >
+              <X className="h-3 w-3" />
+            </button>
+          </div>
+        )}
+        {thread && threadIsLive && handoffMode === 'owned' && (
+          <div
+            role="status"
+            className="mx-4 mt-3 flex items-center gap-2 rounded-lg bg-amber-500/10 border border-amber-500/30 px-3 py-2 text-xs text-amber-200"
+          >
+            <Terminal className="h-3.5 w-3.5 shrink-0 text-amber-300" />
+            This session is open in the terminal. Sending a message here takes it back.
+          </div>
+        )}
+
         {error && (
-          <div className="mx-4 mt-3 rounded-lg bg-rose-500/10 border border-rose-500/30 px-3 py-2 text-xs text-rose-200">
-            {error}
+          <div className="mx-4 mt-3 flex items-start justify-between gap-2 rounded-lg bg-rose-500/10 border border-rose-500/30 px-3 py-2 text-xs text-rose-200">
+            <span className="min-w-0 break-words">{error}</span>
+            <button
+              onClick={() => setError(null)}
+              aria-label="Dismiss error"
+              className="shrink-0 rounded p-0.5 text-rose-300/70 hover:text-rose-100"
+            >
+              <X className="h-3 w-3" />
+            </button>
           </div>
         )}
 
@@ -1080,6 +1340,19 @@ export const ChatView = memo(function ChatView({
                     <div className="space-y-1.5">
                       {m.tool_events.map((t) => (
                         <ToolCard key={t.id} tool={t} />
+                      ))}
+                    </div>
+                  )}
+
+                  {m.role === 'assistant' && (permCards[m.id]?.length ?? 0) > 0 && (
+                    <div className="space-y-1.5">
+                      {permCards[m.id].map((c) => (
+                        <PermissionCard
+                          key={c.request_id}
+                          card={c}
+                          canAnswer={wsReady && m.status === 'streaming'}
+                          onDecide={answerPermission}
+                        />
                       ))}
                     </div>
                   )}
@@ -1243,7 +1516,7 @@ export const ChatView = memo(function ChatView({
                   ) : m.status === 'streaming' ? (
                     <div className="inline-flex items-center gap-2 rounded-xl bg-slate-900/80 border border-slate-800 px-3.5 py-2 text-xs text-slate-400">
                       <Loader2 className="h-3.5 w-3.5 animate-spin text-cyan-400" />
-                      Thinking...
+                      {permCards[m.id]?.some((c) => !c.decision) ? 'Waiting for your answer...' : 'Thinking...'}
                     </div>
                   ) : null}
 
