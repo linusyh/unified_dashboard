@@ -57,7 +57,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from app.services.tmux_pty import _clean_shell_env, _run_tmux
+from app.services.tmux_pty import _clean_shell_env, _run_tmux, resolve_thread_tmux_name
 
 from .base import (
     EngineCapabilities,
@@ -1070,11 +1070,13 @@ class ClaudeEngine(SessionEngine):
         ]
         if not writers:
             return
-        managed_name = self.managed_tmux_name(session.thread_id)
+        default_name = self.managed_tmux_name(session.thread_id)
+        # Follow the thread's `@aod_thread`-tagged session even if the user renamed it.
+        managed_name = await resolve_thread_tmux_name(session.thread_id, default_name)
         pane_pid = await self._tmux_pane_pid(managed_name)
         managed: list[SessionWriter] = []
         for w in writers:
-            if w.tmux == managed_name or (pane_pid is not None and _is_descendant(w.pid, pane_pid)):
+            if w.tmux in (managed_name, default_name) or (pane_pid is not None and _is_descendant(w.pid, pane_pid)):
                 managed.append(w)
             else:
                 raise ClaudeWriterConflict(

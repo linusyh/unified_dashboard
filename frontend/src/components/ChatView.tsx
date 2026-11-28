@@ -54,6 +54,7 @@ import {
   ResumeSessionPicker,
 } from './LiveEngineParts'
 import { MarkdownMessage } from './MarkdownMessage'
+import { HarnessIcon } from './HarnessIcon'
 
 interface ChatViewProps {
   harnesses: HarnessStatus[]
@@ -885,18 +886,20 @@ export const ChatView = memo(function ChatView({
                     <button
                       key={hid}
                       onClick={() => setNewHarness(hid)}
-                      className={`rounded-md px-2 py-1.5 text-[11px] font-medium capitalize border transition-colors ${
+                      aria-pressed={selected}
+                      className={`inline-flex items-center gap-1.5 rounded-md px-2 py-1.5 text-[11px] font-medium capitalize border transition-colors ${
                         selected
                           ? 'bg-cyan-500/20 border-cyan-500/40 text-cyan-200'
                           : 'bg-slate-900 border-slate-800 text-slate-300 hover:bg-slate-800'
                       }`}
                     >
                       <span
-                        className={`inline-block h-1.5 w-1.5 rounded-full mr-1 ${
+                        className={`inline-block h-1.5 w-1.5 shrink-0 rounded-full ${
                           info?.authenticated ? 'bg-emerald-400' : 'bg-amber-400'
                         }`}
                       />
-                      {shortHarnessLabel(hid)}
+                      <HarnessIcon harness={hid} className="h-3.5 w-3.5" />
+                      <span className="truncate">{shortHarnessLabel(hid)}</span>
                     </button>
                   )
                 })}
@@ -956,12 +959,14 @@ export const ChatView = memo(function ChatView({
             <button
               key={f}
               onClick={() => setFilterHarness(f)}
-              className={`rounded-md px-2 py-1 text-[11px] capitalize shrink-0 transition-colors ${
+              aria-pressed={filterHarness === f}
+              className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] capitalize shrink-0 transition-colors ${
                 filterHarness === f
                   ? 'bg-slate-800 text-slate-100 font-medium'
                   : 'text-slate-400 hover:text-slate-200'
               }`}
             >
+              {f !== 'all' && <HarnessIcon harness={f} />}
               {f === 'all' ? 'All' : shortHarnessLabel(f)}
             </button>
           ))}
@@ -1039,10 +1044,11 @@ export const ChatView = memo(function ChatView({
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-1.5">
                     <span
-                      className={`rounded px-1.5 py-0.5 text-[10px] font-medium uppercase border ${
+                      className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium uppercase border ${
                         HARNESS_BADGE[t.harness_id] ?? 'bg-slate-800 text-slate-300 border-slate-700'
                       }`}
                     >
+                      <HarnessIcon harness={t.harness_id} className="h-2.5 w-2.5" />
                       {shortHarnessLabel(t.harness_id)}
                     </span>
                     {t.forked_from_thread_id && (
@@ -1198,10 +1204,11 @@ export const ChatView = memo(function ChatView({
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
                   <span
-                    className={`rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase border shrink-0 ${
+                    className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase border shrink-0 ${
                       HARNESS_BADGE[thread.harness_id] ?? 'bg-slate-800 text-slate-300 border-slate-700'
                     }`}
                   >
+                    <HarnessIcon harness={thread.harness_id} className="h-3 w-3" />
                     {thread.harness_id}
                   </span>
                   {renamingHeader ? (

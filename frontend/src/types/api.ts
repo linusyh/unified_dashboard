@@ -171,6 +171,20 @@ export interface TmuxSession {
   created: number
   current_command: string
   current_path: string
+  /** Unix seconds of the last pane output (tmux `session_activity`); 0 if unknown. */
+  activity?: number
+  /** Unix seconds of the last client attach (tmux `session_last_attached`); 0 if never. */
+  last_attached?: number
+  /** max(activity, last_attached): when the session was last used. */
+  last_used?: number
+  /** tmux session id (`$N`), stable across renames. */
+  session_id?: string | null
+  /** Resolved harness: `@aod_harness` tag, else the CLI running in the pane, else the name prefix. */
+  harness?: 'claude' | 'codex' | 'opencode' | 'antigravity' | 'shell' | null
+  /** Chat thread this session belongs to (`@aod_thread` tag, or matched by provider session). */
+  thread_id?: string | null
+  /** Provider session id of the agent CLI running in the pane, when it can be determined. */
+  provider_session_id?: string | null
 }
 
 export interface HealthInfo {
