@@ -26,9 +26,13 @@ import type {
   UiComment,
 } from './types/api'
 import type { DomTargetInfo } from './utils/domCommentTarget'
+import { buildPath, parseRoute } from './utils/route'
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState<NavTab>('overview')
+  // Navigation state is mirrored in the URL (see utils/route.ts) so reloads,
+  // deep links and Back/Forward restore the same view.
+  const [initialRoute] = useState(() => parseRoute(window.location.pathname))
+  const [activeTab, setActiveTab] = useState<NavTab>(initialRoute.tab)
   const [desktopSidebarHidden, setDesktopSidebarHidden] = useState<boolean>(() => {
     return localStorage.getItem('aod-sidebar-hidden') === 'true'
   })
@@ -43,9 +47,12 @@ export default function App() {
   const [harnesses, setHarnesses] = useState<HarnessStatus[]>([])
   const [harnessesLoading, setHarnessesLoading] = useState(false)
   const [sessions, setSessions] = useState<TmuxSession[]>([])
-  const [activeSession, setActiveSession] = useState<string | null>(null)
+  const [activeSession, setActiveSession] = useState<string | null>(initialRoute.session)
+  // A session name from the URL is only trusted once the session list has
+  // been fetched (attaching to an unknown name would create a new tmux session).
+  const [sessionsLoaded, setSessionsLoaded] = useState(false)
   const [threads, setThreads] = useState<ChatThread[]>([])
-  const [activeThreadId, setActiveThreadId] = useState<string | null>(null)
+  const [activeThreadId, setActiveThreadId] = useState<string | null>(initialRoute.threadId)
   const [bannerError, setBannerError] = useState<string | null>(null)
 
   // Theme & Accent state (persisted in localStorage; neutral dark + green default)
@@ -70,6 +77,73 @@ export default function App() {
   useEffect(() => {
     localStorage.setItem('aod-sidebar-hidden', String(desktopSidebarHidden))
   }, [desktopSidebarHidden])
+
+  // --- URL <-> view state -------------------------------------------------
+  // User navigation pushes a history entry *before* the state update, so the
+  // canonicalising effect below sees a matching URL and does nothing. Anything
+  // else that changes the view (default thread/session picked after load, a
+  // deleted thread, an unknown path) is folded in with replaceState.
+  const pushPath = (path: string) => {
+    if (path !== window.location.pathname) window.history.pushState(null, '', path)
+  }
+  const replacePath = (path: string) => {
+    if (path !== window.location.pathname) window.history.replaceState(null, '', path)
+  }
+
+  useEffect(() => {
+    replacePath(buildPath(activeTab, activeThreadId, activeSession))
+  }, [activeTab, activeThreadId, activeSession])
+
+  useEffect(() => {
+    const onPopState = () => {
+      const route = parseRoute(window.location.pathname)
+      setActiveTab(route.tab)
+      if (route.threadId) setActiveThreadId(route.threadId)
+      if (route.session) setActiveSession(route.session)
+    }
+    window.addEventListener('popstate', onPopState)
+    return () => window.removeEventListener('popstate', onPopState)
+  }, [])
+
+  const navigateTab = (tab: NavTab) => {
+    pushPath(buildPath(tab, activeThreadId, activeSession))
+    setActiveTab(tab)
+  }
+
+  const openChatThread = (threadId: string) => {
+    pushPath(buildPath('chat', threadId, null))
+    setActiveThreadId(threadId)
+    setActiveTab('chat')
+  }
+
+  const openTerminalSession = (name: string) => {
+    pushPath(buildPath('terminal', null, name))
+    setActiveSession(name)
+    setActiveTab('terminal')
+  }
+
+  // Selecting a thread inside Unified Chat. Clearing it (e.g. the open thread
+  // was deleted) is an automatic adjustment, so it replaces the entry.
+  const selectThread = (id: string | null) => {
+    if (activeTab === 'chat') {
+      const path = buildPath('chat', id, null)
+      if (id) pushPath(path)
+      else replacePath(path)
+    }
+    setActiveThreadId(id)
+  }
+
+  // Selecting a tmux session inside Terminal. Pass { replace: true } for
+  // automatic selections (e.g. restoring a remembered session) so they don't
+  // add a Back entry.
+  const selectSession = (name: string, opts?: { replace?: boolean }) => {
+    if (activeTab === 'terminal') {
+      const path = buildPath('terminal', null, name)
+      if (opts?.replace) replacePath(path)
+      else pushPath(path)
+    }
+    setActiveSession(name)
+  }
 
   // UI Comment Mode & Review Sets state
   const [commentMode, setCommentMode] = useState(false)
@@ -106,6 +180,7 @@ export default function App() {
         if (prev && res.sessions.some((s) => s.name === prev)) return prev
         return res.sessions[0]?.name ?? null
       })
+      setSessionsLoaded(true)
     } catch {
       // ignore
     }
@@ -192,8 +267,7 @@ export default function App() {
     try {
       const res = await api.launchHarnessTerminal(harnessId, mode)
       await refreshSessions()
-      setActiveSession(res.session.name)
-      setActiveTab('terminal')
+      openTerminalSession(res.session.name)
     } catch (err) {
       setBannerError(err instanceof Error ? err.message : String(err))
     }
@@ -207,21 +281,16 @@ export default function App() {
         workspace_path: '/home/leenux/work/personal_dashboard',
       })
       await refreshThreads()
-      setActiveThreadId(res.thread.id)
-      setActiveTab('chat')
+      openChatThread(res.thread.id)
     } catch (err) {
       setBannerError(err instanceof Error ? err.message : String(err))
     }
   }
 
-  const attachSession = useCallback(
-    (name: string) => {
-      refreshSessions()
-      setActiveSession(name)
-      setActiveTab('terminal')
-    },
-    [refreshSessions],
-  )
+  const attachSession = (name: string) => {
+    refreshSessions()
+    openTerminalSession(name)
+  }
 
   const handleCreateComment = async (target: DomTargetInfo, body: string) => {
     const setName = activeCommentSet?.name ?? 'default'
@@ -242,7 +311,7 @@ export default function App() {
 
   const handleFocusComment = (comment: UiComment) => {
     if (comment.tab !== activeTab) {
-      setActiveTab(comment.tab)
+      navigateTab(comment.tab)
     }
     setFocusedCommentId(null)
     window.setTimeout(() => setFocusedCommentId(comment.id), 30)
@@ -298,7 +367,7 @@ export default function App() {
     <div className="flex h-screen w-screen overflow-hidden bg-slate-950 text-slate-100">
       <Sidebar
         activeTab={activeTab}
-        onSelect={setActiveTab}
+        onSelect={navigateTab}
         desktopHidden={desktopSidebarHidden}
         onHideDesktop={() => setDesktopSidebarHidden(true)}
         mobileOpen={mobileOpen}
@@ -406,7 +475,7 @@ export default function App() {
                 harnesses={harnesses}
                 docker={docker}
                 sessions={sessions}
-                onNavigate={setActiveTab}
+                onNavigate={navigateTab}
                 onStartHarnessChat={startHarnessChat}
                 onOpenHarnessTerminal={openHarnessTerminal}
                 onAttachSession={attachSession}
@@ -417,25 +486,22 @@ export default function App() {
                 harnesses={harnesses}
                 threads={threads}
                 activeThreadId={activeThreadId}
-                onSelectThread={setActiveThreadId}
+                onSelectThread={selectThread}
                 onRefreshThreads={refreshThreads}
                 onAttachTerminalSession={attachSession}
               />
             )}
             {activeTab === 'brain' && (
               <BrainView
-                onOpenChatThread={(tid) => {
-                  setActiveThreadId(tid)
-                  setActiveTab('chat')
-                }}
+                onOpenChatThread={openChatThread}
                 onRefreshThreads={refreshThreads}
               />
             )}
             {activeTab === 'terminal' && (
               <TerminalView
                 sessions={sessions}
-                activeSession={activeSession}
-                onSelectSession={setActiveSession}
+                activeSession={sessionsLoaded ? activeSession : null}
+                onSelectSession={selectSession}
                 onRefreshSessions={refreshSessions}
                 accentColor={accentColor}
               />
@@ -458,6 +524,10 @@ export default function App() {
       <CommentModeLayer
         enabled={commentMode}
         onToggleMode={() => setCommentMode((v) => !v)}
+        onEscapeExit={() => {
+          setCommentMode(false)
+          setCommentsDrawerOpen(false)
+        }}
         showPins={showPins}
         activeTab={activeTab}
         activeSetName={activeCommentSet?.name ?? 'default'}

@@ -12,6 +12,8 @@ import {
 interface CommentModeLayerProps {
   enabled: boolean
   onToggleMode: () => void
+  /** Called instead of onToggleMode when Esc exits comment mode (e.g. to also hide the drawer). */
+  onEscapeExit?: () => void
   showPins: boolean
   activeTab: NavTab
   activeSetName: string
@@ -28,9 +30,15 @@ interface PinPosition {
   top: number
 }
 
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false
+  return target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)
+}
+
 export function CommentModeLayer({
   enabled,
   onToggleMode,
+  onEscapeExit,
   showPins,
   activeTab,
   activeSetName,
@@ -57,13 +65,18 @@ export function CommentModeLayer({
           setSelected(null)
           setDraft('')
         } else if (enabled) {
-          onToggleMode()
+          // Leave Esc alone when something else already handled it, or when it
+          // was pressed inside a text field (chat composer, rename inputs, a
+          // reply being typed in the comments drawer): those own their Esc.
+          if (e.defaultPrevented || e.isComposing || isEditableTarget(e.target)) return
+          if (onEscapeExit) onEscapeExit()
+          else onToggleMode()
         }
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [enabled, selected, onToggleMode])
+  }, [enabled, selected, onToggleMode, onEscapeExit])
 
   // Clear hover/selection when mode turns off
   useEffect(() => {
