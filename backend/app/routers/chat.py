@@ -872,7 +872,7 @@ def _ensure_watcher(thread_id: str) -> None:
 async def list_engines() -> dict:
     """Which harnesses have a live single-writer engine, and what each supports."""
     out: dict[str, Any] = {}
-    for hid in ("claude", "codex", "opencode", "antigravity"):
+    for hid in ("claude", "codex", "opencode", "antigravity", "hermes"):
         engine = get_engine(hid)
         if engine is not None:
             caps = engine.capabilities
@@ -892,7 +892,7 @@ async def list_native_sessions(
 ) -> dict:
     """Sessions each harness itself knows about — including ones never opened in the
     dashboard — so Unified Chat can adopt and resume them."""
-    harness_ids = [harness_id] if harness_id else ["claude", "codex", "opencode", "antigravity"]
+    harness_ids = [harness_id] if harness_id else ["claude", "codex", "opencode", "antigravity", "hermes"]
     sessions: list[dict[str, Any]] = []
     errors: dict[str, str] = {}
     for hid in harness_ids:

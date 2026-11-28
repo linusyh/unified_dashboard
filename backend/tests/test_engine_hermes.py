@@ -507,3 +507,84 @@ def test_cli_survives_backend_death(sandbox) -> None:
     finally:
         if child.is_alive():
             child.kill()
+
+
+# ----------------------------------------------------------------------------------------
+# legacy per-turn runner (headless stream-json)
+# ----------------------------------------------------------------------------------------
+def _fake_headless(tmp_path: Path, monkeypatch, body: str) -> Path:
+    bindir = tmp_path / "hbin"
+    bindir.mkdir(exist_ok=True)
+    log = tmp_path / "argv.log"
+    script = bindir / "hermes"
+    script.write_text(f'#!/bin/sh\necho "$@" > {log}\ncat > {log}.stdin\n{body}')
+    script.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
+    return log
+
+
+def _run_turn(*args) -> list[dict[str, Any]]:
+    from app.services.chat_runner import ChatRunHandle, stream_hermes_turn
+
+    async def go():
+        return [e async for e in stream_hermes_turn(*args, ChatRunHandle())]
+
+    return asyncio.run(asyncio.wait_for(go(), 20))
+
+
+def test_stream_hermes_turn_maps_stream_json(tmp_path: Path, monkeypatch) -> None:
+    from app.services import chat_runner
+
+    monkeypatch.setattr(chat_runner, "FINAL_EVENT_EXIT_GRACE_S", 0.3)
+    log = _fake_headless(
+        tmp_path,
+        monkeypatch,
+        """echo '{"type": "system", "subtype": "init", "model": "", "session_id": ""}'
+echo 'Session: local-abc'
+echo '{"type": "tool_use", "name": "terminal", "tool_call_id": "c1", "input": {"command": "echo hi"}}'
+echo '{"type": "tool_result", "name": "terminal", "tool_call_id": "c1", "output": "hi", "is_error": false}'
+printf '%s\\n' '{"type": "text", "text": "\\n\\nall"}'
+echo '{"type": "text", "text": " done"}'
+echo '{"type": "result", "session_id": "local-abc", "exit_code": 0, "text": "all done", "tokens": {"input": 9, "output": 4}}'
+sleep 30
+""",
+    )
+    ev = _run_turn("-dash prompt\nline 2", str(tmp_path), None, "openrouter:x/y", "high", "bypass")
+    assert [e["type"] for e in ev] == ["session_bound", "tool_use", "tool_result", "text_delta", "text_delta", "usage"]
+    assert ev[0]["provider_session_id"] == "local-abc"
+    assert _text(ev) == "all done"
+    assert ev[1]["summary"] == "command: echo hi" and ev[2]["output"] == "hi"
+    assert ev[-1]["input_tokens"] == 9 and ev[-1]["output_tokens"] == 4
+    assert log.read_text().split() == [
+        "chat", "--query-file", "-", "--oneshot", "--format", "stream-json",
+        "--provider", "openrouter", "-m", "x/y", "--reasoning", "high", "--yolo",
+    ]  # fmt: skip
+    assert Path(f"{log}.stdin").read_text() == "-dash prompt\nline 2"  # via stdin, never argv
+
+
+def test_stream_hermes_turn_resume_and_error(tmp_path: Path, monkeypatch) -> None:
+    log = _fake_headless(
+        tmp_path,
+        monkeypatch,
+        """echo '{"type": "result", "session_id": "", "exit_code": 1, "text": "", "error": "Gateway inaccessible: x"}'
+exit 1
+""",
+    )
+    ev = _run_turn("hi", str(tmp_path), "local-abc", "some-model", "high", "bypass")
+    assert ev == [{"type": "error", "message": "Gateway inaccessible: x"}]
+    assert log.read_text().split()[-2:] == ["--resume", "local-abc"]  # no creation options on resume
+
+
+def test_transcript_sync_and_split_model(tmp_path: Path, monkeypatch) -> None:
+    from app.services.transcript_sync import load_native_transcript
+
+    home = tmp_path / "h"
+    conn = _make_db(home)
+    conn.execute("INSERT INTO sessions (id, source, started_at, message_count) VALUES ('sx', 'cli', 1, 1)")
+    _add(conn, "sx", "user", "hey", 2)
+    conn.commit()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    assert [m["content"] for m in load_native_transcript("hermes", "sx")] == ["hey"]
+    assert hstore.split_model("openrouter:google/gemini") == ("openrouter", "google/gemini")
+    assert hstore.split_model("deepseek/deepseek-chat:free") == (None, "deepseek/deepseek-chat:free")
+    assert hstore.split_model("deepseek-chat") == (None, "deepseek-chat")

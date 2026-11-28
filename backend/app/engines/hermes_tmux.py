@@ -73,8 +73,6 @@ PROMPT = "❯"
 BUSY_GLYPH = "☤"
 _SPINNER_RE = re.compile(r"[⠀-⣿]")
 _TTY_SANITIZE_RE = re.compile(r"[^A-Za-z0-9._-]")
-# dashboard effort -> `hermes --reasoning` level (none..max)
-_EFFORT_MAP = {"low": "low", "medium": "medium", "high": "high", "xhigh": "xhigh", "max": "max"}
 
 
 @dataclass
@@ -302,14 +300,7 @@ class HermesTmuxEngine(TmuxHostedEngine):
         if sid and hstore.safe_id(sid) and self._session_exists(sid):
             # Creation options are frozen into the session; resume must not restate them.
             return [*argv, "--resume", sid], sid
-        if session.model:
-            argv += ["-m", session.model]
-        effort = _EFFORT_MAP.get(session.effort or "")
-        if effort:
-            argv += ["--reasoning", effort]
-        if session.permission_mode == "bypass":
-            argv.append("--yolo")
-        return argv, None
+        return [*argv, *hstore.creation_args(session.model, session.effort, session.permission_mode)], None
 
     # ----- discovery ---------------------------------------------------------------------
     def _tui_pid_in_pane(self, pane: PaneInfo) -> int | None:

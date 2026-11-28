@@ -494,4 +494,8 @@ def load_native_transcript(harness_id: str, provider_session_id: str | None) -> 
         return _load_codex_transcript(provider_session_id)
     if harness_id == "opencode":
         return _load_opencode_transcript(provider_session_id)
+    if harness_id == "hermes":
+        from app.engines.hermes import load_history
+
+        return load_history(provider_session_id)
     return []

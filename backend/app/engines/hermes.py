@@ -38,6 +38,39 @@ INTERACTIVE_SOURCES = ("cli", "tui", "desktop", "dashboard")
 _SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,200}$")
 
 
+# Model ids the dashboard offers for a non-default provider are "<provider>:<model>".
+KNOWN_PROVIDERS = frozenset({
+    "openrouter", "anthropic", "openai", "openai-codex", "nous", "custom", "deepseek", "gemini", "google",
+    "xai", "zai", "kimi", "minimax", "qwen", "copilot", "ollama", "groq", "mistral", "together", "fireworks",
+})  # fmt: skip
+
+
+def split_model(model: str | None, providers: frozenset[str] | set[str] = KNOWN_PROVIDERS) -> tuple[str | None, str | None]:
+    """"openrouter:google/gemini-flash" -> ("openrouter", "google/gemini-flash"); plain ids
+    (including OpenRouter-style "vendor/model:free") pass through with no provider."""
+    if not model:
+        return None, None
+    head, sep, rest = model.partition(":")
+    if sep and rest and "/" not in head and head in providers:
+        return head, rest
+    return None, model
+
+
+def creation_args(model: str | None, effort: str | None, permission_mode: str | None) -> list[str]:
+    """`hermes chat` options that are frozen into a NEW session (resume must not repeat them)."""
+    args: list[str] = []
+    provider, model_id = split_model(model)
+    if provider:
+        args += ["--provider", provider]
+    if model_id:
+        args += ["-m", model_id]
+    if effort in ("low", "medium", "high", "xhigh", "max"):
+        args += ["--reasoning", str(effort)]
+    if permission_mode == "bypass":
+        args.append("--yolo")
+    return args
+
+
 def hermes_home() -> Path:
     raw = os.environ.get("HERMES_HOME", "").strip()
     return Path(raw).expanduser() if raw else Path.home() / ".hermes"
