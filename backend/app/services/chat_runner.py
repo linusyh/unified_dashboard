@@ -26,15 +26,67 @@ class ChatRunHandle:
     async def cancel(self) -> None:
         self.cancelled = True
         if self.proc is not None and self.proc.returncode is None:
-            try:
-                self.proc.terminate()
-                await asyncio.wait_for(self.proc.wait(), timeout=2.0)
-            except Exception:
-                try:
-                    self.proc.kill()
-                except Exception:
-                    pass
+            await _stop_process(self.proc)
 
+
+# Grace periods for turn shutdown (module-level so tests can shrink them).
+PIPE_EOF_GRACE_S = 1.5
+FINAL_EVENT_EXIT_GRACE_S = 5.0
+
+
+async def _wait_exited(proc: asyncio.subprocess.Process, timeout: float | None = None) -> bool:
+    """Wait for the process itself to exit. Unlike `proc.wait()` — which on CPython only
+    resolves once every pipe is disconnected — this ignores grandchildren holding the pipes."""
+    loop = asyncio.get_running_loop()
+    deadline = None if timeout is None else loop.time() + timeout
+    while proc.returncode is None:
+        if deadline is not None and loop.time() >= deadline:
+            return False
+        await asyncio.sleep(0.05)
+    return True
+
+
+def _close_pipes(proc: asyncio.subprocess.Process) -> None:
+    """Detach from the CLI's pipes: readers get EOF and `proc.wait()` can resolve."""
+    transport = getattr(proc, "_transport", None)
+    for fd in (0, 1, 2):
+        pipe = transport.get_pipe_transport(fd) if transport is not None else None
+        if pipe is not None and not pipe.is_closing():
+            pipe.close()
+    for stream in (proc.stdout, proc.stderr):
+        if stream is not None and not stream.at_eof():
+            stream.feed_eof()
+
+
+async def _force_eof_after_exit(proc: asyncio.subprocess.Process) -> None:
+    """Once the CLI exits, give its pipes a moment to drain, then detach from them.
+
+    A background job the agent started (e.g. a `run_in_background` shell) inherits the CLI's
+    stdout/stderr and keeps them open long after the CLI is gone. Then `readline()` never sees
+    EOF and `proc.wait()` never resolves, so Unified Chat showed the turn running forever.
+    """
+    await _wait_exited(proc)
+    await asyncio.sleep(PIPE_EOF_GRACE_S)
+    _close_pipes(proc)
+
+
+async def _stop_process(proc: asyncio.subprocess.Process, term_timeout: float = 2.0) -> None:
+    for action, wait_s in (("terminate", term_timeout), ("kill", 2.0)):
+        if proc.returncode is not None:
+            return
+        try:
+            getattr(proc, action)()
+        except ProcessLookupError:
+            return
+        if await _wait_exited(proc, wait_s):
+            return
+
+
+async def _reap_after_final_event(proc: asyncio.subprocess.Process) -> None:
+    """The harness reported the turn finished: allow a clean exit, then stop the process so
+    a lingering CLI can never hold the turn (or the provider session's writer lock) open."""
+    if not await _wait_exited(proc, FINAL_EVENT_EXIT_GRACE_S):
+        await _stop_process(proc)
 
 def _summarize_tool_input(tool_input: Any) -> str:
     if isinstance(tool_input, str):
@@ -108,6 +160,7 @@ async def stream_claude_turn(
     saw_deltas_in_current_msg = False
     emitted_any_text = False
     stderr_lines: list[str] = []
+    final_seen = False
 
     async def _drain_stderr() -> None:
         while True:
@@ -117,6 +170,7 @@ async def stream_claude_turn(
             stderr_lines.append(line.decode("utf-8", errors="replace").rstrip())
 
     stderr_task = asyncio.create_task(_drain_stderr())
+    eof_task = asyncio.create_task(_force_eof_after_exit(proc))
 
     try:
         while True:
@@ -209,17 +263,24 @@ async def stream_claude_turn(
                         "input_tokens": int(usage.get("input_tokens") or 0),
                         "output_tokens": int(usage.get("output_tokens") or 0),
                     }
+                # `result` is Claude's end-of-turn marker: finish now instead of waiting on
+                # process/pipe exit, which background jobs can delay indefinitely.
+                final_seen = True
+                break
 
+        if final_seen:
+            await _reap_after_final_event(proc)
         code = await proc.wait()
         await stderr_task
         if handle.cancelled:
             yield {"type": "cancelled"}
-        elif code != 0:
+        elif code != 0 and not final_seen:
             err_text = "\n".join(stderr_lines[-8:]).strip() or f"claude exited with status {code}"
             yield {"type": "error", "message": err_text}
     finally:
         if not stderr_task.done():
             stderr_task.cancel()
+        eof_task.cancel()
 
 
 async def stream_codex_turn(
@@ -276,6 +337,7 @@ async def stream_codex_turn(
 
     emitted_blocks = 0
     stderr_lines: list[str] = []
+    final_seen = False
 
     async def _drain_stderr() -> None:
         while True:
@@ -285,6 +347,7 @@ async def stream_codex_turn(
             stderr_lines.append(line.decode("utf-8", errors="replace").rstrip())
 
     stderr_task = asyncio.create_task(_drain_stderr())
+    eof_task = asyncio.create_task(_force_eof_after_exit(proc))
 
     try:
         while True:
@@ -363,20 +426,28 @@ async def stream_codex_turn(
                     "input_tokens": int(usage.get("input_tokens") or 0),
                     "output_tokens": int(usage.get("output_tokens") or 0),
                 }
+                final_seen = True
+                break
             elif etype == "turn.failed":
                 err = evt.get("error") or {}
                 yield {"type": "error", "message": str(err.get("message") or evt)}
+                final_seen = True
+                break
 
+        if final_seen:
+            # Also releases Codex's per-thread writer lock promptly for the next turn / terminal.
+            await _reap_after_final_event(proc)
         code = await proc.wait()
         await stderr_task
         if handle.cancelled:
             yield {"type": "cancelled"}
-        elif code != 0:
+        elif code != 0 and not final_seen:
             err_text = "\n".join(stderr_lines[-8:]).strip() or f"codex exited with status {code}"
             yield {"type": "error", "message": err_text}
     finally:
         if not stderr_task.done():
             stderr_task.cancel()
+        eof_task.cancel()
 
 
 async def stream_antigravity_turn(
@@ -428,6 +499,7 @@ async def stream_antigravity_turn(
                 stderr_lines.append(line.decode("utf-8", errors="replace").rstrip())
 
         stderr_task = asyncio.create_task(_drain_stderr())
+        eof_task = asyncio.create_task(_force_eof_after_exit(proc))
 
         try:
             while True:
@@ -513,6 +585,7 @@ async def stream_antigravity_turn(
         finally:
             if not stderr_task.done():
                 stderr_task.cancel()
+            eof_task.cancel()
         return
 
     # Fallback: local ConversationService HTTP API if `agy` CLI is unavailable
@@ -624,6 +697,7 @@ async def stream_opencode_turn(
             stderr_lines.append(line.decode("utf-8", errors="replace").rstrip())
 
     stderr_task = asyncio.create_task(_drain_stderr())
+    eof_task = asyncio.create_task(_force_eof_after_exit(proc))
 
     try:
         while True:
@@ -707,6 +781,7 @@ async def stream_opencode_turn(
     finally:
         if not stderr_task.done():
             stderr_task.cancel()
+        eof_task.cancel()
 
 
 def build_resume_terminal_command(

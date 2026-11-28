@@ -18,7 +18,11 @@ from app.services.chat_runner import (
 )
 from app.services.chat_store import chat_store
 from app.services.harness_svc import harness_registry
-from app.services.tmux_pty import ensure_tmux_session, release_interactive_cli_in_tmux
+from app.services.tmux_pty import (
+    ensure_tmux_session,
+    list_tmux_sessions,
+    release_interactive_cli_in_tmux,
+)
 from app.services.transcript_sync import load_native_transcript
 
 
@@ -35,17 +39,22 @@ class ActiveThreadRun:
     reasoning_parts: list[str] = field(default_factory=list)
     tool_events: list[dict[str, Any]] = field(default_factory=list)
     tool_index: dict[str, int] = field(default_factory=dict)
-    subscribers: set[asyncio.Queue[dict[str, Any]]] = field(default_factory=set)
 
     def broadcast(self, event: dict[str, Any]) -> None:
-        for q in list(self.subscribers):
-            try:
-                q.put_nowait(event)
-            except asyncio.QueueFull:
-                pass
+        _broadcast_to_thread(self.thread_id, event)
 
 
 _active_runs: dict[str, ActiveThreadRun] = {}
+
+# WebSocket subscribers are tracked per thread (not per run) so every open client of a
+# thread — other tabs/devices included — sees turns started elsewhere. Queues are unbounded:
+# a bounded queue would have to drop deltas when a client lags, leaving holes in its text.
+_thread_subscribers: dict[str, set[asyncio.Queue[dict[str, Any]]]] = {}
+
+
+def _broadcast_to_thread(thread_id: str, event: dict[str, Any]) -> None:
+    for q in list(_thread_subscribers.get(thread_id, ())):
+        q.put_nowait(event)
 
 
 class CreateThreadRequest(BaseModel):
@@ -110,6 +119,37 @@ def _sync_thread_from_native(thread: dict[str, Any]) -> dict[str, Any]:
         synced = chat_store.replace_messages(thread_id, native)
         thread["messages"] = synced
     return thread
+
+
+# Threads between "send" and the run being registered (terminal hand-back in progress).
+_preparing_turns: set[str] = set()
+
+
+def _terminal_session_name(thread: dict[str, Any]) -> str:
+    return f"{thread['harness_id']}-{thread['id'][:8]}"
+
+
+async def _terminal_session_exists(thread: dict[str, Any]) -> bool:
+    name = _terminal_session_name(thread)
+    return any(s["name"] == name for s in await list_tmux_sessions())
+
+
+async def _reclaim_from_terminal(thread_id: str) -> bool:
+    """Hand a thread's provider session back from Drop to Terminal before a chat turn.
+
+    Exits any CLI still open on the session in the thread's tmux pane (any harness), so the
+    headless turn is the session's only writer, then imports turns typed in the terminal.
+    Returns True if the stored messages changed.
+    """
+    thread = chat_store.get_thread(thread_id)
+    if thread is None or not await _terminal_session_exists(thread):
+        return False
+    await release_interactive_cli_in_tmux(_terminal_session_name(thread), thread["harness_id"])
+    if not thread.get("provider_session_id"):
+        return False
+    before = len(thread.get("messages") or [])
+    synced = await asyncio.to_thread(_sync_thread_from_native, thread)
+    return len(synced.get("messages") or []) != before
 
 
 _MSG_REF_RE = re.compile(
@@ -244,13 +284,17 @@ def _start_background_turn(
         err_msg: str | None = None
         was_cancelled = False
         last_flush_len = 0
+        bound_sid = current.get("provider_session_id")
+
+        def _flush() -> None:
+            chat_store.update_message(
+                asst_msg["id"],
+                content="".join(run.content_parts),
+                reasoning="".join(run.reasoning_parts),
+                tool_events=run.tool_events,
+            )
 
         try:
-            # Avoid Claude session forking if the interactive CLI is still open in its tmux fallback session
-            if current["harness_id"] == "claude" and current.get("provider_session_id"):
-                tmux_name = f"claude-{thread_id[:8]}"
-                await release_interactive_cli_in_tmux(tmux_name, "claude")
-
             async for evt in stream_harness_turn(
                 harness_id=current["harness_id"],
                 prompt=effective_prompt,
@@ -263,9 +307,12 @@ def _start_background_turn(
             ):
                 etype = evt.get("type")
                 if etype == "session_bound":
+                    # Runners re-announce the session id on every stream event; only act on changes.
                     sid = evt["provider_session_id"]
-                    chat_store.update_thread(thread_id, provider_session_id=sid)
-                    run.broadcast({"type": "session_bound", "provider_session_id": sid})
+                    if sid != bound_sid:
+                        bound_sid = sid
+                        chat_store.update_thread(thread_id, provider_session_id=sid)
+                        run.broadcast({"type": "session_bound", "provider_session_id": sid})
 
                 elif etype == "text_delta":
                     chunk = evt["text"]
@@ -274,12 +321,7 @@ def _start_background_turn(
                     total_len = sum(len(p) for p in run.content_parts)
                     if total_len - last_flush_len >= 256:
                         last_flush_len = total_len
-                        chat_store.update_message(
-                            asst_msg["id"],
-                            content="".join(run.content_parts),
-                            reasoning="".join(run.reasoning_parts),
-                            tool_events=run.tool_events,
-                        )
+                        _flush()
 
                 elif etype == "reasoning_delta":
                     chunk = evt["text"]
@@ -297,6 +339,7 @@ def _start_background_turn(
                     run.tool_index[item["id"]] = len(run.tool_events)
                     run.tool_events.append(item)
                     run.broadcast({"type": "tool_use", "message_id": asst_msg["id"], "tool": item})
+                    _flush()
 
                 elif etype == "tool_result":
                     tid = evt.get("id") or ""
@@ -315,6 +358,7 @@ def _start_background_turn(
                             "output": output,
                         }
                     )
+                    _flush()
 
                 elif etype == "usage":
                     chat_store.update_thread(
@@ -356,12 +400,16 @@ def _start_background_turn(
                 }
             )
 
+    # Announce before the worker task gets a chance to run, so every subscriber sees
+    # turn_started ahead of the first delta.
+    run.broadcast(
+        {
+            "type": "turn_started",
+            "user_message": user_msg,
+            "assistant_message": asst_msg,
+        }
+    )
     run.task = asyncio.create_task(_worker())
-    run._initial_event = {
-        "type": "turn_started",
-        "user_message": user_msg,
-        "assistant_message": asst_msg,
-    }
     return run
 
 
@@ -483,6 +531,13 @@ async def drop_to_terminal(thread_id: str) -> dict:
     thread = chat_store.get_thread(thread_id)
     if thread is None:
         raise HTTPException(status_code=404, detail="Thread not found")
+    if thread_id in _active_runs or thread_id in _preparing_turns:
+        # Resuming while the headless turn still writes to the session forks it (Claude) or
+        # fails on the writer lock (Codex). Make the user finish or stop the turn first.
+        raise HTTPException(
+            status_code=409,
+            detail="A chat turn is still running on this thread. Wait for it to finish or press Stop, then Drop to Terminal.",
+        )
     try:
         cmd = build_resume_terminal_command(
             thread["harness_id"],
@@ -512,15 +567,25 @@ async def chat_ws(websocket: WebSocket, thread_id: str) -> None:
         await websocket.close(code=1008)
         return
 
-    queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=2000)
+    # Returning from Drop to Terminal: pull turns typed there into the store first (read-only;
+    # the terminal CLI is left running). Done before subscribing so the snapshot includes them.
+    idle_thread = chat_store.get_thread(thread_id)
+    if (
+        idle_thread is not None
+        and thread_id not in _active_runs
+        and idle_thread.get("provider_session_id")
+        and await _terminal_session_exists(idle_thread)
+    ):
+        await asyncio.to_thread(_sync_thread_from_native, idle_thread)
 
-    def _attach_if_running() -> ActiveThreadRun | None:
-        existing = _active_runs.get(thread_id)
-        if existing is not None:
-            existing.subscribers.add(queue)
-        return existing
-
-    attached_run = _attach_if_running()
+    # Subscribe and snapshot in the same event-loop tick (no await in between): the snapshot
+    # then contains exactly the deltas broadcast so far, and every later delta lands in the
+    # queue behind it. Clients replace their state with this frame on connect and reconnect.
+    queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+    _thread_subscribers.setdefault(thread_id, set()).add(queue)
+    snapshot = chat_store.get_thread(thread_id)
+    if snapshot is not None:
+        queue.put_nowait({"type": "sync", "thread": _overlay_active_run(snapshot)})
 
     async def _sender() -> None:
         try:
@@ -545,17 +610,20 @@ async def chat_ws(websocket: WebSocket, thread_id: str) -> None:
                 prompt = str(payload.get("prompt") or "").strip()
                 if not prompt:
                     continue
-                if thread_id in _active_runs:
-                    await websocket.send_json(
-                        {"type": "error", "message": "A turn is already running on this thread."}
-                    )
+                if thread_id in _active_runs or thread_id in _preparing_turns:
+                    queue.put_nowait({"type": "error", "message": "A turn is already running on this thread."})
                     continue
                 ctx_ids = payload.get("context_thread_ids")
                 clean_ctx = [str(x) for x in ctx_ids] if isinstance(ctx_ids, list) else None
-                run = _start_background_turn(thread_id, prompt, context_thread_ids=clean_ctx)
-                run.subscribers.add(queue)
-                attached_run = run
-                await websocket.send_json(run._initial_event)
+                _preparing_turns.add(thread_id)
+                try:
+                    if await _reclaim_from_terminal(thread_id):
+                        refreshed = chat_store.get_thread(thread_id)
+                        if refreshed is not None:
+                            _broadcast_to_thread(thread_id, {"type": "sync", "thread": refreshed})
+                    _start_background_turn(thread_id, prompt, context_thread_ids=clean_ctx)
+                finally:
+                    _preparing_turns.discard(thread_id)
             elif action == "cancel":
                 run = _active_runs.get(thread_id)
                 if run:
@@ -564,9 +632,9 @@ async def chat_ws(websocket: WebSocket, thread_id: str) -> None:
         pass
     finally:
         # IMPORTANT: Unsubscribe this WebSocket ONLY — never cancel the running agent turn!
-        if attached_run is not None:
-            attached_run.subscribers.discard(queue)
-        current_run = _active_runs.get(thread_id)
-        if current_run is not None:
-            current_run.subscribers.discard(queue)
+        subs = _thread_subscribers.get(thread_id)
+        if subs is not None:
+            subs.discard(queue)
+            if not subs:
+                _thread_subscribers.pop(thread_id, None)
         sender_task.cancel()

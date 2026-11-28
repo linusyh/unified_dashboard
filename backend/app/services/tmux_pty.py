@@ -106,25 +106,70 @@ async def list_tmux_sessions() -> list[dict[str, Any]]:
     return sessions
 
 
+_IDLE_SHELLS = {"bash", "zsh", "fish", "sh", "dash"}
+
+
+def _foreground_pgid(pane_pid: int) -> int | None:
+    """Foreground process group of the pane's tty (field 8 `tpgid` of /proc/<pid>/stat)."""
+    try:
+        stat = Path(f"/proc/{pane_pid}/stat").read_text()
+        fields = stat[stat.rindex(")") + 2 :].split()
+        tpgid = int(fields[5])
+    except (OSError, ValueError, IndexError):
+        return None
+    if tpgid <= 0 or tpgid == pane_pid:
+        return None  # the shell itself is in the foreground: nothing to release
+    return tpgid
+
+
+async def _pane_busy(session_name: str) -> bool:
+    cur = next((s for s in await list_tmux_sessions() if s["name"] == session_name), None)
+    if not cur:
+        return False
+    return (cur.get("current_command") or "").lower() not in _IDLE_SHELLS
+
+
+async def _wait_until_idle(session_name: str, timeout: float) -> bool:
+    deadline = asyncio.get_running_loop().time() + timeout
+    while asyncio.get_running_loop().time() < deadline:
+        if not await _pane_busy(session_name):
+            return True
+        await asyncio.sleep(0.15)
+    return not await _pane_busy(session_name)
+
+
 async def release_interactive_cli_in_tmux(session_name: str, harness_id: str) -> bool:
     """
-    If a managed tmux session is still running an interactive CLI (e.g. `claude`) on the same
-    session ID, gracefully ask it to `/exit` back to the shell before Unified Chat calls `--resume`,
-    preventing Claude Code from forking the session.
+    Make sure no interactive agent CLI is still attached to this thread's provider session in
+    its managed tmux pane. Two live processes on one session is what causes forks: Claude
+    Code branches the transcript, and Codex refuses the second writer outright ("thread
+    already has an active writer") while its TUI keeps showing stale in-memory history.
+
+    Claude gets a graceful `/exit`; anything still running afterwards (any harness) gets
+    SIGTERM, then SIGKILL, on the pane's foreground process group. The shell survives, so the
+    pane and its scrollback stay usable. Returns True if a CLI was running and was released.
     """
-    sessions = await list_tmux_sessions()
-    match = next((s for s in sessions if s["name"] == session_name), None)
-    if not match:
+    if not await _pane_busy(session_name):
         return False
-    cmd = (match.get("current_command") or "").lower()
-    if harness_id == "claude" and ("claude" in cmd or cmd == "node"):
+
+    if harness_id == "claude":
         await _run_tmux(["send-keys", "-t", session_name, "Escape", "/exit", "C-m"], capture_output=False)
-        for _ in range(12):
-            await asyncio.sleep(0.15)
-            cur = next((s for s in await list_tmux_sessions() if s["name"] == session_name), None)
-            if not cur or ("claude" not in (cur.get("current_command") or "").lower()):
-                return True
-        return True
+        if await _wait_until_idle(session_name, 1.8):
+            return True
+
+    code, out, _ = await _run_tmux(["display-message", "-p", "-t", session_name, "#{pane_pid}"])
+    pgid = _foreground_pgid(int(out)) if code == 0 and out.strip().isdigit() else None
+    if pgid is None:
+        return not await _pane_busy(session_name)
+    for sig, wait in ((signal.SIGTERM, 3.0), (signal.SIGKILL, 1.0)):
+        try:
+            os.killpg(pgid, sig)
+        except ProcessLookupError:
+            return True
+        except PermissionError:
+            return False
+        if await _wait_until_idle(session_name, wait):
+            return True
     return False
 
 

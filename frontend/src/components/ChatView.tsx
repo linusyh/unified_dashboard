@@ -270,10 +270,15 @@ export const ChatView = memo(function ChatView({
       setLoadingThread(true)
     }
 
+    // The WebSocket `sync` frame is the authoritative snapshot (taken atomically with the
+    // stream subscription). The HTTP fetch is only a first-paint fallback: once a `sync`
+    // has landed, a late HTTP response would be older and wipe deltas applied since.
+    let gotSync = false
+
     api
       .getChatThread(activeThreadId, controller.signal)
       .then((res) => {
-        if (cancelled) return
+        if (cancelled || gotSync) return
         threadCacheRef.current.set(activeThreadId, res.thread)
         setThread(res.thread)
         setMessages(res.thread.messages ?? [])
@@ -282,25 +287,51 @@ export const ChatView = memo(function ChatView({
         requestAnimationFrame(() => endRef.current?.scrollIntoView({ behavior: 'auto' }))
       })
       .catch((err) => {
-        if (cancelled || (err instanceof DOMException && err.name === 'AbortError')) return
+        if (cancelled || gotSync || (err instanceof DOMException && err.name === 'AbortError')) return
         setLoadingThread(false)
         setError(err instanceof Error ? err.message : String(err))
       })
 
-    const socket = new WebSocket(wsUrl(`/ws/chat/${encodeURIComponent(activeThreadId)}`))
-    wsRef.current = socket
-    socket.onopen = () => {
-      if (!cancelled) setWsReady(true)
-    }
-    socket.onclose = () => {
-      if (!cancelled) setWsReady(false)
+    let socket: WebSocket | null = null
+    let retryTimer: number | undefined
+    let retryDelay = 500
+
+    // Turns run server-side regardless of this socket, so if it drops (laptop sleep,
+    // Tailscale blip, backend reload) reconnect and let the fresh `sync` frame catch us up.
+    const connect = () => {
+      const sock = new WebSocket(wsUrl(`/ws/chat/${encodeURIComponent(activeThreadId)}`))
+      socket = sock
+      wsRef.current = sock
+      sock.onopen = () => {
+        if (cancelled) return
+        retryDelay = 500
+        setWsReady(true)
+      }
+      sock.onclose = () => {
+        if (cancelled || socket !== sock) return
+        setWsReady(false)
+        retryTimer = window.setTimeout(connect, retryDelay)
+        retryDelay = Math.min(retryDelay * 2, 5000)
+      }
+      sock.onmessage = handleFrame
     }
 
-    socket.onmessage = (evt) => {
+    const handleFrame = (evt: MessageEvent) => {
       if (cancelled) return
       try {
         const data = JSON.parse(String(evt.data))
-        if (data.type === 'turn_started') {
+        if (data.type === 'sync') {
+          const firstSync = !gotSync
+          gotSync = true
+          threadCacheRef.current.set(activeThreadId, data.thread)
+          setThread(data.thread)
+          setMessages(data.thread.messages ?? [])
+          setRunning(data.thread.status === 'running')
+          setLoadingThread(false)
+          if (firstSync) {
+            requestAnimationFrame(() => endRef.current?.scrollIntoView({ behavior: 'auto' }))
+          }
+        } else if (data.type === 'turn_started') {
           setRunning(true)
           setMessages((prev) => {
             if (prev.some((m) => m.id === data.assistant_message.id)) return prev
@@ -362,10 +393,13 @@ export const ChatView = memo(function ChatView({
       }
     }
 
+    connect()
+
     return () => {
       cancelled = true
       controller.abort()
-      socket.close()
+      window.clearTimeout(retryTimer)
+      socket?.close()
       if (wsRef.current === socket) {
         wsRef.current = null
       }
@@ -966,10 +1000,14 @@ export const ChatView = memo(function ChatView({
                 <span className="hidden md:inline">Sync</span>
               </button>
               <button
-                disabled={droppingTerminal}
+                disabled={droppingTerminal || running}
                 onClick={handleDropToTerminal}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-100 transition-colors disabled:opacity-50"
-                title="Resume this exact session inside an interactive tmux terminal"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-100 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                title={
+                  running
+                    ? 'A turn is still running. Wait for it to finish (or press Stop) before dropping to the terminal, or the session would get two writers.'
+                    : 'Resume this exact session inside an interactive tmux terminal. Sending from chat again closes the terminal CLI and imports its turns.'
+                }
               >
                 <Terminal className="h-3.5 w-3.5 text-cyan-400" />
                 <span className="hidden sm:inline">{droppingTerminal ? 'Opening...' : 'Drop to Terminal'}</span>

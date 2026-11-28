@@ -554,3 +554,99 @@ def test_shared_brain_memory_skills_context_and_mcp(tmp_path, monkeypatch):
     assert all(h["registered"] for h in status["harnesses"])
 
 
+
+
+def test_chat_ws_sync_snapshot_and_multi_client_fanout(tmp_path, monkeypatch):
+    """A client that connects (or reconnects) mid-turn must not lose any streamed text."""
+    import asyncio
+    import threading
+
+    test_store = ChatStore(db_path=tmp_path / "test_chat_sync.db")
+    monkeypatch.setattr(chat_router, "chat_store", test_store)
+
+    first_chunk_out = threading.Event()
+    release = threading.Event()
+
+    async def fake_stream(harness_id, prompt, workspace, provider_session_id, model, handle, permission_mode="auto", effort=None):
+        for _ in range(3):
+            # Runners repeat the session id on every event; it must be broadcast only once.
+            yield {"type": "session_bound", "provider_session_id": "sess-sync-1"}
+        yield {"type": "text_delta", "text": "first half, "}
+        first_chunk_out.set()
+        while not release.is_set():
+            await asyncio.sleep(0.01)
+        yield {"type": "text_delta", "text": "second half"}
+
+    monkeypatch.setattr(chat_router, "stream_harness_turn", fake_stream)
+    thread = test_store.create_thread("claude", title="Sync Test", workspace_path=str(tmp_path))
+    url = f"/ws/chat/{thread['id']}"
+
+    def drain(ws):
+        events = []
+        while True:
+            evt = ws.receive_json()
+            events.append(evt)
+            if evt["type"] == "turn_completed":
+                return events
+
+    # Entering the client shares ONE event loop across all sockets, like uvicorn. Without it,
+    # TestClient gives each websocket its own loop and cross-loop asyncio.Queue wakeups hang.
+    with TestClient(app) as shared, shared.websocket_connect(url) as sender, shared.websocket_connect(url) as observer:
+        # Every connection opens with an authoritative snapshot
+        assert sender.receive_json()["type"] == "sync"
+        idle_sync = observer.receive_json()
+        assert idle_sync["type"] == "sync" and idle_sync["thread"]["messages"] == []
+
+        sender.send_text(json.dumps({"type": "send", "prompt": "stream please"}))
+        assert first_chunk_out.wait(timeout=5)
+
+        # A late joiner gets the partial text in its snapshot, then only the remaining deltas
+        with shared.websocket_connect(url) as late:
+            late_sync = late.receive_json()
+            assert late_sync["type"] == "sync"
+            assert late_sync["thread"]["status"] == "running"
+            late_msgs = late_sync["thread"]["messages"]
+            assert [m["role"] for m in late_msgs] == ["user", "assistant"]
+            assert late_msgs[1]["content"] == "first half, "
+            assert late_msgs[1]["status"] == "streaming"
+
+            release.set()
+            late_events = drain(late)
+            assert [e["text"] for e in late_events if e["type"] == "text_delta"] == ["second half"]
+
+        # The socket that sent the prompt and a passive second client both see the whole turn
+        for ws in (sender, observer):
+            events = drain(ws)
+            types = [e["type"] for e in events]
+            assert types[0] == "turn_started"
+            assert types.count("session_bound") == 1
+            assert "".join(e["text"] for e in events if e["type"] == "text_delta") == "first half, second half"
+
+    assert thread["id"] not in chat_router._thread_subscribers
+    final = test_store.get_thread(thread["id"])
+    assert final["messages"][1]["content"] == "first half, second half"
+    assert final["messages"][1]["status"] == "complete"
+
+
+def test_claude_transcript_sync_skips_cli_meta_records(tmp_path, monkeypatch):
+    from app.services.transcript_sync import load_native_transcript
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    proj = tmp_path / ".claude" / "projects" / "-tmp-proj"
+    proj.mkdir(parents=True)
+    records = [
+        {"type": "user", "isMeta": True, "message": {"content": "<local-command-caveat>Caveat</local-command-caveat>"}},
+        {"type": "user", "message": {"content": "<command-name>/model</command-name>\n<command-message>model</command-message>"}},
+        {"type": "user", "message": {"content": "<local-command-stdout>Set model</local-command-stdout>"}},
+        {"type": "user", "message": {"content": "Real question"}},
+        {"type": "assistant", "message": {"content": [{"type": "text", "text": "Part one"}]}},
+        {"type": "user", "message": {"content": "<task-notification>done</task-notification>"}},
+        {"type": "assistant", "message": {"content": [{"type": "text", "text": "Part two"}]}},
+    ]
+    (proj / "sess-meta-1.jsonl").write_text("\n".join(json.dumps(r) for r in records))
+
+    msgs = load_native_transcript("claude", "sess-meta-1")
+    assert [(m["role"], m["content"]) for m in msgs] == [
+        ("user", "Real question"),
+        ("assistant", "Part one\n\nPart two"),
+    ]
