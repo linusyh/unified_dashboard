@@ -22,6 +22,7 @@ from app.services.harness_svc import harness_registry
 from app.services.tmux_pty import (
     ensure_tmux_session,
     find_thread_tmux_session,
+    list_tmux_sessions,
     release_interactive_cli_in_tmux,
 )
 from app.services.transcript_sync import load_native_transcript
