@@ -1,10 +1,16 @@
 """OpenCode engine: the dashboard is one client of a live `opencode serve` HTTP server.
 
-One server process (owned by this engine, bound to 127.0.0.1 on an ephemeral port, guarded
-by a random basic-auth password) serves every workspace: OpenCode scopes each request to a
-project instance via the `directory` query parameter, so no per-workspace server is needed.
-The terminal TUI joins the same server with `opencode attach <url> --session <id>`, which
-makes the server the single writer for the session while both UIs watch it live.
+One server process (bound to 127.0.0.1 on an ephemeral port, guarded by a random basic-auth
+password) serves every workspace: OpenCode scopes each request to a project instance via the
+`directory` query parameter, so no per-workspace server is needed. The terminal TUI joins the
+same server with `opencode attach <url> --session <id>`, which makes the server the single
+writer for the session while both UIs watch it live.
+
+The server is NOT a child of the dashboard backend: it runs as a transient systemd --user unit
+(`aod-opencode-server-<data-dir hash>`), so backend reloads, crashes and restarts never touch
+it, in-flight turns keep running and attached TUIs stay connected. The engine persists the
+connection state in a 0600 file and only re-attaches on start; `shutdown()` disconnects and
+`stop_server()` is the explicit admin action that stops it.
 
 Endpoints used (from the server's OpenAPI doc at `GET /doc`, opencode 1.19):
     GET  /global/health                         liveness
@@ -26,13 +32,15 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import fcntl
+import hashlib
 import json
 import logging
 import os
+import re
 import secrets
 import shlex
 import shutil
-import signal
 import socket
 import time
 from collections.abc import AsyncIterator
@@ -82,14 +90,158 @@ def _free_port() -> int:
         return int(sock.getsockname()[1])
 
 
-def _set_pdeathsig() -> None:  # pragma: no cover - runs in the child
-    """Linux: have the server die with the dashboard instead of leaking on a crash."""
-    try:
-        import ctypes
+# ----- detached hosting: systemd --user transient units -----------------------------------
+# Harness servers must outlive the dashboard backend (uvicorn reloads, crashes, restarts), so
+# they are never our children: `systemd-run --user` hands them to the user's service manager,
+# in their own cgroup, and returns. The backend only (re)connects. Shared with the Codex engine.
+_ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_UNIT_ENV_SKIP = {
+    "INVOCATION_ID", "JOURNAL_STREAM", "MANAGERPID", "NOTIFY_SOCKET", "LISTEN_PID", "LISTEN_FDS",
+    "LISTEN_FDNAMES", "WATCHDOG_PID", "WATCHDOG_USEC", "SYSTEMD_EXEC_PID", "TMUX", "TMUX_PANE",
+    "OLDPWD", "SHLVL", "_",
+}
 
-        ctypes.CDLL("libc.so.6", use_errno=True).prctl(1, signal.SIGTERM)  # PR_SET_PDEATHSIG
-    except Exception:
-        pass
+
+def systemd_user_available() -> bool:
+    return bool(shutil.which("systemd-run") and shutil.which("systemctl"))
+
+
+async def _run_cmd(argv: list[str], env: dict[str, str] | None = None, timeout: float = 20.0) -> tuple[int, str, str]:
+    proc = await asyncio.create_subprocess_exec(
+        *argv, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE, env=env,
+    )
+    try:
+        out, err = await asyncio.wait_for(proc.communicate(), timeout)
+    except TimeoutError:
+        with contextlib.suppress(ProcessLookupError):
+            proc.kill()
+        await proc.wait()
+        return 124, "", f"{argv[0]} timed out"
+    return proc.returncode or 0, out.decode(errors="replace").strip(), err.decode(errors="replace").strip()
+
+
+async def start_detached_unit(
+    unit: str, argv: list[str], env: dict[str, str], cwd: str, log_path: Path, scope: bool = False
+) -> None:
+    """Run `argv` as a transient systemd --user unit (not a descendant of this process).
+
+    Environment values never appear on a command line: systemd-run gets them through its own
+    environment and is told only the variable *names* (`--setenv=NAME`). With `scope=True` the
+    command runs in a new scope instead (for self-daemonizing starters such as
+    `codex app-server daemon start`): the starter exits, its daemon stays in the scope cgroup.
+    """
+    if not systemd_user_available():
+        raise RuntimeError("systemd-run/systemctl (systemd --user) is required to host harness servers")
+    cmd = ["systemd-run", "--user", "--quiet", "--collect", f"--unit={unit}"]
+    if scope:
+        cmd.append("--scope")
+    else:
+        names = sorted(k for k in env if _ENV_NAME_RE.match(k) and k not in _UNIT_ENV_SKIP)
+        cmd += [
+            "--service-type=exec",
+            f"--working-directory={cwd}",
+            "-p", f"StandardOutput=append:{log_path}",
+            "-p", f"StandardError=append:{log_path}",
+            "-p", "TimeoutStopSec=10",
+            *[f"--setenv={n}" for n in names],
+        ]
+    cmd += ["--", *argv]
+    if scope:
+        with open(log_path, "ab") as logf:
+            proc = await asyncio.create_subprocess_exec(
+                *cmd, stdin=asyncio.subprocess.DEVNULL, stdout=logf, stderr=logf, env=env, cwd=cwd,
+            )
+            try:
+                rc = await asyncio.wait_for(proc.wait(), 60.0)
+            except TimeoutError:
+                rc = 124
+        if rc != 0:
+            raise RuntimeError(f"{' '.join(argv[:4])} failed (exit {rc}); see {log_path}")
+        return
+    rc, _out, err = await _run_cmd(cmd, env=env)
+    if rc != 0:
+        raise RuntimeError(f"systemd-run failed for {unit} (exit {rc}): {err[:300]}")
+
+
+async def unit_active(unit: str) -> bool:
+    if not systemd_user_available():
+        return False
+    rc, _, _ = await _run_cmd(["systemctl", "--user", "is-active", "--quiet", unit], timeout=10.0)
+    return rc == 0
+
+
+async def unit_main_pid(unit: str) -> int | None:
+    rc, out, _ = await _run_cmd(["systemctl", "--user", "show", "-p", "MainPID", "--value", unit], timeout=10.0)
+    return int(out) if rc == 0 and out.isdigit() and int(out) > 0 else None
+
+
+async def stop_unit(unit: str) -> None:
+    """Stop a unit this dashboard started (its name is recorded in our own state file)."""
+    if systemd_user_available():
+        await _run_cmd(["systemctl", "--user", "stop", unit], timeout=30.0)
+
+
+def unit_suffix(data_dir: Path) -> str:
+    """Stable per-data-dir suffix: one shared server per dashboard install, and test sandboxes
+    (their own AOD_DATA_DIR) never collide with the live one."""
+    return hashlib.sha1(str(Path(data_dir).expanduser().resolve()).encode()).hexdigest()[:8]
+
+
+def write_private_file(path: Path, content: str, mode: int = 0o600) -> None:
+    """Atomically write a file that is created with `mode` from the start (never world-readable)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{secrets.token_hex(4)}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+    try:
+        with os.fdopen(fd, "w") as fh:
+            fh.write(content)
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(tmp)
+        raise
+
+
+@contextlib.asynccontextmanager
+async def file_lock(path: Path) -> AsyncIterator[None]:
+    """Cross-process lock so two backends (e.g. a reload racing a shutdown) never start two servers."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        await asyncio.to_thread(fcntl.flock, fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        with contextlib.suppress(OSError):
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+
+
+def read_env_state(path: Path) -> dict[str, str] | None:
+    """Parse our `KEY='value'` state file (sh-sourceable, so the attach wrapper can use it)."""
+    try:
+        text = path.read_text()
+    except OSError:
+        return None
+    out: dict[str, str] = {}
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, raw = line.partition("=")
+        try:
+            vals = shlex.split(raw)
+        except ValueError:
+            continue
+        out[key.strip()] = vals[0] if vals else ""
+    return out or None
+
+
+def format_env_state(values: dict[str, Any], header: str) -> str:
+    lines = [f"# {header}"]
+    lines += [f"{k}={shlex.quote(str(v))}" for k, v in values.items() if v is not None]
+    return "\n".join(lines) + "\n"
 
 
 class _Turn:
@@ -114,11 +266,16 @@ class OpencodeEngine(SessionEngine):
     start_timeout = 30.0
     request_timeout = 15.0
 
-    def __init__(self, binary: str | None = None) -> None:
+    def __init__(
+        self,
+        binary: str | None = None,
+        unit_name: str | None = None,
+        state_dir: Path | None = None,
+    ) -> None:
         self._binary = binary
-        self._password = secrets.token_urlsafe(24)
-        self._port: int | None = None
-        self._proc: asyncio.subprocess.Process | None = None
+        self._unit_name = unit_name
+        self._state_dir = state_dir
+        self._state: dict[str, str] | None = None  # connection state (mirrors the 0600 file)
         self._client: httpx.AsyncClient | None = None
         self._events_task: asyncio.Task[None] | None = None
         self._stream_ready = asyncio.Event()
@@ -127,106 +284,219 @@ class OpencodeEngine(SessionEngine):
         self._directories: dict[str, str] = {}  # session id -> its own directory
 
     # ----- lifecycle -------------------------------------------------------------------
+    # The server runs as a transient systemd --user unit, never as a child of the backend, so a
+    # backend reload/crash/restart leaves it (and every in-flight turn and attached TUI) alive.
+    # Connection state lives in `<data_dir>/run/opencode-server.env` (0600, sh-sourceable):
+    #   AOD_OPENCODE_URL, AOD_OPENCODE_PORT, AOD_OPENCODE_UNIT, AOD_OPENCODE_PID,
+    #   AOD_OPENCODE_BIN, AOD_OPENCODE_STARTED_AT, OPENCODE_SERVER_USERNAME, OPENCODE_SERVER_PASSWORD
+    @property
+    def run_dir(self) -> Path:
+        if self._state_dir is not None:
+            return Path(self._state_dir)
+        from app.config import settings
+
+        return Path(settings.data_dir) / "run"
+
+    @property
+    def state_path(self) -> Path:
+        return self.run_dir / "opencode-server.env"
+
+    @property
+    def attach_script(self) -> Path:
+        return self.run_dir / "opencode-attach"
+
+    @property
+    def unit_name(self) -> str:
+        if self._unit_name is None:
+            self._unit_name = f"aod-opencode-server-{unit_suffix(self.run_dir.parent)}"
+        return self._unit_name
+
     @property
     def base_url(self) -> str:
-        if self._port is None:
-            self._port = _free_port()
-        return f"http://127.0.0.1:{self._port}"
+        return (self._state or {}).get("AOD_OPENCODE_URL", "")
+
+    @property
+    def _password(self) -> str:
+        return (self._state or {}).get("OPENCODE_SERVER_PASSWORD", "")
 
     def _server_alive(self) -> bool:
-        return self._proc is not None and self._proc.returncode is None
+        return self._state is not None
+
+    def _use_state(self, state: dict[str, str] | None) -> None:
+        if state != self._state:
+            self._state = state
+            self._reset_client()
 
     async def start(self) -> None:
+        """Connect to the shared server, starting it only if no healthy one is recorded."""
         async with self._start_lock:
-            if self._server_alive() and await self._healthy():
-                self._ensure_event_task()
-                return
-            await self._stop_server()
-            await self._spawn_server()
+            if not (self._state is not None and await self._healthy()):
+                await self._ensure_server()
             self._ensure_event_task()
         await asyncio.wait_for(self._stream_ready.wait(), timeout=self.start_timeout)
 
     async def _healthy(self) -> bool:
+        if self._state is None:
+            return False
         try:
             res = await self._http().get("/global/health", timeout=3.0)
             return res.status_code == 200
         except httpx.HTTPError:
             return False
 
+    async def _ensure_server(self) -> None:
+        async with file_lock(self.run_dir / "opencode-server.lock"):
+            state = read_env_state(self.state_path)
+            if state and state.get("AOD_OPENCODE_URL") and state.get("OPENCODE_SERVER_PASSWORD"):
+                self._use_state(state)
+                if await self._healthy():
+                    log.info("opencode: reconnected to %s (%s)", self.base_url, state.get("AOD_OPENCODE_UNIT"))
+                    self.ensure_attach_script()
+                    return
+                unit = state.get("AOD_OPENCODE_UNIT") or ""
+                if unit and await unit_active(unit):
+                    deadline = time.monotonic() + 5.0  # may still be starting up
+                    while time.monotonic() < deadline:
+                        await asyncio.sleep(0.25)
+                        if await self._healthy():
+                            self.ensure_attach_script()
+                            return
+            await self._spawn_server()
+
     async def _spawn_server(self) -> None:
         binary = self._binary or shutil.which("opencode")
         if not binary:
             raise RuntimeError("OpenCode CLI (`opencode`) is not installed.")
-        from app.config import settings
+        binary = os.path.abspath(binary)
         from app.services.tmux_pty import _clean_shell_env
 
-        env = _clean_shell_env()
-        env["OPENCODE_SERVER_PASSWORD"] = self._password
-        env["OPENCODE_SERVER_USERNAME"] = _AUTH_USER
-        env["PWD"] = str(Path.home())  # opencode resolves its default directory from $PWD
-        log_dir = Path(settings.data_dir)
-        log_dir.mkdir(parents=True, exist_ok=True)
+        unit = self.unit_name
+        # Our unit, but without usable credentials (state lost) or hung: replace it.
+        if await unit_active(unit):
+            log.warning("opencode: replacing unhealthy server unit %s", unit)
+            await stop_unit(unit)
+        self.run_dir.mkdir(parents=True, exist_ok=True)
+        log_path = self.run_dir.parent / "opencode-serve.log"
+        home = str(Path.home())
         last_error = "unknown error"
-        for attempt in range(3):
-            port = self._port if (attempt == 0 and self._port) else _free_port()
-            self._port = port
-            with open(log_dir / "opencode-serve.log", "ab") as log_file:
-                self._proc = await asyncio.create_subprocess_exec(
-                    binary, "serve", "--hostname", "127.0.0.1", "--port", str(port),
-                    cwd=str(Path.home()),
-                    stdin=asyncio.subprocess.DEVNULL,
-                    stdout=log_file,
-                    stderr=log_file,
-                    env=env,
-                    start_new_session=True,
-                    preexec_fn=_set_pdeathsig,
+        for _attempt in range(3):
+            port = _free_port()
+            password = secrets.token_urlsafe(24)
+            state = {
+                "AOD_OPENCODE_URL": f"http://127.0.0.1:{port}",
+                "AOD_OPENCODE_PORT": str(port),
+                "AOD_OPENCODE_UNIT": unit,
+                "AOD_OPENCODE_PID": "",
+                "AOD_OPENCODE_BIN": binary,
+                "AOD_OPENCODE_STARTED_AT": str(int(time.time())),
+                "OPENCODE_SERVER_USERNAME": _AUTH_USER,
+                "OPENCODE_SERVER_PASSWORD": password,
+            }
+            # Record the unit before it exists so a crash right after spawning can't orphan it.
+            self._write_state(state)
+            self._use_state(state)
+            env = _clean_shell_env()
+            env["OPENCODE_SERVER_PASSWORD"] = password
+            env["OPENCODE_SERVER_USERNAME"] = _AUTH_USER
+            env["PWD"] = home  # opencode resolves its default directory from $PWD
+            try:
+                await start_detached_unit(
+                    unit, [binary, "serve", "--hostname", "127.0.0.1", "--port", str(port)],
+                    env=env, cwd=home, log_path=log_path,
                 )
-            self._reset_client()
+            except RuntimeError as exc:
+                last_error = str(exc)
+                await stop_unit(unit)
+                continue
             deadline = time.monotonic() + self.start_timeout
+            checks = 0
             while time.monotonic() < deadline:
-                if self._proc.returncode is not None:
-                    last_error = f"opencode serve exited with status {self._proc.returncode}"
-                    break
                 if await self._healthy():
-                    log.info("opencode serve started on %s (pid %s)", self.base_url, self._proc.pid)
+                    state["AOD_OPENCODE_PID"] = str(await unit_main_pid(unit) or "")
+                    self._write_state(state)
+                    self._state = state
+                    self.ensure_attach_script()
+                    log.info("opencode serve started on %s (unit %s, pid %s)", self.base_url, unit, state["AOD_OPENCODE_PID"])
                     return
+                checks += 1
+                if checks % 4 == 0 and not await unit_active(unit):
+                    last_error = f"opencode serve exited (see {log_path})"
+                    break
                 await asyncio.sleep(0.25)
             else:
                 last_error = "opencode serve did not become healthy in time"
-            await self._stop_server()
+            await stop_unit(unit)
+        with contextlib.suppress(FileNotFoundError):
+            self.state_path.unlink()
+        self._use_state(None)
         raise RuntimeError(last_error)
 
-    async def _stop_server(self) -> None:
-        proc, self._proc = self._proc, None
-        if proc is None or proc.returncode is not None:
-            return
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(proc.pid, signal.SIGTERM)
+    def _write_state(self, state: dict[str, str]) -> None:
+        write_private_file(
+            self.state_path,
+            format_env_state(state, "Agent Ops Dashboard: shared `opencode serve` connection state (0600, do not edit)"),
+        )
+
+    def ensure_attach_script(self) -> Path:
+        """0700 wrapper that sources the 0600 state file and execs `opencode attach`, so the
+        password is passed via OPENCODE_SERVER_PASSWORD and never typed into a pane/history."""
+        content = (
+            "#!/bin/sh\n"
+            "# Agent Ops Dashboard: attach the OpenCode TUI to the dashboard's shared server.\n"
+            "# Credentials come from the 0600 state file, never from the command line.\n"
+            "set -e\n"
+            "set -a\n"
+            f". {shlex.quote(str(self.state_path))}\n"
+            "set +a\n"
+            'exec "${AOD_OPENCODE_BIN:-opencode}" attach "$AOD_OPENCODE_URL" "$@"\n'
+        )
+        path = self.attach_script
         try:
-            await asyncio.wait_for(proc.wait(), timeout=5.0)
-        except TimeoutError:
-            with contextlib.suppress(ProcessLookupError):
-                os.killpg(proc.pid, signal.SIGKILL)
-            await proc.wait()
+            current = path.read_text()
+        except OSError:
+            current = None
+        if current != content or (path.stat().st_mode & 0o777) != 0o700:
+            write_private_file(path, content, mode=0o700)
+        return path
 
     async def shutdown(self) -> None:
+        """Disconnect only. The server (and every turn/TUI on it) keeps running."""
         if self._events_task is not None:
             self._events_task.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await self._events_task
             self._events_task = None
-        await self._stop_server()
+        self._stream_ready.clear()
         if self._client is not None:
             await self._client.aclose()
             self._client = None
 
+    async def stop_server(self) -> bool:
+        """Admin action: stop the shared server (ends every running OpenCode turn and attached
+        TUI). Returns True if a recorded server unit was stopped."""
+        await self.shutdown()
+        async with self._start_lock, file_lock(self.run_dir / "opencode-server.lock"):
+            state = read_env_state(self.state_path) or self._state or {}
+            unit = state.get("AOD_OPENCODE_UNIT") or ""
+            stopped = False
+            if unit:
+                stopped = await unit_active(unit)
+                await stop_unit(unit)
+            with contextlib.suppress(FileNotFoundError):
+                self.state_path.unlink()
+            self._use_state(None)
+            return stopped
+
     def _reset_client(self) -> None:
         old, self._client = self._client, None
         if old is not None:
-            asyncio.ensure_future(old.aclose())
+            with contextlib.suppress(RuntimeError):
+                asyncio.ensure_future(old.aclose())
 
     def _http(self) -> httpx.AsyncClient:
         if self._client is None:
+            if self._state is None:
+                raise RuntimeError("opencode server is not connected")
             self._client = httpx.AsyncClient(
                 base_url=self.base_url,
                 auth=(_AUTH_USER, self._password),
@@ -279,11 +549,12 @@ class OpencodeEngine(SessionEngine):
             for turn in list(self._turns.values()):
                 turn.queue.put_nowait({"type": "_stream_lost", "properties": {}})
             await asyncio.sleep(0.5)
-            if not self._server_alive():
+            if not await self._healthy():
+                # Server gone (crash / admin stop): reconnect to a recorded healthy one or start one.
                 with contextlib.suppress(Exception):
                     async with self._start_lock:
-                        if not self._server_alive():
-                            await self._spawn_server()
+                        if not await self._healthy():
+                            await self._ensure_server()
 
     def _dispatch(self, evt: dict[str, Any]) -> None:
         payload = evt.get("payload") if isinstance(evt.get("payload"), dict) else evt
@@ -692,11 +963,12 @@ class OpencodeEngine(SessionEngine):
 
     # ----- terminal --------------------------------------------------------------------
     def terminal_command(self, session: EngineSession) -> str:
-        """`opencode attach` to this engine's server. Valid while the server runs (callers
-        should `await start()` first; the port is reserved so a later start() reuses it)."""
+        """`opencode attach` to the shared server through the 0700 wrapper script, which reads
+        the URL and password from the 0600 state file at exec time: no secret is typed into the
+        tmux pane or shell history, and the command stays valid if the server is replaced."""
         sid = session.provider_session_id
         directory = (self._directories.get(sid) if sid else None) or session.workspace
-        parts = ["opencode", "attach", self.base_url, "--password", self._password]
+        parts = [str(self.ensure_attach_script())]
         if directory:
             parts.extend(["--dir", directory])
         if sid:

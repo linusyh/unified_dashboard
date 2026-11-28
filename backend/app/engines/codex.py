@@ -16,11 +16,13 @@ Why this shape (verified against codex-cli 0.172.0):
   spawning a *second* in-process server next to the daemon that already held the thread.
 
 So the engine is shared (`shared_terminal=True`): it connects to the managed daemon when one is
-running, otherwise it starts a private app-server on its own socket, and `terminal_command`
+running (starting it with `codex app-server daemon start` if needed), and `terminal_command`
 returns `codex --remote <that socket> resume <id>` so the TUI joins the same live writer.
+No app-server is ever a child of the dashboard backend, so backend restarts never end a turn.
 
-Configuration: `AOD_CODEX_APP_SERVER` = `auto` (default: daemon if running, else private) |
-`daemon` | `private` | an explicit `unix://PATH` / `ws://HOST:PORT` endpoint.
+Configuration: `AOD_CODEX_APP_SERVER` = `auto` (default: recorded/daemon, start the daemon if
+needed, private detached server only as a fallback) | `daemon` (connect only) | `private` (a
+dashboard-owned detached app-server; mainly for tests) | an explicit `unix://PATH` / `ws://HOST:PORT`.
 """
 
 from __future__ import annotations
@@ -32,8 +34,10 @@ import json
 import logging
 import os
 import shlex
+import secrets
 import shutil
 import socket
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -46,6 +50,9 @@ from .base import (
     PermissionDecision,
     SessionEngine,
 )
+
+# Detached-hosting helpers (systemd --user transient units, 0600 state, cross-process lock).
+from .opencode import file_lock, start_detached_unit, stop_unit, unit_active, unit_suffix, write_private_file
 
 log = logging.getLogger(__name__)
 
@@ -443,75 +450,174 @@ class CodexEngine(SessionEngine):
         transport_factory: TransportFactory | None = None,
         private_socket: Path | None = None,
         binary: str | None = None,
+        unit_name: str | None = None,
+        state_dir: Path | None = None,
     ):
         self._mode = endpoint or os.environ.get("AOD_CODEX_APP_SERVER") or "auto"
         self._transport_factory = transport_factory or websocket_transport
-        if private_socket is None:
-            from app.config import settings
+        from app.config import settings
 
-            private_socket = Path(settings.data_dir) / "run" / "codex-app-server.sock"
+        data_dir = Path(settings.data_dir)
+        self._state_dir = Path(state_dir) if state_dir is not None else data_dir / "run"
+        if private_socket is None:
+            private_socket = self._state_dir / "codex-app-server.sock"
         self._private_socket = private_socket
         self._binary = binary
+        self._unit_name = unit_name or f"aod-codex-app-server-{unit_suffix(self._state_dir.parent)}"
         self._client: AppServerClient | None = None
         self._endpoint: str | None = None
-        self._proc: asyncio.subprocess.Process | None = None
         self._connect_lock = asyncio.Lock()
         self._active: dict[str, _ActiveTurn] = {}
 
     # ----- endpoint / lifecycle ---------------------------------------------------------
+    # No app-server is ever a child of the backend: the managed daemon is started the way the
+    # user would (`codex app-server daemon start`, inside its own systemd scope), and a private
+    # server runs as a transient systemd --user unit. Either way a backend reload/crash/restart
+    # leaves it and its in-flight turns running; the engine only reconnects.
+    # State: `<data_dir>/run/codex-app-server.json` (0600):
+    #   {"kind": "daemon"|"private", "endpoint": "unix://...", "unit": str|null,
+    #    "started_by_dashboard": bool, "started_at": int}
+    @property
+    def state_path(self) -> Path:
+        return self._state_dir / "codex-app-server.json"
+
+    def _read_state(self) -> dict[str, Any] | None:
+        try:
+            data = json.loads(self.state_path.read_text())
+        except (OSError, ValueError):
+            return None
+        return data if isinstance(data, dict) and isinstance(data.get("endpoint"), str) else None
+
+    def _write_state(self, kind: str, endpoint: str, unit: str | None, started: bool) -> None:
+        write_private_file(self.state_path, json.dumps({
+            "kind": kind, "endpoint": endpoint, "unit": unit,
+            "started_by_dashboard": started, "started_at": int(time.time()),
+        }, indent=2) + "\n")
+
+    @staticmethod
+    def _endpoint_alive(endpoint: str) -> bool:
+        return endpoint.startswith("unix://") and _socket_alive(Path(endpoint[len("unix://"):]))
+
     def _resolve_endpoint(self) -> str:
-        if self._proc is not None and self._proc.returncode is None:
-            return f"unix://{self._private_socket}"
+        """Where the server is (or will be), without starting anything."""
         mode = self._mode
         if mode.startswith(("unix://", "ws://", "wss://")):
             return mode
+        state = self._read_state()
+        if state and state.get("kind") in (("daemon", "private") if mode == "auto" else (mode,)):
+            if self._endpoint_alive(state["endpoint"]):
+                return state["endpoint"]
         if mode in ("auto", "daemon"):
             sock = daemon_socket_path()
             if _socket_alive(sock):
                 return f"unix://{sock}"
             if mode == "daemon":
                 raise EngineUnavailable(f"Codex app-server daemon is not running ({sock})")
+            if _socket_alive(self._private_socket):
+                return f"unix://{self._private_socket}"
+            return f"unix://{sock}"  # auto: _ensure_server starts the daemon there
         return f"unix://{self._private_socket}"
 
     def _codex_binary(self) -> str:
         binary = self._binary or shutil.which("codex")
         if not binary:
             raise EngineUnavailable("Codex CLI (`codex`) is not installed.")
-        return binary
+        return os.path.abspath(binary)
 
-    async def _spawn_private(self) -> None:
-        path = self._private_socket
-        if _socket_alive(path):
-            return  # left running by an earlier dashboard process; reuse it
+    async def _ensure_server(self) -> str:
+        """Resolve the endpoint, starting a detached server only when none is reachable.
+
+        auto: the server recorded in our state file if still alive (continuity across backend
+        restarts), else the user's managed daemon if running, else start that daemon the
+        supported way, else (daemon start failed) a private detached app-server.
+        private: our private detached app-server (started if not running). Used by tests."""
+        endpoint = self._resolve_endpoint()
+        if self._mode.startswith(("unix://", "ws://", "wss://")) or self._endpoint_alive(endpoint):
+            return endpoint
+        async with file_lock(self._state_dir / "codex-app-server.lock"):
+            endpoint = self._resolve_endpoint()  # another backend may have started it meanwhile
+            if self._endpoint_alive(endpoint):
+                return endpoint
+            if self._mode == "auto":
+                try:
+                    return await self._start_daemon()
+                except EngineUnavailable as exc:
+                    log.warning("codex: %s; falling back to a private detached app-server", exc)
+            return await self._start_private()
+
+    async def _start_daemon(self) -> str:
+        """`codex app-server daemon start` (no flags, no reconfiguration), run in its own
+        systemd scope so the daemon it forks lands outside the backend's process tree/cgroup."""
         binary = self._codex_binary()
+        from app.services.tmux_pty import _clean_shell_env
+
+        self._state_dir.mkdir(parents=True, exist_ok=True)
+        log_path = self._state_dir / "codex-app-server.log"
+        argv = [binary, "app-server", "daemon", "start"]
+        unit = f"{self._unit_name}-daemon-start-{secrets.token_hex(3)}"
+        try:
+            await start_detached_unit(unit, argv, env=_clean_shell_env(), cwd=str(Path.home()),
+                                      log_path=log_path, scope=True)
+        except RuntimeError as exc:
+            raise EngineUnavailable(f"codex app-server daemon start failed: {exc}") from exc
+        sock = daemon_socket_path()
+        if not await self._wait_socket(sock):
+            raise EngineUnavailable(f"codex app-server daemon did not open {sock}")
+        endpoint = f"unix://{sock}"
+        self._write_state("daemon", endpoint, None, True)
+        log.info("codex: started the managed app-server daemon (%s)", sock)
+        return endpoint
+
+    async def _start_private(self) -> str:
+        path = self._private_socket
+        endpoint = f"unix://{path}"
+        if _socket_alive(path):
+            return endpoint
+        binary = self._codex_binary()
+        from app.services.tmux_pty import _clean_shell_env
+
+        unit = self._unit_name
+        if await unit_active(unit):  # our unit, but its socket is dead: replace it
+            await stop_unit(unit)
         path.parent.mkdir(parents=True, exist_ok=True)
         if path.is_symlink() or path.exists():
             path.unlink()
-        from app.services.tmux_pty import _clean_shell_env
+        self._state_dir.mkdir(parents=True, exist_ok=True)
+        self._write_state("private", endpoint, unit, True)  # recorded before it exists: never orphaned
+        try:
+            await start_detached_unit(unit, [binary, "app-server", "--listen", endpoint],
+                                      env=_clean_shell_env(), cwd=str(Path.home()),
+                                      log_path=self._state_dir / "codex-app-server.log")
+        except RuntimeError as exc:
+            raise EngineUnavailable(str(exc)) from exc
+        if not await self._wait_socket(path, unit):
+            await stop_unit(unit)
+            raise EngineUnavailable("codex app-server did not open its socket in time")
+        log.info("codex: private app-server running as %s on %s", unit, path)
+        return endpoint
 
-        with open(path.parent / "codex-app-server.log", "ab") as logf:
-            self._proc = await asyncio.create_subprocess_exec(
-                binary, "app-server", "--listen", f"unix://{path}",
-                stdin=asyncio.subprocess.DEVNULL, stdout=logf, stderr=logf,
-                env=_clean_shell_env(), cwd=str(Path.home()), start_new_session=True,
-            )
+    @staticmethod
+    async def _wait_socket(path: Path, unit: str | None = None) -> bool:
         loop = asyncio.get_running_loop()
         deadline = loop.time() + SPAWN_TIMEOUT
+        checks = 0
         while loop.time() < deadline:
-            if self._proc.returncode is not None:
-                raise EngineUnavailable(f"codex app-server exited with status {self._proc.returncode}")
             if _socket_alive(path):
-                return
+                return True
+            checks += 1
+            if unit and checks % 10 == 0 and not await unit_active(unit):
+                return False
             await asyncio.sleep(0.1)
-        raise EngineUnavailable("codex app-server did not open its socket in time")
+        return False
 
     async def _get_client(self) -> AppServerClient:
         async with self._connect_lock:
             if self._client is not None and not self._client.closed:
                 return self._client
-            endpoint = self._resolve_endpoint()
-            if endpoint == f"unix://{self._private_socket}" and self._transport_factory is websocket_transport:
-                await self._spawn_private()
+            if self._transport_factory is websocket_transport:
+                endpoint = await self._ensure_server()
+            else:
+                endpoint = self._resolve_endpoint()
             try:
                 transport = await asyncio.wait_for(self._transport_factory(endpoint), CONNECT_TIMEOUT)
             except (OSError, asyncio.TimeoutError) as exc:
@@ -529,17 +635,25 @@ class CodexEngine(SessionEngine):
         await self._get_client()
 
     async def shutdown(self) -> None:
+        """Disconnect only. Never stops an app-server: turns keep running on it."""
         if self._client is not None:
             await self._client.close()
             self._client = None
-        proc, self._proc = self._proc, None
-        if proc is not None and proc.returncode is None:
-            proc.terminate()
-            try:
-                await asyncio.wait_for(proc.wait(), 5.0)
-            except asyncio.TimeoutError:
-                proc.kill()
-                await proc.wait()
+
+    async def stop_server(self) -> bool:
+        """Admin action: stop the *private* app-server unit this dashboard started. Never
+        touches the user's managed daemon. Returns True if a unit was stopped."""
+        await self.shutdown()
+        async with file_lock(self._state_dir / "codex-app-server.lock"):
+            state = self._read_state() or {}
+            unit = state.get("unit") if state.get("kind") == "private" else None
+            if not unit:
+                return False
+            stopped = await unit_active(unit)
+            await stop_unit(unit)
+            with contextlib.suppress(FileNotFoundError):
+                self.state_path.unlink()
+            return stopped
 
     # ----- turns ------------------------------------------------------------------------
     def _writer_conflict_hint(self, thread_id: str, exc: CodexRpcError) -> str:

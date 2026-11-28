@@ -1,14 +1,19 @@
-"""Codex app-server engine: protocol unit tests (fake server) + live tests (real codex CLI)."""
+"""Codex app-server engine: protocol unit tests (fake server), detached-hosting tests (fake codex
+binary in throwaway `aod-srvtest-*` systemd --user units) + live tests (real codex CLI)."""
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
+import textwrap
 import time
+import uuid
 from pathlib import Path
 from typing import Any, Callable
 
@@ -433,52 +438,244 @@ def test_turns_to_messages_handles_in_progress_turn() -> None:
     assert [m["status"] for m in msgs] == ["complete", "streaming"]
 
 
+# --------------------------------------------------------------------------- detached hosting
+# Fake `codex` binary: `app-server --listen unix://P` serves a minimal JSON-RPC WebSocket on P
+# (every request answers {"pid": <server pid>}); `app-server daemon start` daemonizes such a
+# server on $CODEX_HOME/app-server-control/app-server-control.sock and returns, like the real one.
+FAKE_APP_SERVER = textwrap.dedent(
+    """
+    import asyncio, json, os, sys
+    from websockets.asyncio.server import unix_serve
+
+    PATH = sys.argv[sys.argv.index("--listen") + 1][len("unix://"):]
+
+    async def handler(ws):
+        async for raw in ws:
+            msg = json.loads(raw)
+            if "id" in msg and "method" in msg:
+                await ws.send(json.dumps({"id": msg["id"], "result": {"pid": os.getpid()}}))
+
+    async def main():
+        async with unix_serve(handler, PATH):
+            await asyncio.Future()
+
+    asyncio.run(main())
+    """
+)
+
+needs_systemd = pytest.mark.skipif(
+    not codex_mod.shutil.which("systemd-run")
+    or subprocess.run(["systemctl", "--user", "is-system-running"], capture_output=True).returncode not in (0, 1),
+    reason="needs a systemd --user manager",
+)
+
+
+@pytest.fixture
+def fake_codex(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Fake codex + isolated CODEX_HOME (so the user's real daemon is never involved) + a unique
+    aod-srvtest-* unit. Everything the fake started is stopped afterwards."""
+    home = Path(tempfile.mkdtemp(prefix="aod-srvtest-cxhome-"))  # short: unix socket path limit
+    (home / "app-server-control").mkdir(parents=True)
+    monkeypatch.setenv("CODEX_HOME", str(home))
+    server_py = tmp_path / "fake_app_server.py"
+    server_py.write_text(FAKE_APP_SERVER)
+    calls = tmp_path / "calls"
+    daemon_sock = home / "app-server-control" / "app-server-control.sock"
+    binary = tmp_path / "codex"
+    binary.write_text(textwrap.dedent(f"""\
+        #!/bin/sh
+        echo "$*" >> {calls}
+        if [ "$1 $2 $3" = "app-server daemon start" ]; then
+          setsid {sys.executable} {server_py} --listen unix://{daemon_sock} </dev/null >/dev/null 2>&1 &
+          echo $! > {home}/daemon.pid
+          i=0; while [ ! -S {daemon_sock} ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done
+          exit 0
+        fi
+        [ "$1" = "app-server" ] && exec {sys.executable} {server_py} "$@"
+        exit 2
+        """))
+    binary.chmod(0o755)
+    unit = f"aod-srvtest-cx-{uuid.uuid4().hex[:8]}"
+    yield binary, unit, tmp_path / "run", calls, home
+    subprocess.run(["systemctl", "--user", "stop", unit], capture_output=True, timeout=30)
+    pidfile = home / "daemon.pid"
+    if pidfile.exists():  # the fake daemon we started (never the user's real one)
+        with contextlib.suppress(ProcessLookupError, ValueError):
+            os.kill(int(pidfile.read_text()), 15)
+    shutil.rmtree(home, ignore_errors=True)
+
+
+def _calls(path: Path) -> list[str]:
+    return path.read_text().splitlines() if path.exists() else []
+
+
+def _ancestors(pid: int) -> list[int]:
+    out = []
+    while pid > 1:
+        try:
+            stat = Path(f"/proc/{pid}/stat").read_text()
+        except OSError:
+            break
+        pid = int(stat.rsplit(")", 1)[1].split()[1])
+        out.append(pid)
+    return out
+
+
+async def _server_pid(engine: CodexEngine) -> int:
+    client = await engine._get_client()
+    return int((await client.request("aod/whoami", {}))["pid"])
+
+
+def _unit_active(unit: str) -> bool:
+    return subprocess.run(["systemctl", "--user", "is-active", "--quiet", unit], timeout=10).returncode == 0
+
+
+@needs_systemd
+def test_auto_starts_managed_daemon_detached_and_never_stops_it(fake_codex: Any) -> None:
+    binary, unit, run_dir, calls, home = fake_codex
+
+    async def go() -> None:
+        eng = CodexEngine(endpoint="auto", binary=str(binary), unit_name=unit, state_dir=run_dir)
+        await eng.start()
+        assert _calls(calls) == ["app-server daemon start"]  # the supported way, no extra flags
+        sock = home / "app-server-control" / "app-server-control.sock"
+        assert eng._endpoint == f"unix://{sock}"
+        state = json.loads(eng.state_path.read_text())
+        assert state["kind"] == "daemon" and state["endpoint"] == f"unix://{sock}" and state["unit"] is None
+        assert (eng.state_path.stat().st_mode & 0o777) == 0o600
+        pid = await _server_pid(eng)
+        assert os.getpid() not in _ancestors(pid)  # the daemon is not our descendant
+        assert eng.terminal_command(EngineSession(thread_id="t", workspace="/w", provider_session_id=TID)) == (
+            f"codex --remote unix://{sock} resume {TID}")
+        await eng.shutdown()
+        assert await eng.stop_server() is False  # never stops the managed daemon
+        assert codex_mod._socket_alive(sock)
+
+        eng2 = CodexEngine(endpoint="auto", binary=str(binary), unit_name=unit, state_dir=run_dir)
+        try:
+            assert await _server_pid(eng2) == pid and len(_calls(calls)) == 1  # reused, not restarted
+        finally:
+            await eng2.shutdown()
+
+    run(go(), timeout=60)
+
+
+@needs_systemd
+def test_auto_falls_back_to_detached_private_server(fake_codex: Any, tmp_path: Path) -> None:
+    binary, unit, run_dir, calls, home = fake_codex
+    broken = tmp_path / "codex-broken"  # `daemon start` "succeeds" but never opens the socket
+    broken.write_text(f'#!/bin/sh\n[ "$2" = "daemon" ] && {{ echo "$*" >> {calls}; exit 0; }}\nexec {binary} "$@"\n')
+    broken.chmod(0o755)
+
+    async def go() -> None:
+        old = codex_mod.SPAWN_TIMEOUT
+        codex_mod.SPAWN_TIMEOUT = 1.0
+        eng = CodexEngine(endpoint="auto", binary=str(broken), unit_name=unit, state_dir=run_dir)
+        try:
+            await eng.start()
+        finally:
+            codex_mod.SPAWN_TIMEOUT = old
+        assert eng._endpoint == f"unix://{run_dir / 'codex-app-server.sock'}"
+        assert json.loads(eng.state_path.read_text())["kind"] == "private" and _unit_active(unit)
+        await eng.shutdown()
+        assert _unit_active(unit)
+        assert await eng.stop_server() is True and not _unit_active(unit)
+
+    run(go(), timeout=60)
+
+
+SURVIVOR = textwrap.dedent(
+    """
+    import asyncio, sys
+    from pathlib import Path
+    from app.engines.codex import CodexEngine
+
+    async def main():
+        eng = CodexEngine(endpoint="private", binary=sys.argv[1], unit_name=sys.argv[2], state_dir=Path(sys.argv[3]))
+        await eng.start()
+        print("READY", flush=True)
+        await asyncio.sleep(3600)
+
+    asyncio.run(main())
+    """
+)
+
+
+@needs_systemd
+def test_private_server_survives_owning_process_being_killed(fake_codex: Any) -> None:
+    binary, unit, run_dir, calls, _home = fake_codex
+    owner = subprocess.Popen(
+        [sys.executable, "-c", SURVIVOR, str(binary), unit, str(run_dir)],
+        cwd=str(Path(__file__).resolve().parents[1]), stdout=subprocess.PIPE, text=True,
+    )
+    try:
+        assert owner.stdout is not None and owner.stdout.readline().strip() == "READY"
+    finally:
+        owner.kill()  # SIGKILL: no shutdown hook runs
+        owner.wait(10)
+    sock = run_dir / "codex-app-server.sock"
+    assert codex_mod._socket_alive(sock) and _unit_active(unit)
+    state = json.loads((run_dir / "codex-app-server.json").read_text())
+    assert state == {**state, "kind": "private", "unit": unit, "endpoint": f"unix://{sock}"}
+
+    async def go() -> None:
+        eng = CodexEngine(endpoint="private", binary=str(binary), unit_name=unit, state_dir=run_dir)
+        try:
+            pid = await _server_pid(eng)
+            assert os.getpid() not in _ancestors(pid) and owner.pid not in _ancestors(pid)
+            assert _calls(calls) == [f"app-server --listen unix://{sock}"]  # one server, reused
+        finally:
+            assert await eng.stop_server() is True
+        assert not _unit_active(unit)
+
+    run(go(), timeout=30)
+
+
 # --------------------------------------------------------------------------- live tests
-LIVE_ROOT = Path("/tmp/aod-engine-codex-live")
-TMUX_SESSION = "aod-test-codex"
+LIVE_ROOT = Path("/tmp")
 
 
 def _tmux(*args: str) -> str:
     return subprocess.run(["tmux", *args], capture_output=True, text=True, timeout=10).stdout
 
 
-async def _wait_pane(text: str, timeout: float = 30) -> str:
+async def _wait_pane(name: str, text: str, timeout: float = 30) -> str:
     deadline = time.monotonic() + timeout
     pane = ""
     while time.monotonic() < deadline:
-        pane = _tmux("capture-pane", "-p", "-t", TMUX_SESSION)
+        pane = _tmux("capture-pane", "-p", "-S", "-200", "-t", name)
         if text in pane:
             return pane
         await asyncio.sleep(0.5)
     raise AssertionError(f"{text!r} not in TUI pane:\n{pane}")
 
 
+def _delete_thread(tid: str | None) -> None:
+    """Remove only the throwaway thread this test created (exact UUID)."""
+    if tid:
+        subprocess.run(["codex", "delete", "--force", tid], capture_output=True, timeout=60, stdin=subprocess.DEVNULL)
+
+
 @pytest.fixture
 def live_engine():
+    """Private detached app-server in its own aod-srvtest-* unit: never touches the user's daemon."""
     if not shutil.which("codex"):
         pytest.skip("codex CLI not installed")
-    work = LIVE_ROOT / "work"
+    work = LIVE_ROOT / f"aod-srv-live-cx-{uuid.uuid4().hex[:8]}"
     work.mkdir(parents=True, exist_ok=True)
-    # Private app-server on its own socket: never touches the user's managed daemon.
-    sock_dir = Path(tempfile.mkdtemp(prefix="aod-codex-sock-"))
-    engine = CodexEngine(endpoint="private", private_socket=sock_dir / "as.sock")
+    run_dir = Path(tempfile.mkdtemp(prefix="aod-srv-live-cx-run-"))  # short path: unix socket limit
+    unit = f"aod-srvtest-cx-{work.name[-8:]}"
+    engine = CodexEngine(endpoint="private", unit_name=unit, state_dir=run_dir)
     yield engine, str(work)
-    # Scenarios shut the engine down on their own loop; this only guards against leaks.
-    proc = engine._proc
-    if proc is not None and proc.returncode is None:
-        os.kill(proc.pid, 15)
-    shutil.rmtree(sock_dir, ignore_errors=True)
+    subprocess.run(["systemctl", "--user", "stop", unit], capture_output=True, timeout=30)
+    shutil.rmtree(run_dir, ignore_errors=True)
 
 
-async def _run_and_shutdown(engine: CodexEngine, coro: Any) -> None:
+async def _run_and_stop(engine: CodexEngine, coro: Any) -> None:
     try:
         await coro
     finally:
-        proc = engine._proc
-        await engine.shutdown()
-        assert engine._proc is None
-        if proc is not None:
-            assert proc.returncode is not None  # the private app-server we started is gone
+        await engine.stop_server()  # the private test server only
 
 
 @pytest.mark.live
@@ -488,36 +685,35 @@ def test_live_shared_thread_with_remote_tui(live_engine) -> None:
     engine, work = live_engine
     if not shutil.which("tmux"):
         pytest.skip("tmux not installed")
+    tmux_name = f"aod-srvtest-cx-tui-{uuid.uuid4().hex[:6]}"
     session = EngineSession(thread_id="live", workspace=work, effort="low", permission_mode="plan")
 
     async def scenario() -> None:
-        events = await collect(engine.send_turn(session, "Reply with exactly: OK"))
-        types = [e["type"] for e in events]
-        assert types[0] == "session_bound" and types[-1] == "usage", events
-        assert "OK" in "".join(e["text"] for e in events if e["type"] == "text_delta")
-        assert events[-1]["input_tokens"] > 0
-        tid = session.provider_session_id
-        assert engine._proc is not None  # private server was spawned by the engine
-
-        listed = await engine.list_native_sessions(workspace=work, limit=20)
-        assert tid in [s.provider_session_id for s in listed]
-
-        cmd = engine.terminal_command(session)
-        assert cmd.startswith("codex --remote unix://") and cmd.endswith(f"resume {tid}")
-        _tmux("kill-session", "-t", TMUX_SESSION)
-        subprocess.run(["tmux", "new-session", "-d", "-s", TMUX_SESSION, "-x", "160", "-y", "45", "-c", work, cmd],
-                       check=True, timeout=10)
         try:
-            await _wait_pane("Reply with exactly: OK", 30)
+            events = await collect(engine.send_turn(session, "Reply with exactly: OK"))
+            types = [e["type"] for e in events]
+            assert types[0] == "session_bound" and types[-1] == "usage", events
+            assert "OK" in "".join(e["text"] for e in events if e["type"] == "text_delta")
+            assert events[-1]["input_tokens"] > 0
+            tid = session.provider_session_id
+
+            listed = await engine.list_native_sessions(workspace=work, limit=20)
+            assert tid in [s.provider_session_id for s in listed]
+
+            cmd = engine.terminal_command(session)
+            assert cmd.startswith("codex --remote unix://") and cmd.endswith(f"resume {tid}")
+            subprocess.run(["tmux", "new-session", "-d", "-s", tmux_name, "-x", "160", "-y", "45", "-c", work, cmd],
+                           check=True, timeout=10)
+            await _wait_pane(tmux_name, "Reply with exactly: OK", 30)
             # Dashboard turn while the TUI is attached: no writer conflict, TUI renders it live.
             events = await collect(engine.send_turn(session, "Reply with exactly: DASH2"))
             assert events[-1]["type"] == "usage", events
-            await _wait_pane("DASH2", 30)
+            await _wait_pane(tmux_name, "DASH2", 30)
             # TUI-started turn: same live thread; the harness history shows it.
-            _tmux("send-keys", "-t", TMUX_SESSION, "-l", "Reply with exactly: TUI3")
+            _tmux("send-keys", "-t", tmux_name, "-l", "Reply with exactly: TUI3")
             await asyncio.sleep(0.5)
-            _tmux("send-keys", "-t", TMUX_SESSION, "Enter")
-            await _wait_pane("• TUI3", 60)
+            _tmux("send-keys", "-t", tmux_name, "Enter")
+            await _wait_pane(tmux_name, "• TUI3", 60)
             for _ in range(60):  # the TUI renders the reply before the turn is persisted
                 history = await engine.load_history(tid)
                 if history[-1]["role"] == "assistant" and "TUI3" in history[-1]["content"]:
@@ -528,9 +724,101 @@ def test_live_shared_thread_with_remote_tui(live_engine) -> None:
             assert history[-1]["role"] == "assistant" and "TUI3" in history[-1]["content"], history[-1]
             assert history[-1]["status"] == "complete"
         finally:
-            _tmux("kill-session", "-t", TMUX_SESSION)
+            _tmux("kill-session", "-t", tmux_name)
+            _delete_thread(session.provider_session_id)
 
-    asyncio.run(asyncio.wait_for(_run_and_shutdown(engine, scenario()), 240))
+    asyncio.run(asyncio.wait_for(_run_and_stop(engine, scenario()), 240))
+
+
+LIVE_OWNER = textwrap.dedent(
+    """
+    import asyncio, json, sys
+    from pathlib import Path
+    from app.engines.base import EngineSession
+    from app.engines.codex import CodexEngine
+
+    async def main():
+        work, unit, run_dir, tid, prompt = sys.argv[1:6]
+        eng = CodexEngine(endpoint="private", unit_name=unit, state_dir=Path(run_dir))
+        sess = EngineSession(thread_id="live", workspace=work, effort="low", permission_mode="plan",
+                             provider_session_id=tid)
+        async for e in eng.send_turn(sess, prompt):
+            print(json.dumps(e), flush=True)
+
+    asyncio.run(main())
+    """
+)
+
+
+@pytest.mark.live
+def test_live_backend_restart_mid_turn_keeps_turn_and_tui(live_engine) -> None:
+    """A dashboard process is SIGKILLed mid-turn: the turn finishes on the detached app-server,
+    a new engine reconnects to the same server, history shows the finished turn, and the TUI
+    attached in tmux keeps working through the restart."""
+    engine, work = live_engine
+    if not shutil.which("tmux"):
+        pytest.skip("tmux not installed")
+    tmux_name = f"aod-srvtest-cx-tui-{uuid.uuid4().hex[:6]}"
+    session = EngineSession(thread_id="live", workspace=work, effort="low", permission_mode="plan")
+
+    async def scenario() -> None:
+        eng2: CodexEngine | None = None
+        try:
+            events = await collect(engine.send_turn(session, "Reply with exactly: OK"))
+            assert events[-1]["type"] == "usage", events
+            tid = session.provider_session_id
+            pid = int(subprocess.run(["systemctl", "--user", "show", "-p", "MainPID", "--value", engine._unit_name],
+                                     capture_output=True, text=True, timeout=10).stdout.strip())
+            cmd = engine.terminal_command(session)
+            subprocess.run(["tmux", "new-session", "-d", "-s", tmux_name, "-x", "160", "-y", "45", "-c", work, cmd],
+                           check=True, timeout=10)
+            await _wait_pane(tmux_name, "Reply with exactly: OK", 30)
+            await engine.shutdown()  # this "backend" is done; the next one owns the turn
+
+            prompt = "Count from 1 to 40, one number per line, then write the word FINISHED on its own line."
+            owner = subprocess.Popen(
+                [sys.executable, "-c", LIVE_OWNER, work, engine._unit_name, str(engine._state_dir), tid, prompt],
+                cwd=str(Path(__file__).resolve().parents[1]), stdout=subprocess.PIPE, text=True,
+            )
+            try:
+                assert owner.stdout is not None
+                for line in owner.stdout:  # kill as soon as the turn is streaming
+                    if json.loads(line)["type"] in ("text_delta", "reasoning_delta", "tool_use"):
+                        break
+                else:
+                    raise AssertionError("owner produced no output")
+            finally:
+                owner.kill()
+                owner.wait(10)
+
+            eng2 = CodexEngine(endpoint="private", unit_name=engine._unit_name, state_dir=engine._state_dir)
+            await eng2.start()
+            new_pid = int(subprocess.run(["systemctl", "--user", "show", "-p", "MainPID", "--value", engine._unit_name],
+                                         capture_output=True, text=True, timeout=10).stdout.strip())
+            assert new_pid == pid  # same app-server, nothing restarted
+            history: list[dict[str, Any]] = []
+            first_status = None
+            for _ in range(120):
+                history = await eng2.load_history(tid)
+                first_status = first_status or history[-1]["status"]
+                if history[-1]["role"] == "assistant" and history[-1]["status"] == "complete" and "FINISHED" in history[-1]["content"]:
+                    break
+                await asyncio.sleep(1)
+            assert first_status == "streaming"  # the owner died mid-turn; the turn kept running
+            assert history[-2]["role"] == "user" and history[-2]["content"] == prompt
+            assert history[-1]["status"] == "complete" and "FINISHED" in history[-1]["content"], history[-1]
+            await _wait_pane(tmux_name, "FINISHED", 30)  # the TUI streamed it through the restart
+
+            events = await collect(eng2.send_turn(session, "Reply with exactly: AFTER"))
+            assert events[-1]["type"] == "usage", events
+            await _wait_pane(tmux_name, "AFTER", 30)  # TUI still attached and live
+        finally:
+            _tmux("kill-session", "-t", tmux_name)
+            if eng2 is not None:
+                await eng2.shutdown()
+            _delete_thread(session.provider_session_id)
+
+    asyncio.run(asyncio.wait_for(_run_and_stop(engine, scenario()), 300))
 
 
 @pytest.mark.live
@@ -545,32 +833,35 @@ def test_live_permission_and_interrupt(live_engine, monkeypatch: pytest.MonkeyPa
     session = EngineSession(thread_id="live", workspace=work, effort="low", permission_mode="auto")
 
     async def scenario() -> None:
-        async def deny(evt: dict[str, Any]) -> None:
-            if evt["type"] == "permission_request":
-                await engine.respond_permission(session, evt["request_id"], "deny")
+        try:
+            async def deny(evt: dict[str, Any]) -> None:
+                if evt["type"] == "permission_request":
+                    await engine.respond_permission(session, evt["request_id"], "deny")
 
-        events = await collect(engine.send_turn(
-            session, f"Run exactly this shell command: touch {probe} -- then reply DONE."), on_event=deny)
-        types = [e["type"] for e in events]
-        assert "permission_request" in types and "permission_resolved" in types, events
-        assert types.index("permission_request") < types.index("permission_resolved")
-        # Deny maps to "decline" when offered, else to "cancel", which also ends the turn.
-        assert types[-1] in ("usage", "cancelled"), events
-        assert not probe.exists()
+            events = await collect(engine.send_turn(
+                session, f"Run exactly this shell command: touch {probe} -- then reply DONE."), on_event=deny)
+            types = [e["type"] for e in events]
+            assert "permission_request" in types and "permission_resolved" in types, events
+            assert types.index("permission_request") < types.index("permission_resolved")
+            # Deny maps to "decline" when offered, else to "cancel", which also ends the turn.
+            assert types[-1] in ("usage", "cancelled"), events
+            assert not probe.exists()
 
-        session.permission_mode = "bypass"
-        interrupted: list[dict[str, Any]] = []
+            session.permission_mode = "bypass"
+            interrupted: list[dict[str, Any]] = []
 
-        async def run_turn() -> None:
-            async for evt in engine.send_turn(session, "Run exactly this shell command: sleep 45 -- then reply DONE."):
-                interrupted.append(evt)
-                if evt["type"] == "tool_use":
-                    await engine.interrupt(session)
+            async def run_turn() -> None:
+                async for evt in engine.send_turn(session, "Run exactly this shell command: sleep 45 -- then reply DONE."):
+                    interrupted.append(evt)
+                    if evt["type"] == "tool_use":
+                        await engine.interrupt(session)
 
-        await asyncio.wait_for(run_turn(), 60)
-        assert interrupted[-1] == {"type": "cancelled"}, interrupted
+            await asyncio.wait_for(run_turn(), 60)
+            assert interrupted[-1] == {"type": "cancelled"}, interrupted
+        finally:
+            _delete_thread(session.provider_session_id)
 
-    asyncio.run(asyncio.wait_for(_run_and_shutdown(engine, scenario()), 180))
+    asyncio.run(asyncio.wait_for(_run_and_stop(engine, scenario()), 180))
 
 
 @pytest.mark.live
@@ -578,7 +869,8 @@ def test_live_managed_daemon_readonly() -> None:
     """Connect to the user's managed daemon as a plain client and only list threads."""
     if not codex_mod._socket_alive(codex_mod.daemon_socket_path()):
         pytest.skip("no managed codex app-server daemon running")
-    engine = CodexEngine(endpoint="daemon", private_socket=Path("/nonexistent/never-used.sock"))
+    state_dir = Path(tempfile.mkdtemp(prefix="aod-srv-live-cx-ro-"))
+    engine = CodexEngine(endpoint="daemon", private_socket=Path("/nonexistent/never-used.sock"), state_dir=state_dir)
 
     async def scenario() -> None:
         try:
@@ -588,6 +880,8 @@ def test_live_managed_daemon_readonly() -> None:
                 f"codex --remote unix://{codex_mod.daemon_socket_path()} resume x")
         finally:
             await engine.shutdown()
-        assert engine._proc is None
+            assert await engine.stop_server() is False  # never stops the user's daemon
+        assert codex_mod._socket_alive(codex_mod.daemon_socket_path())
 
     asyncio.run(asyncio.wait_for(scenario(), 30))
+    shutil.rmtree(state_dir, ignore_errors=True)
