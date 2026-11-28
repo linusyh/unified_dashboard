@@ -20,6 +20,7 @@ import {
   Loader2,
   Menu,
   MessageSquarePlus,
+  MoreHorizontal,
   PanelLeftClose,
   PanelLeftOpen,
   Pencil,
@@ -262,6 +263,9 @@ export const ChatView = memo(function ChatView({
 
   // Archive, inline rename, and live model/effort catalog state
   const [showArchived, setShowArchived] = useState(false)
+  const [revealedThreadId, setRevealedThreadId] = useState<string | null>(null)
+  const threadSwipe = useRef<{ pointerId: number; x: number; y: number } | null>(null)
+  const suppressThreadClick = useRef(false)
   const [renamingThreadId, setRenamingThreadId] = useState<string | null>(null)
   const [renameDraft, setRenameDraft] = useState('')
   const [renamingHeader, setRenamingHeader] = useState(false)
@@ -812,6 +816,7 @@ export const ChatView = memo(function ChatView({
   })
 
   const openThread = (id: string) => {
+    setRevealedThreadId(null)
     onSelectThread(id)
     setShowMobileList(false)
   }
@@ -1016,31 +1021,63 @@ export const ChatView = memo(function ChatView({
           filteredThreads.map((t) => {
             const active = t.id === activeThreadId
             const isRenamingThis = renamingThreadId === t.id
+            const actionsRevealed = revealedThreadId === t.id && !isRenamingThis
+            const actionId = `thread-actions-${t.id}`
             return (
               <div
                 key={t.id}
                 role="button"
                 tabIndex={isRenamingThis ? -1 : 0}
+                aria-label={`Open ${t.title}`}
                 aria-current={active ? 'true' : undefined}
-                onClick={() => {
-                  if (isRenamingThis) return
+                onPointerDown={(e) => {
+                  suppressThreadClick.current = false
+                  if (
+                    !e.isPrimary || e.pointerType === 'mouse' || isRenamingThis ||
+                    window.matchMedia('(min-width: 64rem)').matches ||
+                    (e.target as Element).closest('button, input')
+                  ) return
+                  threadSwipe.current = { pointerId: e.pointerId, x: e.clientX, y: e.clientY }
+                  e.currentTarget.setPointerCapture(e.pointerId)
+                }}
+                onPointerUp={(e) => {
+                  const start = threadSwipe.current
+                  if (start?.pointerId !== e.pointerId) return
+                  threadSwipe.current = null
+                  const dx = e.clientX - start.x
+                  const dy = e.clientY - start.y
+                  if (Math.abs(dx) < 40 || Math.abs(dx) <= Math.abs(dy) * 1.5) return
+                  suppressThreadClick.current = true
+                  setRevealedThreadId(dx < 0 ? t.id : null)
+                }}
+                onPointerCancel={() => {
+                  threadSwipe.current = null
+                }}
+                onClick={(e) => {
+                  if (isRenamingThis || (e.detail > 0 && suppressThreadClick.current)) return
                   openThread(t.id)
                 }}
                 onKeyDown={(e) => {
+                  if (e.key === 'Escape' && actionsRevealed) {
+                    e.preventDefault()
+                    setRevealedThreadId(null)
+                    e.currentTarget.querySelector<HTMLButtonElement>('button[aria-controls]')?.focus()
+                    return
+                  }
                   if (isRenamingThis || e.target !== e.currentTarget) return
                   if (e.key === 'Enter' || e.key === ' ') {
                     e.preventDefault()
                     openThread(t.id)
                   }
                 }}
-                className={`group rounded-lg p-2.5 cursor-pointer border transition-colors select-none ${FOCUS_RING} ${
+                className={`group relative touch-pan-y touch-pinch-zoom overflow-hidden rounded-lg p-2.5 cursor-pointer border transition-colors select-none lg:touch-auto ${FOCUS_RING} ${
                   active
                     ? 'bg-cyan-500/10 border-cyan-500/30'
                     : 'bg-transparent border-transparent hover:bg-slate-800/50'
                 }`}
               >
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-1.5 lg:flex-nowrap">
+                <div className={`min-w-0 transition-transform motion-reduce:transition-none ${actionsRevealed ? 'max-lg:-translate-x-48' : ''}`}>
+                  <div className="flex min-h-11 flex-wrap items-center gap-1.5 lg:min-h-0 lg:flex-nowrap lg:pr-16">
                     <span
                       className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium uppercase border ${
                         HARNESS_BADGE[t.harness_id] ?? 'bg-slate-800 text-slate-300 border-slate-700'
@@ -1062,45 +1099,18 @@ export const ChatView = memo(function ChatView({
                       <span className="h-1.5 w-1.5 rounded-full bg-cyan-400 animate-pulse" />
                     )}
                     {!isRenamingThis && (
-                      <div className="ml-auto flex shrink-0 items-center gap-0.5 transition-opacity lg:-my-1 lg:opacity-0 lg:group-hover:opacity-100 lg:group-focus-within:opacity-100">
-                        <button
-                          onClick={(e) => {
-                            e.stopPropagation()
-                            setRenamingThreadId(t.id)
-                            setRenameDraft(t.title)
-                          }}
-                          className="inline-flex min-h-11 items-center gap-1 rounded-md px-1.5 text-xs text-slate-300 hover:bg-slate-800 hover:text-cyan-300 lg:min-h-0 lg:p-1 lg:text-slate-500"
-                          title="Rename thread"
-                        >
-                          <Pencil className="h-3 w-3" />
-                          <span className="lg:hidden">Rename</span>
-                        </button>
-                        <button
-                          onClick={(e) => {
-                            e.stopPropagation()
-                            handleToggleArchive(t)
-                          }}
-                          className="inline-flex min-h-11 items-center gap-1 rounded-md px-1.5 text-xs text-slate-300 hover:bg-slate-800 hover:text-amber-300 lg:min-h-0 lg:p-1 lg:text-slate-500"
-                          title={t.archived ? 'Unarchive thread' : 'Archive thread'}
-                        >
-                          {t.archived ? (
-                            <ArchiveRestore className="h-3.5 w-3.5" />
-                          ) : (
-                            <Archive className="h-3.5 w-3.5" />
-                          )}
-                          <span className="lg:hidden">{t.archived ? 'Restore' : 'Archive'}</span>
-                        </button>
-                        <button
-                          onClick={(e) => {
-                            e.stopPropagation()
-                            handleDeleteThread(t.id)
-                          }}
-                          className="grid size-11 place-items-center rounded-md text-slate-400 hover:bg-slate-800 hover:text-rose-400 lg:size-auto lg:p-1 lg:text-slate-500"
-                          title="Delete thread"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          setRevealedThreadId(actionsRevealed ? null : t.id)
+                        }}
+                        aria-label={`${actionsRevealed ? 'Hide' : 'Show'} actions for ${t.title}`}
+                        aria-expanded={actionsRevealed}
+                        aria-controls={actionId}
+                        className="ml-auto grid size-11 place-items-center rounded-md text-slate-400 hover:bg-slate-800 hover:text-slate-100 lg:hidden"
+                      >
+                        <MoreHorizontal className="size-5" />
+                      </button>
                     )}
                   </div>
                   {isRenamingThis ? (
@@ -1132,6 +1142,53 @@ export const ChatView = memo(function ChatView({
                   )}
                   <div className="text-[10px] font-mono text-slate-500 truncate">{t.workspace_path}</div>
                 </div>
+                {!isRenamingThis && (
+                  <div
+                    id={actionId}
+                    className={`${actionsRevealed ? 'flex' : 'hidden'} absolute inset-y-0 right-0 w-48 items-center justify-center gap-0.5 bg-slate-900 lg:bottom-auto lg:right-2.5 lg:top-1.5 lg:flex lg:w-auto lg:bg-transparent lg:opacity-0 lg:transition-opacity lg:group-hover:opacity-100 lg:group-focus-within:opacity-100`}
+                  >
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        setRevealedThreadId(null)
+                        setRenamingThreadId(t.id)
+                        setRenameDraft(t.title)
+                      }}
+                      className="inline-flex min-h-11 items-center gap-1 rounded-md px-1.5 text-xs text-slate-300 hover:bg-slate-800 hover:text-cyan-300 lg:min-h-0 lg:p-1 lg:text-slate-500"
+                      title="Rename thread"
+                    >
+                      <Pencil className="h-3 w-3" />
+                      <span className="lg:hidden">Rename</span>
+                    </button>
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        setRevealedThreadId(null)
+                        handleToggleArchive(t)
+                      }}
+                      className="inline-flex min-h-11 items-center gap-1 rounded-md px-1.5 text-xs text-slate-300 hover:bg-slate-800 hover:text-amber-300 lg:min-h-0 lg:p-1 lg:text-slate-500"
+                      title={t.archived ? 'Unarchive thread' : 'Archive thread'}
+                    >
+                      {t.archived ? (
+                        <ArchiveRestore className="h-3.5 w-3.5" />
+                      ) : (
+                        <Archive className="h-3.5 w-3.5" />
+                      )}
+                      <span className="lg:hidden">{t.archived ? 'Restore' : 'Archive'}</span>
+                    </button>
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        setRevealedThreadId(null)
+                        handleDeleteThread(t.id)
+                      }}
+                      className="grid size-11 place-items-center rounded-md text-slate-400 hover:bg-slate-800 hover:text-rose-400 lg:size-auto lg:p-1 lg:text-slate-500"
+                      title="Delete thread"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                )}
               </div>
             )
           })
