@@ -32,7 +32,7 @@ interface BrainViewProps {
 }
 
 type BrainTab = 'memory' | 'skills' | 'context'
-const ALL_TARGETS = ['antigravity', 'claude', 'codex', 'opencode'] as const
+const ALL_TARGETS = ['antigravity', 'claude', 'codex', 'opencode', 'hermes'] as const
 
 export function BrainView({ onOpenChatThread, onRefreshThreads }: BrainViewProps) {
   const [subTab, setSubTab] = useState<BrainTab>('memory')
@@ -556,7 +556,7 @@ export function BrainView({ onOpenChatThread, onRefreshThreads }: BrainViewProps
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="text-xs text-slate-400">
-              Author each <code className="text-cyan-300">SKILL.md</code> once—symlinked automatically into Antigravity, Claude, Codex, and OpenCode.
+              Author each <code className="text-cyan-300">SKILL.md</code> once—symlinked automatically into Antigravity, Claude, Codex, OpenCode, and Hermes.
             </p>
             <div className="flex items-center gap-2">
               <button
@@ -875,7 +875,7 @@ export function BrainView({ onOpenChatThread, onRefreshThreads }: BrainViewProps
             </div>
 
             <p className="text-xs text-slate-400 leading-relaxed">
-              Exposes <strong>5 focused, prompt-cache-safe tools</strong> over stdio JSON-RPC so Antigravity, Claude, Codex, and OpenCode can pull cross-harness context and read/write shared memory on demand.
+              Exposes <strong>5 focused, prompt-cache-safe tools</strong> over stdio JSON-RPC so Antigravity, Claude, Codex, OpenCode, and Hermes can pull cross-harness context and read/write shared memory on demand.
             </p>
 
             {mcpStatus && (

@@ -1,4 +1,4 @@
-import { Bot, Braces, Feather, Orbit, SquareTerminal, type LucideIcon } from 'lucide-react'
+import { Bot, Braces, Feather, Orbit, Send, SquareTerminal, type LucideIcon } from 'lucide-react'
 
 /**
  * Small per-harness glyph. These are deliberately generic lucide icons (not vendor logos or
@@ -10,6 +10,7 @@ const HARNESS_ICONS: Record<string, { icon: LucideIcon; color: string }> = {
   codex: { icon: Braces, color: 'text-emerald-300' },
   opencode: { icon: SquareTerminal, color: 'text-violet-400' },
   antigravity: { icon: Orbit, color: 'text-sky-400' },
+  hermes: { icon: Send, color: 'text-rose-400' },
 }
 
 const FALLBACK = { icon: Bot, color: 'text-slate-400' }
