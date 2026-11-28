@@ -8,7 +8,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.config import settings
-from app.routers import docker_ops, harnesses, system, terminal
+from app.routers import chat, docker_ops, harnesses, system, terminal
 from app.services.telemetry import warmup_telemetry
 
 
@@ -44,7 +44,7 @@ async def health(request: Request) -> dict:
         "status": "ok",
         "app": settings.app_name,
         "version": settings.version,
-        "phase": 1,
+        "phase": 2,
         "tailscale_user": request.headers.get("Tailscale-User-Login"),
     }
 
@@ -53,6 +53,7 @@ app.include_router(system.router)
 app.include_router(docker_ops.router)
 app.include_router(harnesses.router)
 app.include_router(terminal.router)
+app.include_router(chat.router)
 
 
 if settings.frontend_dist.is_dir():

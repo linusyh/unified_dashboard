@@ -1,0 +1,678 @@
+import {
+  Bot,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  FolderOpen,
+  Loader2,
+  MessageSquarePlus,
+  PanelLeft,
+  Send,
+  Square,
+  Terminal,
+  Trash2,
+  User,
+  Wrench,
+  XCircle,
+} from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { api, wsUrl } from '../api/client'
+import type { ChatMessage, ChatThread, ChatToolEvent, HarnessStatus } from '../types/api'
+
+interface ChatViewProps {
+  harnesses: HarnessStatus[]
+  threads: ChatThread[]
+  activeThreadId: string | null
+  onSelectThread: (id: string | null) => void
+  onRefreshThreads: () => Promise<void>
+  onAttachTerminalSession: (sessionName: string) => void
+}
+
+const HARNESS_BADGE: Record<string, string> = {
+  claude: 'bg-amber-500/15 text-amber-300 border-amber-500/30',
+  codex: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
+  antigravity: 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30',
+}
+
+function ToolCard({ tool }: { tool: ChatToolEvent }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <div className="rounded-lg bg-slate-950/80 border border-slate-800/90 text-xs overflow-hidden">
+      <button
+        onClick={() => setOpen((v) => !v)}
+        className="w-full flex items-center justify-between gap-2 px-3 py-2 text-left hover:bg-slate-900/60"
+      >
+        <span className="flex items-center gap-2 min-w-0">
+          {open ? <ChevronDown className="h-3.5 w-3.5 text-slate-500 shrink-0" /> : <ChevronRight className="h-3.5 w-3.5 text-slate-500 shrink-0" />}
+          <Wrench className="h-3.5 w-3.5 text-cyan-400 shrink-0" />
+          <span className="font-semibold text-slate-200 shrink-0">{tool.name}</span>
+          <span className="font-mono text-[11px] text-slate-400 truncate">{tool.summary}</span>
+        </span>
+        <span className="shrink-0">
+          {tool.status === 'running' ? (
+            <Loader2 className="h-3.5 w-3.5 text-amber-400 animate-spin" />
+          ) : tool.status === 'error' ? (
+            <XCircle className="h-3.5 w-3.5 text-rose-400" />
+          ) : (
+            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
+          )}
+        </span>
+      </button>
+      {open && tool.output && (
+        <pre className="px-3 py-2 border-t border-slate-800/80 bg-black/40 font-mono text-[11px] text-slate-300 whitespace-pre-wrap break-all max-h-60 overflow-y-auto">
+          {tool.output}
+        </pre>
+      )}
+    </div>
+  )
+}
+
+function ReasoningBlock({ text }: { text: string }) {
+  const [open, setOpen] = useState(false)
+  if (!text.trim()) return null
+  return (
+    <div className="rounded-lg bg-slate-950/60 border border-slate-800/70 text-xs">
+      <button
+        onClick={() => setOpen((v) => !v)}
+        className="w-full flex items-center gap-1.5 px-3 py-1.5 text-slate-400 hover:text-slate-200"
+      >
+        {open ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+        <span>Reasoning</span>
+      </button>
+      {open && (
+        <div className="px-3 pb-2.5 text-[11px] text-slate-400 whitespace-pre-wrap leading-relaxed max-h-56 overflow-y-auto">
+          {text}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function MessageContent({ content }: { content: string }) {
+  const segments = content.split(/(```[\s\S]*?```)/g)
+  return (
+    <div className="space-y-2 text-sm leading-relaxed text-slate-100">
+      {segments.map((seg, idx) => {
+        if (seg.startsWith('```') && seg.endsWith('```')) {
+          const inner = seg.slice(3, -3)
+          const nl = inner.indexOf('\n')
+          const lang = nl > -1 ? inner.slice(0, nl).trim() : ''
+          const code = nl > -1 ? inner.slice(nl + 1) : inner
+          return (
+            <div key={idx} className="rounded-lg bg-slate-950 border border-slate-800 overflow-hidden my-1">
+              {lang && (
+                <div className="px-3 py-1 text-[10px] font-mono uppercase tracking-wider text-slate-400 bg-slate-900/90 border-b border-slate-800">
+                  {lang}
+                </div>
+              )}
+              <pre className="p-3 font-mono text-xs text-slate-200 overflow-x-auto">{code}</pre>
+            </div>
+          )
+        }
+        if (!seg) return null
+        return (
+          <div key={idx} className="whitespace-pre-wrap break-words">
+            {seg}
+          </div>
+        )
+      })}
+    </div>
+  )
+}
+
+export function ChatView({
+  harnesses,
+  threads,
+  activeThreadId,
+  onSelectThread,
+  onRefreshThreads,
+  onAttachTerminalSession,
+}: ChatViewProps) {
+  const [filterHarness, setFilterHarness] = useState<string>('all')
+  const [showNewForm, setShowNewForm] = useState(false)
+  const [showMobileList, setShowMobileList] = useState(false)
+
+  const [newHarness, setNewHarness] = useState<string>('claude')
+  const [newWorkspace, setNewWorkspace] = useState<string>('/home/leenux/work/personal_dashboard')
+  const [newModel, setNewModel] = useState<string>('')
+  const [creating, setCreating] = useState(false)
+
+  const [thread, setThread] = useState<ChatThread | null>(null)
+  const [messages, setMessages] = useState<ChatMessage[]>([])
+  const [prompt, setPrompt] = useState('')
+  const [running, setRunning] = useState(false)
+  const [wsReady, setWsReady] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [droppingTerminal, setDroppingTerminal] = useState(false)
+
+  const wsRef = useRef<WebSocket | null>(null)
+  const endRef = useRef<HTMLDivElement | null>(null)
+
+  useEffect(() => {
+    if (!activeThreadId) {
+      setThread(null)
+      setMessages([])
+      setRunning(false)
+      setWsReady(false)
+      return
+    }
+
+    let cancelled = false
+    setError(null)
+
+    api
+      .getChatThread(activeThreadId)
+      .then((res) => {
+        if (cancelled) return
+        setThread(res.thread)
+        setMessages(res.thread.messages ?? [])
+        setRunning(res.thread.status === 'running')
+      })
+      .catch((err) => {
+        if (!cancelled) setError(err instanceof Error ? err.message : String(err))
+      })
+
+    const socket = new WebSocket(wsUrl(`/ws/chat/${encodeURIComponent(activeThreadId)}`))
+    wsRef.current = socket
+    socket.onopen = () => setWsReady(true)
+    socket.onclose = () => setWsReady(false)
+
+    socket.onmessage = (evt) => {
+      try {
+        const data = JSON.parse(String(evt.data))
+        if (data.type === 'turn_started') {
+          setRunning(true)
+          setMessages((prev) => [...prev, data.user_message, data.assistant_message])
+        } else if (data.type === 'session_bound') {
+          setThread((prev) => (prev ? { ...prev, provider_session_id: data.provider_session_id } : prev))
+        } else if (data.type === 'text_delta') {
+          setMessages((prev) =>
+            prev.map((m) => (m.id === data.message_id ? { ...m, content: m.content + data.text } : m)),
+          )
+        } else if (data.type === 'reasoning_delta') {
+          setMessages((prev) =>
+            prev.map((m) => (m.id === data.message_id ? { ...m, reasoning: m.reasoning + data.text } : m)),
+          )
+        } else if (data.type === 'tool_use') {
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === data.message_id ? { ...m, tool_events: [...m.tool_events, data.tool] } : m,
+            ),
+          )
+        } else if (data.type === 'tool_result') {
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === data.message_id
+                ? {
+                    ...m,
+                    tool_events: m.tool_events.map((t) =>
+                      t.id === data.id
+                        ? { ...t, status: data.is_error ? 'error' : 'done', output: data.output }
+                        : t,
+                    ),
+                  }
+                : m,
+            ),
+          )
+        } else if (data.type === 'error') {
+          if (data.message_id) {
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === data.message_id ? { ...m, status: 'error', error: data.message } : m,
+              ),
+            )
+          } else {
+            setError(data.message)
+          }
+        } else if (data.type === 'turn_completed') {
+          setRunning(false)
+          setMessages((prev) =>
+            prev.map((m) => (m.id === data.message_id ? { ...m, status: data.status } : m)),
+          )
+          if (data.thread) {
+            setThread((prev) => (prev ? { ...prev, ...data.thread } : data.thread))
+          }
+          onRefreshThreads()
+        }
+      } catch {
+        // ignore malformed frame
+      }
+    }
+
+    return () => {
+      cancelled = true
+      socket.close()
+      wsRef.current = null
+    }
+  }, [activeThreadId, onRefreshThreads])
+
+  useEffect(() => {
+    endRef.current?.scrollIntoView({ behavior: 'smooth' })
+  }, [messages])
+
+  const handleCreateThread = async () => {
+    setCreating(true)
+    setError(null)
+    try {
+      const res = await api.createChatThread({
+        harness_id: newHarness,
+        workspace_path: newWorkspace.trim() || undefined,
+        model: newModel.trim() || undefined,
+      })
+      await onRefreshThreads()
+      onSelectThread(res.thread.id)
+      setShowNewForm(false)
+      setShowMobileList(false)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setCreating(false)
+    }
+  }
+
+  const handleDeleteThread = async (id: string) => {
+    try {
+      await api.deleteChatThread(id)
+      if (activeThreadId === id) {
+        onSelectThread(null)
+      }
+      await onRefreshThreads()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  const sendPrompt = () => {
+    const trimmed = prompt.trim()
+    if (!trimmed || running || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return
+    setError(null)
+    wsRef.current.send(JSON.stringify({ type: 'send', prompt: trimmed }))
+    setPrompt('')
+  }
+
+  const cancelTurn = () => {
+    if (wsRef.current?.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({ type: 'cancel' }))
+    } else if (activeThreadId) {
+      api.cancelChatTurn(activeThreadId).catch(() => {})
+    }
+  }
+
+  const handleDropToTerminal = async () => {
+    if (!thread) return
+    setDroppingTerminal(true)
+    setError(null)
+    try {
+      const res = await api.dropThreadToTerminal(thread.id)
+      onAttachTerminalSession(res.session.name)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setDroppingTerminal(false)
+    }
+  }
+
+  const filteredThreads =
+    filterHarness === 'all' ? threads : threads.filter((t) => t.harness_id === filterHarness)
+
+  const threadSidebar = (
+    <div className="flex flex-col h-full bg-slate-900/60 border-r border-slate-800/80 w-72 shrink-0">
+      <div className="p-3 border-b border-slate-800/80 space-y-2.5">
+        <button
+          onClick={() => setShowNewForm((v) => !v)}
+          className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 px-3 py-2 text-xs font-medium text-cyan-200 transition-colors"
+        >
+          <MessageSquarePlus className="h-3.5 w-3.5" />
+          New Agent Chat
+        </button>
+
+        {showNewForm && (
+          <div className="rounded-lg bg-slate-950 border border-slate-800 p-3 space-y-2.5 text-xs">
+            <div>
+              <div className="text-[11px] text-slate-400 mb-1">Harness</div>
+              <div className="grid grid-cols-3 gap-1">
+                {(['claude', 'codex', 'antigravity'] as const).map((hid) => {
+                  const info = harnesses.find((h) => h.id === hid)
+                  const selected = newHarness === hid
+                  return (
+                    <button
+                      key={hid}
+                      onClick={() => setNewHarness(hid)}
+                      className={`rounded-md px-2 py-1.5 text-[11px] font-medium capitalize border transition-colors ${
+                        selected
+                          ? 'bg-cyan-500/20 border-cyan-500/40 text-cyan-200'
+                          : 'bg-slate-900 border-slate-800 text-slate-300 hover:bg-slate-800'
+                      }`}
+                    >
+                      <span
+                        className={`inline-block h-1.5 w-1.5 rounded-full mr-1 ${
+                          info?.authenticated ? 'bg-emerald-400' : 'bg-amber-400'
+                        }`}
+                      />
+                      {hid === 'antigravity' ? 'AGY' : hid}
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+
+            <div>
+              <label className="text-[11px] text-slate-400 block mb-1">Workspace</label>
+              <input
+                value={newWorkspace}
+                onChange={(e) => setNewWorkspace(e.target.value)}
+                className="w-full rounded-md bg-slate-900 border border-slate-800 px-2 py-1.5 text-xs font-mono text-slate-200 focus:outline-none focus:border-cyan-500"
+              />
+            </div>
+
+            <div>
+              <label className="text-[11px] text-slate-400 block mb-1">Model override (optional)</label>
+              <input
+                value={newModel}
+                onChange={(e) => setNewModel(e.target.value)}
+                placeholder="default"
+                className="w-full rounded-md bg-slate-900 border border-slate-800 px-2 py-1.5 text-xs font-mono text-slate-200 placeholder:text-slate-600 focus:outline-none focus:border-cyan-500"
+              />
+            </div>
+
+            <button
+              disabled={creating}
+              onClick={handleCreateThread}
+              className="w-full rounded-md bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-semibold py-1.5 text-xs disabled:opacity-50"
+            >
+              {creating ? 'Creating...' : 'Start Thread'}
+            </button>
+          </div>
+        )}
+
+        <div className="flex gap-1 overflow-x-auto">
+          {(['all', 'claude', 'codex', 'antigravity'] as const).map((f) => (
+            <button
+              key={f}
+              onClick={() => setFilterHarness(f)}
+              className={`rounded-md px-2 py-1 text-[11px] capitalize transition-colors ${
+                filterHarness === f
+                  ? 'bg-slate-800 text-slate-100 font-medium'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              {f === 'antigravity' ? 'AGY' : f}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="flex-1 overflow-y-auto p-2 space-y-1">
+        {filteredThreads.length === 0 ? (
+          <div className="p-4 text-center text-xs text-slate-500">
+            No threads yet. Click <strong>New Agent Chat</strong> to start talking to Claude, Codex, or Antigravity.
+          </div>
+        ) : (
+          filteredThreads.map((t) => {
+            const active = t.id === activeThreadId
+            return (
+              <div
+                key={t.id}
+                onClick={() => {
+                  onSelectThread(t.id)
+                  setShowMobileList(false)
+                }}
+                className={`group flex items-start justify-between gap-2 rounded-lg p-2.5 cursor-pointer border transition-colors ${
+                  active
+                    ? 'bg-cyan-500/10 border-cyan-500/30'
+                    : 'bg-transparent border-transparent hover:bg-slate-800/50'
+                }`}
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5">
+                    <span
+                      className={`rounded px-1.5 py-0.5 text-[10px] font-medium uppercase border ${
+                        HARNESS_BADGE[t.harness_id] ?? 'bg-slate-800 text-slate-300 border-slate-700'
+                      }`}
+                    >
+                      {t.harness_id === 'antigravity' ? 'AGY' : t.harness_id}
+                    </span>
+                    {t.status === 'running' && (
+                      <span className="h-1.5 w-1.5 rounded-full bg-cyan-400 animate-pulse" />
+                    )}
+                  </div>
+                  <div className="mt-1 text-xs font-medium text-slate-100 truncate">{t.title}</div>
+                  <div className="text-[10px] font-mono text-slate-500 truncate">{t.workspace_path}</div>
+                </div>
+                <button
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    handleDeleteThread(t.id)
+                  }}
+                  className="opacity-0 group-hover:opacity-100 text-slate-500 hover:text-rose-400 p-1"
+                  title="Delete thread"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )
+          })
+        )}
+      </div>
+    </div>
+  )
+
+  return (
+    <div className="flex h-[calc(100vh-5.5rem)] md:h-[calc(100vh-3rem)] rounded-xl bg-slate-900/40 border border-slate-800/80 overflow-hidden relative">
+      {/* Desktop sidebar */}
+      <div className="hidden lg:block">{threadSidebar}</div>
+
+      {/* Mobile slide-over thread list */}
+      {showMobileList && (
+        <div className="fixed inset-0 z-40 flex lg:hidden">
+          <div className="fixed inset-0 bg-black/70" onClick={() => setShowMobileList(false)} />
+          <div className="relative z-10 h-full bg-slate-950">{threadSidebar}</div>
+        </div>
+      )}
+
+      {/* Main chat area */}
+      <div className="flex-1 flex flex-col min-w-0 bg-slate-950/60">
+        {/* Header */}
+        <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-slate-800/80 bg-slate-900/70">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <button
+              onClick={() => setShowMobileList(true)}
+              className="lg:hidden rounded-md p-1.5 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+              aria-label="Toggle threads"
+            >
+              <PanelLeft className="h-4 w-4" />
+            </button>
+            {thread ? (
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <span
+                    className={`rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase border ${
+                      HARNESS_BADGE[thread.harness_id] ?? 'bg-slate-800 text-slate-300 border-slate-700'
+                    }`}
+                  >
+                    {thread.harness_id}
+                  </span>
+                  <h2 className="text-sm font-semibold text-slate-100 truncate">{thread.title}</h2>
+                </div>
+                <div className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-slate-400 font-mono">
+                  <span className="inline-flex items-center gap-1 truncate max-w-[260px]">
+                    <FolderOpen className="h-3 w-3 shrink-0" />
+                    {thread.workspace_path}
+                  </span>
+                  {thread.provider_session_id && (
+                    <span className="text-slate-500">sid: {thread.provider_session_id.slice(0, 12)}</span>
+                  )}
+                  {(thread.input_tokens > 0 || thread.output_tokens > 0) && (
+                    <span className="tabular-nums text-slate-500">
+                      {thread.input_tokens.toLocaleString()} in / {thread.output_tokens.toLocaleString()} out
+                      {thread.total_cost_usd > 0 ? ` · $${thread.total_cost_usd.toFixed(4)}` : ''}
+                    </span>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <div className="text-sm font-medium text-slate-300">Unified Agent Chat</div>
+            )}
+          </div>
+
+          {thread && thread.harness_id !== 'antigravity' && (
+            <button
+              disabled={droppingTerminal}
+              onClick={handleDropToTerminal}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-100 shrink-0 transition-colors disabled:opacity-50"
+              title="Resume this exact session inside an interactive tmux terminal"
+            >
+              <Terminal className="h-3.5 w-3.5 text-cyan-400" />
+              <span className="hidden sm:inline">{droppingTerminal ? 'Opening...' : 'Drop to Terminal'}</span>
+            </button>
+          )}
+        </div>
+
+        {error && (
+          <div className="mx-4 mt-3 rounded-lg bg-rose-500/10 border border-rose-500/30 px-3 py-2 text-xs text-rose-200">
+            {error}
+          </div>
+        )}
+
+        {/* Messages */}
+        <div className="flex-1 overflow-y-auto p-4 space-y-4">
+          {!thread ? (
+            <div className="h-full flex flex-col items-center justify-center text-center gap-3 p-6">
+              <Bot className="h-10 w-10 text-cyan-400/70" />
+              <div className="text-base font-semibold text-slate-100">Unified Multi-Harness Chat</div>
+              <p className="text-xs text-slate-400 max-w-md leading-relaxed">
+                Converse with <strong>Claude Code</strong>, <strong>Codex CLI</strong>, and <strong>Antigravity</strong> in one place—with streaming output, collapsible tool cards, and a one-click <strong>Drop to Terminal</strong> fallback that resumes your exact session in tmux.
+              </p>
+              <button
+                onClick={() => {
+                  setShowNewForm(true)
+                  setShowMobileList(true)
+                }}
+                className="mt-1 inline-flex items-center gap-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 px-4 py-2 text-xs font-medium text-cyan-200"
+              >
+                <MessageSquarePlus className="h-4 w-4" />
+                Start a New Chat
+              </button>
+            </div>
+          ) : messages.length === 0 ? (
+            <div className="h-full flex flex-col items-center justify-center text-center gap-2 text-slate-400 p-6">
+              <Bot className="h-8 w-8 text-slate-600" />
+              <div className="text-sm text-slate-200">
+                Ready to chat with <strong className="capitalize">{thread.harness_id}</strong>
+              </div>
+              <p className="text-xs text-slate-500 font-mono">{thread.workspace_path}</p>
+            </div>
+          ) : (
+            messages.map((m) => (
+              <div
+                key={m.id}
+                className={`flex gap-3 ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}
+              >
+                {m.role === 'assistant' && (
+                  <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-cyan-500/15 border border-cyan-500/30 text-cyan-300 mt-0.5">
+                    <Bot className="h-4 w-4" />
+                  </div>
+                )}
+
+                <div
+                  className={`max-w-[85%] lg:max-w-[78%] space-y-2 ${
+                    m.role === 'user'
+                      ? 'rounded-2xl rounded-tr-sm bg-cyan-500/15 border border-cyan-500/30 px-4 py-2.5'
+                      : 'flex-1 min-w-0'
+                  }`}
+                >
+                  {m.role === 'assistant' && m.reasoning && <ReasoningBlock text={m.reasoning} />}
+
+                  {m.role === 'assistant' && m.tool_events.length > 0 && (
+                    <div className="space-y-1.5">
+                      {m.tool_events.map((t) => (
+                        <ToolCard key={t.id} tool={t} />
+                      ))}
+                    </div>
+                  )}
+
+                  {m.content ? (
+                    <div
+                      className={
+                        m.role === 'assistant'
+                          ? 'rounded-2xl rounded-tl-sm bg-slate-900/90 border border-slate-800/90 px-4 py-3'
+                          : ''
+                      }
+                    >
+                      <MessageContent content={m.content} />
+                    </div>
+                  ) : m.status === 'streaming' ? (
+                    <div className="inline-flex items-center gap-2 rounded-xl bg-slate-900/80 border border-slate-800 px-3.5 py-2 text-xs text-slate-400">
+                      <Loader2 className="h-3.5 w-3.5 animate-spin text-cyan-400" />
+                      Thinking...
+                    </div>
+                  ) : null}
+
+                  {m.error && (
+                    <div className="rounded-lg bg-rose-500/10 border border-rose-500/30 px-3 py-2 text-xs text-rose-200">
+                      {m.error}
+                    </div>
+                  )}
+                  {m.status === 'cancelled' && (
+                    <div className="text-[11px] text-amber-400">Turn cancelled.</div>
+                  )}
+                </div>
+
+                {m.role === 'user' && (
+                  <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-slate-800 border border-slate-700 text-slate-300 mt-0.5">
+                    <User className="h-4 w-4" />
+                  </div>
+                )}
+              </div>
+            ))
+          )}
+          <div ref={endRef} />
+        </div>
+
+        {/* Composer */}
+        {thread && (
+          <div className="p-3 border-t border-slate-800/80 bg-slate-900/70">
+            <div className="flex items-end gap-2">
+              <textarea
+                rows={2}
+                value={prompt}
+                onChange={(e) => setPrompt(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault()
+                    sendPrompt()
+                  }
+                }}
+                placeholder={
+                  wsReady
+                    ? `Message ${thread.harness_id}... (Enter to send, Shift+Enter for newline)`
+                    : 'Connecting to chat stream...'
+                }
+                disabled={!wsReady || running}
+                className="flex-1 resize-none rounded-xl bg-slate-950 border border-slate-800 px-3.5 py-2.5 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-500 disabled:opacity-60"
+              />
+              {running ? (
+                <button
+                  onClick={cancelTurn}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 px-4 py-2.5 text-xs font-semibold text-rose-200 h-[44px]"
+                >
+                  <Square className="h-3.5 w-3.5" />
+                  Stop
+                </button>
+              ) : (
+                <button
+                  disabled={!prompt.trim() || !wsReady}
+                  onClick={sendPrompt}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 px-4 py-2.5 text-xs font-semibold h-[44px] disabled:opacity-40 transition-colors"
+                >
+                  <Send className="h-3.5 w-3.5" />
+                  Send
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}

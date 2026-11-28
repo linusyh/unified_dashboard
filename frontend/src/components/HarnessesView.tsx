@@ -1,10 +1,11 @@
-import { Bot, CheckCircle2, KeyRound, RefreshCw, Sparkles, Terminal, XCircle } from 'lucide-react'
+import { Bot, CheckCircle2, KeyRound, MessageSquare, RefreshCw, Sparkles, Terminal, XCircle } from 'lucide-react'
 import type { HarnessStatus } from '../types/api'
 
 interface HarnessesViewProps {
   harnesses: HarnessStatus[]
   loading: boolean
   onRefresh: () => void
+  onStartHarnessChat: (harnessId: string) => void
   onOpenHarnessTerminal: (harnessId: string, mode: 'cli' | 'login') => void
 }
 
@@ -12,6 +13,7 @@ export function HarnessesView({
   harnesses,
   loading,
   onRefresh,
+  onStartHarnessChat,
   onOpenHarnessTerminal,
 }: HarnessesViewProps) {
   return (
@@ -92,14 +94,21 @@ export function HarnessesView({
             </div>
 
             <div className="flex flex-wrap gap-2 pt-2 border-t border-slate-800/70">
-              {h.supports_terminal ? (
+              <button
+                onClick={() => onStartHarnessChat(h.id)}
+                className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 px-3 py-2 text-xs font-medium text-cyan-200 transition-colors"
+              >
+                <MessageSquare className="h-3.5 w-3.5" />
+                New Chat
+              </button>
+              {h.supports_terminal && (
                 <>
                   <button
                     onClick={() => onOpenHarnessTerminal(h.id, 'cli')}
-                    className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 px-3 py-2 text-xs font-medium text-cyan-200 transition-colors"
+                    className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 px-3 py-2 text-xs font-medium text-slate-200 transition-colors"
                   >
                     <Terminal className="h-3.5 w-3.5" />
-                    Open CLI in tmux
+                    CLI
                   </button>
                   <button
                     onClick={() => onOpenHarnessTerminal(h.id, 'login')}
@@ -107,13 +116,8 @@ export function HarnessesView({
                     title={h.login_command ?? 'Authenticate'}
                   >
                     <KeyRound className="h-3.5 w-3.5" />
-                    Re-Auth
                   </button>
                 </>
-              ) : (
-                <div className="w-full rounded-lg bg-slate-950/70 border border-slate-800 px-3 py-2 text-[11px] text-slate-400">
-                  Managed via local Antigravity ConversationService (Phase 2 Unified Chat will stream conversations directly here).
-                </div>
               )}
             </div>
           </div>

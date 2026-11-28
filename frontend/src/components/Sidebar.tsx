@@ -4,6 +4,7 @@ import {
   Box,
   Cpu,
   LayoutDashboard,
+  MessageSquare,
   ShieldCheck,
   Terminal,
   X,
@@ -19,10 +20,12 @@ interface SidebarProps {
   tailscale: TailscaleStatus | null
   sessionCount: number
   runningContainers: number
+  threadCount: number
 }
 
-const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: typeof LayoutDashboard; badgeKey?: 'sessions' | 'docker' }> = [
+const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: typeof LayoutDashboard; badgeKey?: 'sessions' | 'docker' | 'threads' }> = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
+  { id: 'chat', label: 'Unified Chat', icon: MessageSquare, badgeKey: 'threads' },
   { id: 'terminal', label: 'Terminal (tmux)', icon: Terminal, badgeKey: 'sessions' },
   { id: 'harnesses', label: 'Agents & Auth', icon: Bot },
   { id: 'docker', label: 'Docker', icon: Box, badgeKey: 'docker' },
@@ -38,6 +41,7 @@ export function Sidebar({
   tailscale,
   sessionCount,
   runningContainers,
+  threadCount,
 }: SidebarProps) {
   const content = (
     <div className="flex h-full flex-col bg-slate-950 border-r border-slate-800/80 w-64">
@@ -48,7 +52,7 @@ export function Sidebar({
           </div>
           <div>
             <div className="text-sm font-semibold tracking-tight text-slate-100">Agent Ops</div>
-            <div className="text-[11px] text-slate-400">CachyOS · Phase 1</div>
+            <div className="text-[11px] text-slate-400">CachyOS · Phase 2</div>
           </div>
         </div>
         <button
@@ -69,7 +73,9 @@ export function Sidebar({
               ? sessionCount
               : item.badgeKey === 'docker'
                 ? runningContainers
-                : null
+                : item.badgeKey === 'threads'
+                  ? threadCount
+                  : null
 
           return (
             <button
@@ -102,10 +108,6 @@ export function Sidebar({
             Coming Next
           </div>
           <div className="space-y-1.5 text-xs text-slate-500">
-            <div className="flex items-center justify-between rounded-md bg-slate-900/40 px-2.5 py-1.5 border border-slate-800/50">
-              <span>Unified Agent Chat</span>
-              <span className="text-[10px] text-slate-600">Phase 2</span>
-            </div>
             <div className="flex items-center justify-between rounded-md bg-slate-900/40 px-2.5 py-1.5 border border-slate-800/50">
               <span>Shared Brain &amp; MCP</span>
               <span className="text-[10px] text-slate-600">Phase 3</span>

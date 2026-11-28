@@ -16,6 +16,7 @@ interface OverviewViewProps {
   docker: DockerListResponse | null
   sessions: TmuxSession[]
   onNavigate: (tab: NavTab) => void
+  onStartHarnessChat: (harnessId: string) => void
   onOpenHarnessTerminal: (harnessId: string, mode: 'cli' | 'login') => void
   onAttachSession: (name: string) => void
 }
@@ -54,6 +55,7 @@ export function OverviewView({
   docker,
   sessions,
   onNavigate,
+  onStartHarnessChat,
   onOpenHarnessTerminal,
   onAttachSession,
 }: OverviewViewProps) {
@@ -203,29 +205,18 @@ export function OverviewView({
                 </div>
 
                 <div className="flex gap-2">
-                  {h.supports_terminal ? (
-                    <>
-                      <button
-                        onClick={() => onOpenHarnessTerminal(h.id, 'cli')}
-                        className="flex-1 rounded-md bg-slate-800 hover:bg-slate-700 px-2 py-1.5 text-xs font-medium text-slate-100 transition-colors"
-                      >
-                        Launch CLI
-                      </button>
-                      {!h.authenticated && (
-                        <button
-                          onClick={() => onOpenHarnessTerminal(h.id, 'login')}
-                          className="rounded-md bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/30 px-2 py-1.5 text-xs font-medium text-amber-200"
-                        >
-                          Login
-                        </button>
-                      )}
-                    </>
-                  ) : (
+                  <button
+                    onClick={() => onStartHarnessChat(h.id)}
+                    className="flex-1 rounded-md bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 px-2 py-1.5 text-xs font-medium text-cyan-200 transition-colors"
+                  >
+                    Chat
+                  </button>
+                  {h.supports_terminal && (
                     <button
-                      onClick={() => onNavigate('harnesses')}
-                      className="flex-1 rounded-md bg-slate-800/80 hover:bg-slate-800 px-2 py-1.5 text-xs font-medium text-slate-300"
+                      onClick={() => onOpenHarnessTerminal(h.id, h.authenticated ? 'cli' : 'login')}
+                      className="rounded-md bg-slate-800 hover:bg-slate-700 px-2.5 py-1.5 text-xs font-medium text-slate-200 transition-colors"
                     >
-                      Inspect API
+                      {h.authenticated ? 'CLI' : 'Login'}
                     </button>
                   )}
                 </div>

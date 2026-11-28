@@ -1,0 +1,270 @@
+from __future__ import annotations
+
+import json
+import sqlite3
+import time
+import uuid
+from pathlib import Path
+from typing import Any
+
+from app.config import settings
+
+
+class ChatStore:
+    """SQLite-backed canonical thread & message store (Phase 2 Unified Chat -> Phase 3 Shared Brain)."""
+
+    def __init__(self, db_path: Path | None = None) -> None:
+        self._db_path = db_path
+        self._initialized = False
+
+    @property
+    def db_path(self) -> Path:
+        if self._db_path is not None:
+            return self._db_path
+        return settings.data_dir / "dashboard.db"
+
+    def _connect(self) -> sqlite3.Connection:
+        path = self.db_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(str(path), check_same_thread=False)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON")
+        if not self._initialized:
+            self._init_schema(conn)
+            self._initialized = True
+        return conn
+
+    def _init_schema(self, conn: sqlite3.Connection) -> None:
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS threads (
+                id TEXT PRIMARY KEY,
+                harness_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                workspace_path TEXT NOT NULL,
+                model TEXT,
+                provider_session_id TEXT,
+                status TEXT NOT NULL DEFAULT 'idle',
+                total_cost_usd REAL NOT NULL DEFAULT 0.0,
+                input_tokens INTEGER NOT NULL DEFAULT 0,
+                output_tokens INTEGER NOT NULL DEFAULT 0,
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS messages (
+                id TEXT PRIMARY KEY,
+                thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+                role TEXT NOT NULL,
+                content TEXT NOT NULL DEFAULT '',
+                reasoning TEXT NOT NULL DEFAULT '',
+                tool_events_json TEXT NOT NULL DEFAULT '[]',
+                status TEXT NOT NULL DEFAULT 'complete',
+                error TEXT,
+                created_at REAL NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_messages_thread_created
+                ON messages(thread_id, created_at);
+            CREATE INDEX IF NOT EXISTS idx_threads_updated
+                ON threads(updated_at DESC);
+            """
+        )
+        conn.commit()
+
+    def _row_to_thread(self, row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": row["id"],
+            "harness_id": row["harness_id"],
+            "title": row["title"],
+            "workspace_path": row["workspace_path"],
+            "model": row["model"],
+            "provider_session_id": row["provider_session_id"],
+            "status": row["status"],
+            "total_cost_usd": row["total_cost_usd"],
+            "input_tokens": row["input_tokens"],
+            "output_tokens": row["output_tokens"],
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+
+    def _row_to_message(self, row: sqlite3.Row) -> dict[str, Any]:
+        try:
+            tools = json.loads(row["tool_events_json"] or "[]")
+        except json.JSONDecodeError:
+            tools = []
+        return {
+            "id": row["id"],
+            "thread_id": row["thread_id"],
+            "role": row["role"],
+            "content": row["content"],
+            "reasoning": row["reasoning"],
+            "tool_events": tools,
+            "status": row["status"],
+            "error": row["error"],
+            "created_at": row["created_at"],
+        }
+
+    def list_threads(self, harness_id: str | None = None, limit: int = 100) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            if harness_id:
+                rows = conn.execute(
+                    "SELECT * FROM threads WHERE harness_id = ? ORDER BY updated_at DESC LIMIT ?",
+                    (harness_id, limit),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM threads ORDER BY updated_at DESC LIMIT ?",
+                    (limit,),
+                ).fetchall()
+            return [self._row_to_thread(r) for r in rows]
+
+    def create_thread(
+        self,
+        harness_id: str,
+        title: str | None = None,
+        workspace_path: str | None = None,
+        model: str | None = None,
+        provider_session_id: str | None = None,
+    ) -> dict[str, Any]:
+        now = time.time()
+        thread_id = uuid.uuid4().hex[:12]
+        cwd = workspace_path or settings.default_cwd
+        if not Path(cwd).is_dir():
+            cwd = settings.default_cwd
+        clean_title = (title or "").strip() or f"New {harness_id.capitalize()} Chat"
+
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO threads (
+                    id, harness_id, title, workspace_path, model,
+                    provider_session_id, status, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, 'idle', ?, ?)
+                """,
+                (thread_id, harness_id, clean_title, cwd, model or None, provider_session_id, now, now),
+            )
+            conn.commit()
+            row = conn.execute("SELECT * FROM threads WHERE id = ?", (thread_id,)).fetchone()
+            assert row is not None
+            return self._row_to_thread(row)
+
+    def get_thread(self, thread_id: str) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM threads WHERE id = ?", (thread_id,)).fetchone()
+            if row is None:
+                return None
+            msgs = conn.execute(
+                "SELECT * FROM messages WHERE thread_id = ? ORDER BY created_at ASC",
+                (thread_id,),
+            ).fetchall()
+            thread = self._row_to_thread(row)
+            thread["messages"] = [self._row_to_message(m) for m in msgs]
+            return thread
+
+    def update_thread(
+        self,
+        thread_id: str,
+        *,
+        title: str | None = None,
+        provider_session_id: str | None = None,
+        status: str | None = None,
+        add_cost_usd: float = 0.0,
+        add_input_tokens: int = 0,
+        add_output_tokens: int = 0,
+    ) -> dict[str, Any] | None:
+        now = time.time()
+        with self._connect() as conn:
+            existing = conn.execute("SELECT * FROM threads WHERE id = ?", (thread_id,)).fetchone()
+            if existing is None:
+                return None
+
+            new_title = title if title is not None else existing["title"]
+            new_sid = provider_session_id if provider_session_id is not None else existing["provider_session_id"]
+            new_status = status if status is not None else existing["status"]
+            new_cost = (existing["total_cost_usd"] or 0.0) + add_cost_usd
+            new_in = (existing["input_tokens"] or 0) + add_input_tokens
+            new_out = (existing["output_tokens"] or 0) + add_output_tokens
+
+            conn.execute(
+                """
+                UPDATE threads
+                SET title = ?, provider_session_id = ?, status = ?,
+                    total_cost_usd = ?, input_tokens = ?, output_tokens = ?,
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (new_title, new_sid, new_status, new_cost, new_in, new_out, now, thread_id),
+            )
+            conn.commit()
+            row = conn.execute("SELECT * FROM threads WHERE id = ?", (thread_id,)).fetchone()
+            return self._row_to_thread(row) if row else None
+
+    def delete_thread(self, thread_id: str) -> bool:
+        with self._connect() as conn:
+            cur = conn.execute("DELETE FROM threads WHERE id = ?", (thread_id,))
+            conn.commit()
+            return cur.rowcount > 0
+
+    def add_message(
+        self,
+        thread_id: str,
+        role: str,
+        content: str = "",
+        reasoning: str = "",
+        tool_events: list[dict[str, Any]] | None = None,
+        status: str = "complete",
+        error: str | None = None,
+    ) -> dict[str, Any]:
+        now = time.time()
+        msg_id = uuid.uuid4().hex[:12]
+        tools_json = json.dumps(tool_events or [])
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO messages (
+                    id, thread_id, role, content, reasoning,
+                    tool_events_json, status, error, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (msg_id, thread_id, role, content, reasoning, tools_json, status, error, now),
+            )
+            conn.execute("UPDATE threads SET updated_at = ? WHERE id = ?", (now, thread_id))
+            conn.commit()
+            row = conn.execute("SELECT * FROM messages WHERE id = ?", (msg_id,)).fetchone()
+            assert row is not None
+            return self._row_to_message(row)
+
+    def update_message(
+        self,
+        msg_id: str,
+        *,
+        content: str | None = None,
+        reasoning: str | None = None,
+        tool_events: list[dict[str, Any]] | None = None,
+        status: str | None = None,
+        error: str | None = None,
+    ) -> None:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM messages WHERE id = ?", (msg_id,)).fetchone()
+            if row is None:
+                return
+            conn.execute(
+                """
+                UPDATE messages
+                SET content = ?, reasoning = ?, tool_events_json = ?, status = ?, error = ?
+                WHERE id = ?
+                """,
+                (
+                    content if content is not None else row["content"],
+                    reasoning if reasoning is not None else row["reasoning"],
+                    json.dumps(tool_events) if tool_events is not None else row["tool_events_json"],
+                    status if status is not None else row["status"],
+                    error if error is not None else row["error"],
+                    msg_id,
+                ),
+            )
+            conn.commit()
+
+
+chat_store = ChatStore()

@@ -1,4 +1,5 @@
 import type {
+  ChatThread,
   DockerListResponse,
   DockerStats,
   HarnessStatus,
@@ -62,6 +63,37 @@ export const api = {
     fetchJson<{ ok: boolean }>(`/api/terminal/sessions/${encodeURIComponent(name)}`, {
       method: 'DELETE',
     }),
+
+  chatThreads: (harnessId?: string) =>
+    fetchJson<{ threads: ChatThread[] }>(
+      harnessId ? `/api/chat/threads?harness_id=${encodeURIComponent(harnessId)}` : '/api/chat/threads',
+    ),
+  createChatThread: (payload: {
+    harness_id: string
+    title?: string
+    workspace_path?: string
+    model?: string
+  }) =>
+    fetchJson<{ thread: ChatThread }>('/api/chat/threads', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  getChatThread: (threadId: string) =>
+    fetchJson<{ thread: ChatThread }>(`/api/chat/threads/${encodeURIComponent(threadId)}`),
+  deleteChatThread: (threadId: string) =>
+    fetchJson<{ ok: boolean }>(`/api/chat/threads/${encodeURIComponent(threadId)}`, {
+      method: 'DELETE',
+    }),
+  cancelChatTurn: (threadId: string) =>
+    fetchJson<{ ok: boolean; cancelled: boolean }>(
+      `/api/chat/threads/${encodeURIComponent(threadId)}/cancel`,
+      { method: 'POST' },
+    ),
+  dropThreadToTerminal: (threadId: string) =>
+    fetchJson<{ session: TmuxSession; command: string }>(
+      `/api/chat/threads/${encodeURIComponent(threadId)}/terminal`,
+      { method: 'POST' },
+    ),
 }
 
 export function formatBytes(bytes: number): string {

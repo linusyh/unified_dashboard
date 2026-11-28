@@ -150,4 +150,40 @@ export interface HealthInfo {
   tailscale_user: string | null
 }
 
-export type NavTab = 'overview' | 'terminal' | 'harnesses' | 'docker' | 'system'
+export interface ChatToolEvent {
+  id: string
+  name: string
+  summary: string
+  status: 'running' | 'done' | 'error'
+  output: string
+}
+
+export interface ChatMessage {
+  id: string
+  thread_id: string
+  role: 'user' | 'assistant'
+  content: string
+  reasoning: string
+  tool_events: ChatToolEvent[]
+  status: 'streaming' | 'complete' | 'error' | 'cancelled'
+  error: string | null
+  created_at: number
+}
+
+export interface ChatThread {
+  id: string
+  harness_id: string
+  title: string
+  workspace_path: string
+  model: string | null
+  provider_session_id: string | null
+  status: 'idle' | 'running'
+  total_cost_usd: number
+  input_tokens: number
+  output_tokens: number
+  created_at: number
+  updated_at: number
+  messages?: ChatMessage[]
+}
+
+export type NavTab = 'overview' | 'chat' | 'terminal' | 'harnesses' | 'docker' | 'system'

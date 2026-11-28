@@ -1,6 +1,7 @@
 import { Menu } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import { api, wsUrl } from './api/client'
+import { ChatView } from './components/ChatView'
 import { DockerView } from './components/DockerView'
 import { HarnessesView } from './components/HarnessesView'
 import { OverviewView } from './components/OverviewView'
@@ -8,6 +9,7 @@ import { Sidebar } from './components/Sidebar'
 import { SystemView } from './components/SystemView'
 import { TerminalView } from './components/TerminalView'
 import type {
+  ChatThread,
   DockerListResponse,
   HarnessStatus,
   NavTab,
@@ -30,6 +32,8 @@ export default function App() {
   const [harnessesLoading, setHarnessesLoading] = useState(false)
   const [sessions, setSessions] = useState<TmuxSession[]>([])
   const [activeSession, setActiveSession] = useState<string | null>(null)
+  const [threads, setThreads] = useState<ChatThread[]>([])
+  const [activeThreadId, setActiveThreadId] = useState<string | null>(null)
   const [bannerError, setBannerError] = useState<string | null>(null)
 
   const refreshDocker = useCallback(async () => {
@@ -64,12 +68,26 @@ export default function App() {
     }
   }, [])
 
+  const refreshThreads = useCallback(async () => {
+    try {
+      const res = await api.chatThreads()
+      setThreads(res.threads)
+      setActiveThreadId((prev) => {
+        if (prev && res.threads.some((t) => t.id === prev)) return prev
+        return res.threads[0]?.id ?? null
+      })
+    } catch {
+      // ignore
+    }
+  }, [])
+
   useEffect(() => {
     api.systemSnapshot().then(setSnapshot).catch(() => {})
     api.tailscaleStatus().then(setTailscale).catch(() => {})
     refreshDocker()
     refreshHarnesses()
     refreshSessions()
+    refreshThreads()
 
     const poll = setInterval(() => {
       refreshDocker()
@@ -77,7 +95,7 @@ export default function App() {
       api.tailscaleStatus().then(setTailscale).catch(() => {})
     }, 15000)
     return () => clearInterval(poll)
-  }, [refreshDocker, refreshHarnesses, refreshSessions])
+  }, [refreshDocker, refreshHarnesses, refreshSessions, refreshThreads])
 
   useEffect(() => {
     let ws: WebSocket | null = null
@@ -126,7 +144,23 @@ export default function App() {
     }
   }
 
+  const startHarnessChat = async (harnessId: string) => {
+    setBannerError(null)
+    try {
+      const res = await api.createChatThread({
+        harness_id: harnessId,
+        workspace_path: '/home/leenux/work/personal_dashboard',
+      })
+      await refreshThreads()
+      setActiveThreadId(res.thread.id)
+      setActiveTab('chat')
+    } catch (err) {
+      setBannerError(err instanceof Error ? err.message : String(err))
+    }
+  }
+
   const attachSession = (name: string) => {
+    refreshSessions()
     setActiveSession(name)
     setActiveTab('terminal')
   }
@@ -144,6 +178,7 @@ export default function App() {
         tailscale={tailscale}
         sessionCount={sessions.length}
         runningContainers={runningContainers}
+        threadCount={threads.length}
       />
 
       <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
@@ -179,8 +214,19 @@ export default function App() {
                 docker={docker}
                 sessions={sessions}
                 onNavigate={setActiveTab}
+                onStartHarnessChat={startHarnessChat}
                 onOpenHarnessTerminal={openHarnessTerminal}
                 onAttachSession={attachSession}
+              />
+            )}
+            {activeTab === 'chat' && (
+              <ChatView
+                harnesses={harnesses}
+                threads={threads}
+                activeThreadId={activeThreadId}
+                onSelectThread={setActiveThreadId}
+                onRefreshThreads={refreshThreads}
+                onAttachTerminalSession={attachSession}
               />
             )}
             {activeTab === 'terminal' && (
@@ -196,6 +242,7 @@ export default function App() {
                 harnesses={harnesses}
                 loading={harnessesLoading}
                 onRefresh={refreshHarnesses}
+                onStartHarnessChat={startHarnessChat}
                 onOpenHarnessTerminal={openHarnessTerminal}
               />
             )}
