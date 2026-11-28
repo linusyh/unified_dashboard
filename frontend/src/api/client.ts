@@ -3,8 +3,10 @@ import type {
   CommentReply,
   CommentSetDetail,
   CommentSetsResponse,
+  DockerImagesResponse,
   DockerListResponse,
   DockerStats,
+  DockerVolumesResponse,
   HarnessStatus,
   HealthInfo,
   NavTab,
@@ -42,6 +44,18 @@ export const api = {
     fetchJson<{ ok: boolean; status: string }>(
       `/api/docker/containers/${encodeURIComponent(id)}/${action}`,
       { method: 'POST' },
+    ),
+  dockerImages: () => fetchJson<DockerImagesResponse>('/api/docker/images'),
+  deleteDockerImage: (id: string, force = false) =>
+    fetchJson<{ ok: boolean }>(
+      `/api/docker/images/${encodeURIComponent(id)}?force=${force ? 'true' : 'false'}`,
+      { method: 'DELETE' },
+    ),
+  dockerVolumes: () => fetchJson<DockerVolumesResponse>('/api/docker/volumes'),
+  deleteDockerVolume: (name: string, force = false) =>
+    fetchJson<{ ok: boolean }>(
+      `/api/docker/volumes/${encodeURIComponent(name)}?force=${force ? 'true' : 'false'}`,
+      { method: 'DELETE' },
     ),
 
   harnesses: () => fetchJson<{ harnesses: HarnessStatus[] }>('/api/harnesses'),

@@ -133,5 +133,90 @@ class DockerService:
         stream = container.logs(stream=True, follow=True, tail=tail, timestamps=True)
         return client, stream
 
+    def list_images(self) -> dict[str, Any]:
+        try:
+            client = self._client()
+        except Exception as exc:
+            return {"available": False, "error": str(exc), "images": []}
+
+        try:
+            raw_images = client.images.list()
+            images: list[dict[str, Any]] = []
+            for img in raw_images:
+                attrs = img.attrs or {}
+                tags = list(img.tags or [])
+                short_id = (img.short_id or "").replace("sha256:", "")
+                images.append(
+                    {
+                        "id": short_id,
+                        "full_id": img.id,
+                        "tags": tags if tags else ["<none>:<none>"],
+                        "size_bytes": int(attrs.get("Size") or 0),
+                        "created": attrs.get("Created"),
+                        "architecture": attrs.get("Architecture"),
+                    }
+                )
+            images.sort(key=lambda x: x["tags"][0])
+            return {"available": True, "error": None, "images": images}
+        except (DockerException, Exception) as exc:
+            return {"available": False, "error": str(exc), "images": []}
+        finally:
+            try:
+                client.close()
+            except Exception:
+                pass
+
+    def remove_image(self, image_id: str, force: bool = False) -> dict[str, Any]:
+        client = self._client()
+        try:
+            client.images.remove(image=image_id, force=force)
+            return {"ok": True, "id": image_id}
+        except NotFound as exc:
+            raise KeyError(f"Image not found: {image_id}") from exc
+        finally:
+            client.close()
+
+    def list_volumes(self) -> dict[str, Any]:
+        try:
+            client = self._client()
+        except Exception as exc:
+            return {"available": False, "error": str(exc), "volumes": []}
+
+        try:
+            raw_vols = client.volumes.list()
+            volumes: list[dict[str, Any]] = []
+            for vol in raw_vols:
+                attrs = vol.attrs or {}
+                volumes.append(
+                    {
+                        "name": vol.name,
+                        "driver": attrs.get("Driver") or "local",
+                        "mountpoint": attrs.get("Mountpoint") or "",
+                        "created_at": attrs.get("CreatedAt"),
+                        "scope": attrs.get("Scope") or "local",
+                        "labels": attrs.get("Labels") or {},
+                    }
+                )
+            volumes.sort(key=lambda x: x["name"])
+            return {"available": True, "error": None, "volumes": volumes}
+        except (DockerException, Exception) as exc:
+            return {"available": False, "error": str(exc), "volumes": []}
+        finally:
+            try:
+                client.close()
+            except Exception:
+                pass
+
+    def remove_volume(self, volume_name: str, force: bool = False) -> dict[str, Any]:
+        client = self._client()
+        try:
+            vol = client.volumes.get(volume_name)
+            vol.remove(force=force)
+            return {"ok": True, "name": volume_name}
+        except NotFound as exc:
+            raise KeyError(f"Volume not found: {volume_name}") from exc
+        finally:
+            client.close()
+
 
 docker_service = DockerService()

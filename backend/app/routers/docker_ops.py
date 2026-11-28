@@ -16,6 +16,36 @@ async def list_containers(all: bool = True) -> dict:
     return await asyncio.to_thread(docker_service.list_containers, all)
 
 
+@router.get("/api/docker/images")
+async def list_images() -> dict:
+    return await asyncio.to_thread(docker_service.list_images)
+
+
+@router.delete("/api/docker/images/{image_id}")
+async def delete_image(image_id: str, force: bool = False) -> dict:
+    try:
+        return await asyncio.to_thread(docker_service.remove_image, image_id, force)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@router.get("/api/docker/volumes")
+async def list_volumes() -> dict:
+    return await asyncio.to_thread(docker_service.list_volumes)
+
+
+@router.delete("/api/docker/volumes/{volume_name}")
+async def delete_volume(volume_name: str, force: bool = False) -> dict:
+    try:
+        return await asyncio.to_thread(docker_service.remove_volume, volume_name, force)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
 @router.get("/api/docker/containers/{container_id}/stats")
 async def container_stats(container_id: str) -> dict:
     try:

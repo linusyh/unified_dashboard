@@ -43,6 +43,14 @@ def test_docker_graceful_response():
     assert "available" in body
     assert isinstance(body["containers"], list)
 
+    imgs = client.get("/api/docker/images")
+    assert imgs.status_code == 200
+    assert isinstance(imgs.json()["images"], list)
+
+    vols = client.get("/api/docker/volumes")
+    assert vols.status_code == 200
+    assert isinstance(vols.json()["volumes"], list)
+
 
 def test_harnesses_registry():
     resp = client.get("/api/harnesses")

@@ -114,6 +114,36 @@ export interface DockerStats {
   memory_percent: number
 }
 
+export interface DockerImage {
+  id: string
+  full_id: string
+  tags: string[]
+  size_bytes: number
+  created: string | null
+  architecture: string | null
+}
+
+export interface DockerImagesResponse {
+  available: boolean
+  error: string | null
+  images: DockerImage[]
+}
+
+export interface DockerVolume {
+  name: string
+  driver: string
+  mountpoint: string
+  created_at: string | null
+  scope: string
+  labels: Record<string, string>
+}
+
+export interface DockerVolumesResponse {
+  available: boolean
+  error: string | null
+  volumes: DockerVolume[]
+}
+
 export interface HarnessStatus {
   id: string
   name: string

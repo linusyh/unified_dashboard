@@ -53,7 +53,7 @@ const ACCENT_SWATCHES: Array<{ id: AccentColor; label: string; dot: string }> = 
 const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: typeof LayoutDashboard; badgeKey?: 'sessions' | 'docker' | 'threads' }> = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
   { id: 'chat', label: 'Unified Chat', icon: MessageSquare, badgeKey: 'threads' },
-  { id: 'terminal', label: 'Terminal (tmux)', icon: Terminal, badgeKey: 'sessions' },
+  { id: 'terminal', label: 'Terminal', icon: Terminal, badgeKey: 'sessions' },
   { id: 'harnesses', label: 'Agents & Auth', icon: Bot },
   { id: 'docker', label: 'Docker', icon: Box, badgeKey: 'docker' },
   { id: 'system', label: 'System Health', icon: Cpu },
