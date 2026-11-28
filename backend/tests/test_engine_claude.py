@@ -42,9 +42,12 @@ def opt(name):
 
 sid = opt("--session-id") or opt("--resume") or "no-session"
 
-if "-p" not in argv:  # fake TUI: exits when it reads /exit
+if "-p" not in argv:  # fake TUI: records every line it receives; exits on /exit or SIGTERM
     print("fake tui ready", flush=True)
+    tui_log = os.path.join(os.environ["CLAUDE_CONFIG_DIR"], "tui_input.log")
     for line in sys.stdin:
+        with open(tui_log, "a") as fh:
+            fh.write(line)
         if "/exit" in line:
             sys.exit(0)
     sys.exit(0)
@@ -560,7 +563,7 @@ def test_registry_writer_detected_and_stale_entries_ignored(fake_env):
 
 
 @pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux not installed")
-def test_managed_tmux_tui_is_asked_to_exit(fake_env):
+def test_managed_tmux_tui_is_terminated_without_typing(fake_env):
     sid = str(uuid.uuid4())
     thread_id = "t" + uuid.uuid4().hex[:7] + "-thread"
     name = ClaudeEngine.managed_tmux_name(thread_id)
@@ -573,6 +576,8 @@ def test_managed_tmux_tui_is_asked_to_exit(fake_env):
             name,
             "-c",
             str(fake_env["ws"]),
+            "-e",
+            f"CLAUDE_CONFIG_DIR={fake_env['home']}",
             f"{fake_env['fake']} --resume {sid}; exec sleep 60",
         ],
         check=True,
@@ -583,6 +588,9 @@ def test_managed_tmux_tui_is_asked_to_exit(fake_env):
         while not find_session_writers(sid, fake_env["home"]) and time.time() < deadline:
             time.sleep(0.1)
         tui_pid = find_session_writers(sid, fake_env["home"])[0].pid
+        # The user left half-typed text in the TUI: reclaiming must not turn it into a prompt.
+        subprocess.run(["tmux", "send-keys", "-t", f"={name}:", "-l", "half typed thought"], check=True)
+        time.sleep(0.3)
 
         async def main():
             engine = ClaudeEngine(claude_home=fake_env["home"])
@@ -596,6 +604,9 @@ def test_managed_tmux_tui_is_asked_to_exit(fake_env):
         events = run(main())
         assert not claude_mod._pid_alive(tui_pid)
         assert _texts(events) == "Hello"
+        tui_log = Path(fake_env["home"]) / "tui_input.log"
+        received = tui_log.read_text() if tui_log.exists() else ""
+        assert received == "", f"reclaim typed into the TUI: {received!r}"
     finally:
         subprocess.run(["tmux", "kill-session", "-t", f"={name}"], check=False)
 
@@ -842,7 +853,7 @@ def test_live_claude_engine_end_to_end():
             report["tui_writers"] = [(w.pid, w.source, w.tmux, w.status) for w in tui_writers]
             assert tui_writers, "TUI should be a live writer"
 
-            ev = await turn(engine, s, "Reply with exactly: DATE")  # reclaims: /exit the managed TUI
+            ev = await turn(engine, s, "Reply with exactly: DATE")  # reclaims: SIGTERM the managed TUI
             assert "DATE" in _texts(ev).upper()
             assert all(not claude_mod._pid_alive(w.pid) for w in tui_writers)
             writers_now = [w.pid for w in find_session_writers(sid)]

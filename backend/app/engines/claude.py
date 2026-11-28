@@ -36,7 +36,7 @@ process stays alive for the next turn. Closing stdin makes the CLI exit cleanly 
 Single-writer rule: before a dashboard write, every other process attached to the session is
 found (command lines containing the session id, plus Claude's own live-session registry
 `~/.claude/sessions/<pid>.json`, which also catches `claude -c` and picker resumes). A TUI in
-the thread's managed tmux session (`claude-<thread_id[:8]>`) is asked to `/exit`; any other
+the thread's managed tmux session (`claude-<thread_id[:8]>`) gets SIGTERM; any other
 writer makes the turn fail with `ClaudeWriterConflict`. Nothing this engine did not start is
 ever signalled.
 """
@@ -47,6 +47,7 @@ import asyncio
 import json
 import logging
 import os
+import signal
 import shlex
 import shutil
 import time
@@ -1085,11 +1086,15 @@ class ClaudeEngine(SessionEngine):
                 f"The terminal Claude session in tmux '{managed_name}' is still working or waiting on you. "
                 "Let it finish (or exit it) before continuing from the dashboard."
             )
-        await _run_tmux(["send-keys", "-t", f"={managed_name}:", "Escape"], capture_output=False)
-        await asyncio.sleep(0.2)
-        await _run_tmux(["send-keys", "-t", f"={managed_name}:", "-l", "/exit"], capture_output=False)
-        await asyncio.sleep(0.2)
-        await _run_tmux(["send-keys", "-t", f"={managed_name}:", "Enter"], capture_output=False)
+        # SIGTERM, not a typed `/exit`: keystrokes get appended to whatever the user left
+        # half-typed in the composer and would be sent as a prompt. The TUI exits cleanly on
+        # SIGTERM (~0.8s, transcript untouched). Only processes proven to live in this thread's
+        # managed tmux pane are signalled.
+        for w in managed:
+            try:
+                os.kill(w.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
         deadline = time.monotonic() + TUI_EXIT_TIMEOUT_S
         while time.monotonic() < deadline:
             if not any(_pid_alive(w.pid) for w in managed):

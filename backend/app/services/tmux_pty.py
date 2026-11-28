@@ -145,18 +145,14 @@ async def release_interactive_cli_in_tmux(session_name: str, harness_id: str) ->
     Code branches the transcript, and Codex refuses the second writer outright ("thread
     already has an active writer") while its TUI keeps showing stale in-memory history.
 
-    Claude gets a graceful `/exit`; anything still running afterwards (any harness) gets
-    SIGTERM, then SIGKILL, on the pane's foreground process group. The shell survives, so the
+    The CLI gets SIGTERM (then SIGKILL if it hangs) on the pane's foreground process group. The shell survives, so the
     pane and its scrollback stay usable. Returns True if a CLI was running and was released.
     """
     if not await _pane_busy(session_name):
         return False
 
-    if harness_id == "claude":
-        await _run_tmux(["send-keys", "-t", session_name, "Escape", "/exit", "C-m"], capture_output=False)
-        if await _wait_until_idle(session_name, 1.8):
-            return True
-
+    # No typed `/exit`: keystrokes are appended to any half-typed text in the TUI's composer
+    # and would be sent as a prompt. Every harness TUI exits cleanly on SIGTERM.
     code, out, _ = await _run_tmux(["display-message", "-p", "-t", session_name, "#{pane_pid}"])
     pgid = _foreground_pgid(int(out)) if code == 0 and out.strip().isdigit() else None
     if pgid is None:
