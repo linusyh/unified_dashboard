@@ -193,7 +193,7 @@ export function AgentInboxButton({
         ) : (
           <MailX className="h-3.5 w-3.5 text-slate-500" />
         )}
-        <span className="hidden md:inline">{accepting ? 'Inbox on' : 'Inbox off'}</span>
+        <span className="sm:max-md:hidden">{accepting ? 'Inbox on' : 'Inbox off'}</span>
         {pending > 0 && (
           <span className="rounded-full bg-amber-400 px-1 text-[10px] font-semibold tabular-nums text-slate-950">{pending}</span>
         )}

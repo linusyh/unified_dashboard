@@ -13,7 +13,6 @@ import {
   FolderOpen,
   Gauge,
   GitFork,
-  GripVertical,
   History,
   Hourglass,
   Layers,
@@ -256,7 +255,6 @@ export const ChatView = memo(function ChatView({
   const [droppingTerminal, setDroppingTerminal] = useState(false)
   const [syncing, setSyncing] = useState(false)
   const [attachedContextIds, setAttachedContextIds] = useState<string[]>([])
-  const [dragOverChat, setDragOverChat] = useState(false)
   const [showContextPicker, setShowContextPicker] = useState(false)
   const [copiedAction, setCopiedAction] = useState<string | null>(null)
   const [openMenu, setOpenMenu] = useState<{ msgId: string; kind: 'copy' | 'fork' } | null>(null)
@@ -1035,27 +1033,14 @@ export const ChatView = memo(function ChatView({
                     openThread(t.id)
                   }
                 }}
-                title="Click to open · Drag the grip handle onto another chat to hand off context"
-                className={`group flex items-start justify-between gap-1.5 rounded-lg p-2.5 cursor-pointer border transition-colors select-none ${FOCUS_RING} ${
+                className={`group rounded-lg p-2.5 cursor-pointer border transition-colors select-none ${FOCUS_RING} ${
                   active
                     ? 'bg-cyan-500/10 border-cyan-500/30'
                     : 'bg-transparent border-transparent hover:bg-slate-800/50'
                 }`}
               >
-                <div
-                  draggable={!isRenamingThis}
-                  onClick={(e) => e.stopPropagation()}
-                  onDragStart={(e) => {
-                    e.dataTransfer.setData('text/aod-thread-id', t.id)
-                    e.dataTransfer.effectAllowed = 'copy'
-                  }}
-                  title="Drag onto another chat to attach context"
-                  className="mt-1 shrink-0 cursor-grab active:cursor-grabbing text-slate-600 hover:text-cyan-400"
-                >
-                  <GripVertical className="h-3.5 w-3.5" />
-                </div>
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-1.5">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-1.5 lg:flex-nowrap">
                     <span
                       className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium uppercase border ${
                         HARNESS_BADGE[t.harness_id] ?? 'bg-slate-800 text-slate-300 border-slate-700'
@@ -1077,24 +1062,25 @@ export const ChatView = memo(function ChatView({
                       <span className="h-1.5 w-1.5 rounded-full bg-cyan-400 animate-pulse" />
                     )}
                     {!isRenamingThis && (
-                      <div className="ml-auto -my-1 flex items-center gap-0.5 lg:opacity-0 lg:group-hover:opacity-100 lg:group-focus-within:opacity-100 transition-opacity shrink-0">
+                      <div className="ml-auto flex shrink-0 items-center gap-0.5 transition-opacity lg:-my-1 lg:opacity-0 lg:group-hover:opacity-100 lg:group-focus-within:opacity-100">
                         <button
                           onClick={(e) => {
                             e.stopPropagation()
                             setRenamingThreadId(t.id)
                             setRenameDraft(t.title)
                           }}
-                          className="text-slate-500 hover:text-cyan-300 p-1"
+                          className="inline-flex min-h-11 items-center gap-1 rounded-md px-1.5 text-xs text-slate-300 hover:bg-slate-800 hover:text-cyan-300 lg:min-h-0 lg:p-1 lg:text-slate-500"
                           title="Rename thread"
                         >
                           <Pencil className="h-3 w-3" />
+                          <span className="lg:hidden">Rename</span>
                         </button>
                         <button
                           onClick={(e) => {
                             e.stopPropagation()
                             handleToggleArchive(t)
                           }}
-                          className="text-slate-500 hover:text-amber-300 p-1"
+                          className="inline-flex min-h-11 items-center gap-1 rounded-md px-1.5 text-xs text-slate-300 hover:bg-slate-800 hover:text-amber-300 lg:min-h-0 lg:p-1 lg:text-slate-500"
                           title={t.archived ? 'Unarchive thread' : 'Archive thread'}
                         >
                           {t.archived ? (
@@ -1102,13 +1088,14 @@ export const ChatView = memo(function ChatView({
                           ) : (
                             <Archive className="h-3.5 w-3.5" />
                           )}
+                          <span className="lg:hidden">{t.archived ? 'Restore' : 'Archive'}</span>
                         </button>
                         <button
                           onClick={(e) => {
                             e.stopPropagation()
                             handleDeleteThread(t.id)
                           }}
-                          className="text-slate-500 hover:text-rose-400 p-1"
+                          className="grid size-11 place-items-center rounded-md text-slate-400 hover:bg-slate-800 hover:text-rose-400 lg:size-auto lg:p-1 lg:text-slate-500"
                           title="Delete thread"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
@@ -1283,7 +1270,7 @@ export const ChatView = memo(function ChatView({
   ) : null
 
   return (
-    <div className="relative flex min-h-56 flex-1 overflow-hidden rounded-xl border border-slate-800/80 bg-slate-900/40">
+    <div className="relative flex min-h-56 flex-1 overflow-hidden bg-slate-900/40 sm:rounded-xl sm:border sm:border-slate-800/80">
       {showResumePicker && (
         <ResumeSessionPicker
           engines={engines}
@@ -1307,30 +1294,7 @@ export const ChatView = memo(function ChatView({
       </div>
       {listCollapsed && <div className="hidden lg:flex">{threadRail}</div>}
 
-      {/* Main chat area (supports dropping thread cards for cross-harness context handoff) */}
-      <div
-        onDragOver={(e) => {
-          if (thread && e.dataTransfer.types.includes('text/aod-thread-id')) {
-            e.preventDefault()
-            setDragOverChat(true)
-          }
-        }}
-        onDragLeave={() => setDragOverChat(false)}
-        onDrop={(e) => {
-          e.preventDefault()
-          setDragOverChat(false)
-          const droppedId = e.dataTransfer.getData('text/aod-thread-id')
-          if (droppedId) attachContextThread(droppedId)
-        }}
-        className={`${showMobileList ? 'hidden' : 'flex'} lg:flex flex-1 flex-col min-w-0 bg-slate-950/60 relative`}
-      >
-        {dragOverChat && (
-          <div className="absolute inset-3 z-30 rounded-xl border-2 border-dashed border-cyan-400 bg-cyan-500/15 backdrop-blur-[1px] flex items-center justify-center pointer-events-none">
-            <div className="rounded-lg bg-slate-950/90 border border-cyan-400/50 px-4 py-2 text-xs font-semibold text-cyan-200 shadow-lg">
-              Drop thread here to attach its Cross-Harness Handoff Brief
-            </div>
-          </div>
-        )}
+      <div className={`${showMobileList ? 'hidden' : 'flex'} lg:flex flex-1 flex-col min-w-0 bg-slate-950/60 relative`}>
         {/* Header */}
         <div className="border-b border-slate-800/80 bg-slate-900/70">
         <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 px-2 py-2 sm:px-4 sm:py-3">
@@ -1769,7 +1733,7 @@ export const ChatView = memo(function ChatView({
                 <button
                   onClick={() => setShowContextPicker((v) => !v)}
                   className="inline-flex items-center gap-1 rounded-md bg-slate-950 hover:bg-slate-800 border border-slate-800 px-2 py-1 text-[11px] text-slate-300"
-                  title="Attach context brief from another harness thread (or drag any thread card here)"
+                  title="Attach context brief from another harness thread"
                 >
                   <AtSign className="h-3 w-3 text-cyan-400" />
                   Attach Context
