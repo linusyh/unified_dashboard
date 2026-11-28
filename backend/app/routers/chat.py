@@ -9,6 +9,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel
 
+from app.engines import EngineSession, SessionEngine, get_engine
 from app.services.brain_svc import brain_service
 from app.services.chat_runner import (
     ChatRunHandle,
@@ -18,7 +19,11 @@ from app.services.chat_runner import (
 )
 from app.services.chat_store import chat_store
 from app.services.harness_svc import harness_registry
-from app.services.tmux_pty import ensure_tmux_session, release_interactive_cli_in_tmux
+from app.services.tmux_pty import (
+    ensure_tmux_session,
+    list_tmux_sessions,
+    release_interactive_cli_in_tmux,
+)
 from app.services.transcript_sync import load_native_transcript
 
 
@@ -35,17 +40,51 @@ class ActiveThreadRun:
     reasoning_parts: list[str] = field(default_factory=list)
     tool_events: list[dict[str, Any]] = field(default_factory=list)
     tool_index: dict[str, int] = field(default_factory=dict)
-    subscribers: set[asyncio.Queue[dict[str, Any]]] = field(default_factory=set)
+    # Live-engine turns: interrupt/permission answers go to the engine, not a process handle.
+    engine: SessionEngine | None = None
+    engine_session: EngineSession | None = None
+    pending_permissions: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     def broadcast(self, event: dict[str, Any]) -> None:
-        for q in list(self.subscribers):
-            try:
-                q.put_nowait(event)
-            except asyncio.QueueFull:
-                pass
+        _broadcast_to_thread(self.thread_id, event)
 
 
 _active_runs: dict[str, ActiveThreadRun] = {}
+
+# WebSocket subscribers are tracked per thread (not per run) so every open client of a
+# thread — other tabs/devices included — sees turns started elsewhere. Queues are unbounded:
+# a bounded queue would have to drop deltas when a client lags, leaving holes in its text.
+_thread_subscribers: dict[str, set[asyncio.Queue[dict[str, Any]]]] = {}
+
+
+def _broadcast_to_thread(thread_id: str, event: dict[str, Any]) -> None:
+    for q in list(_thread_subscribers.get(thread_id, ())):
+        q.put_nowait(event)
+
+
+def _live_engine(thread: dict[str, Any]) -> SessionEngine | None:
+    """The single-writer engine for a thread opted into engine='live' (None → legacy runner)."""
+    if (thread.get("engine") or "legacy") != "live":
+        return None
+    return get_engine(thread["harness_id"])
+
+
+def _engine_session(thread: dict[str, Any]) -> EngineSession:
+    return EngineSession(
+        thread_id=thread["id"],
+        workspace=thread["workspace_path"],
+        provider_session_id=thread.get("provider_session_id"),
+        model=thread.get("model"),
+        effort=thread.get("effort"),
+        permission_mode=thread.get("permission_mode") or "auto",
+    )
+
+
+async def _cancel_run(run: ActiveThreadRun) -> None:
+    if run.engine is not None and run.engine_session is not None:
+        await run.engine.interrupt(run.engine_session)
+    else:
+        await run.handle.cancel()
 
 
 class CreateThreadRequest(BaseModel):
@@ -55,6 +94,14 @@ class CreateThreadRequest(BaseModel):
     model: str | None = None
     effort: str | None = None
     permission_mode: str = "auto"
+    engine: str = "legacy"
+
+
+class AdoptSessionRequest(BaseModel):
+    harness_id: str
+    provider_session_id: str
+    workspace_path: str | None = None
+    title: str | None = None
 
 
 class UpdateThreadRequest(BaseModel):
@@ -63,6 +110,7 @@ class UpdateThreadRequest(BaseModel):
     effort: str | None = None
     permission_mode: str | None = None
     archived: bool | None = None
+    engine: str | None = None
 
 
 class ForkThreadRequest(BaseModel):
@@ -83,6 +131,7 @@ def _overlay_active_run(thread: dict[str, Any]) -> dict[str, Any]:
                 m["tool_events"] = list(run.tool_events)
                 m["status"] = "streaming"
         thread["status"] = "running"
+        thread["pending_permissions"] = list(run.pending_permissions.values())
     return thread
 
 
@@ -98,9 +147,13 @@ def _sync_thread_from_native(thread: dict[str, Any]) -> dict[str, Any]:
         return thread
 
     native = load_native_transcript(thread["harness_id"], thread.get("provider_session_id"))
+    return _apply_native_history(thread, native)
+
+
+def _apply_native_history(thread: dict[str, Any], native: list[dict[str, Any]]) -> dict[str, Any]:
+    thread_id = thread["id"]
     if not native:
         return thread
-
     existing = thread.get("messages") or []
     existing_nonempty = sum(1 for m in existing if m.get("role") == "assistant" and (m.get("content") or "").strip())
     native_nonempty = sum(1 for m in native if m.get("role") == "assistant" and (m.get("content") or "").strip())
@@ -110,6 +163,59 @@ def _sync_thread_from_native(thread: dict[str, Any]) -> dict[str, Any]:
         synced = chat_store.replace_messages(thread_id, native)
         thread["messages"] = synced
     return thread
+
+
+async def _sync_thread_history(thread: dict[str, Any]) -> dict[str, Any]:
+    """Pull history from the harness (ground truth): the live engine's own history for
+    engine='live' threads, otherwise the native transcript files."""
+    engine = _live_engine(thread)
+    if engine is None:
+        return await asyncio.to_thread(_sync_thread_from_native, thread)
+    if thread["id"] in _active_runs:
+        return _overlay_active_run(thread)
+    if thread.get("forked_from_thread_id") or not thread.get("provider_session_id"):
+        return thread
+    native = await engine.load_history(thread["provider_session_id"])
+    return _apply_native_history(thread, native)
+
+
+# Threads between "send" and the run being registered (terminal hand-back in progress).
+_preparing_turns: set[str] = set()
+
+
+def _terminal_session_name(thread: dict[str, Any]) -> str:
+    return f"{thread['harness_id']}-{thread['id'][:8]}"
+
+
+async def _terminal_session_exists(thread: dict[str, Any]) -> bool:
+    name = _terminal_session_name(thread)
+    return any(s["name"] == name for s in await list_tmux_sessions())
+
+
+async def _reclaim_from_terminal(thread_id: str) -> bool:
+    """Hand a thread's provider session back from Drop to Terminal before a chat turn.
+
+    Exits any CLI still open on the session in the thread's tmux pane (any harness), so the
+    headless turn is the session's only writer, then imports turns typed in the terminal.
+    Returns True if the stored messages changed.
+    """
+    thread = chat_store.get_thread(thread_id)
+    if thread is None:
+        return False
+    engine = _live_engine(thread)
+    if engine is not None:
+        # The engine knows its own writer model: shared engines no-op, owned engines make
+        # sure no terminal writer is left (and raise if an unmanaged one can't be released).
+        await engine.reclaim_from_terminal(_engine_session(thread))
+    elif await _terminal_session_exists(thread):
+        await release_interactive_cli_in_tmux(_terminal_session_name(thread), thread["harness_id"])
+    else:
+        return False
+    if not thread.get("provider_session_id"):
+        return False
+    before = len(thread.get("messages") or [])
+    synced = await _sync_thread_history(thread)
+    return len(synced.get("messages") or []) != before
 
 
 _MSG_REF_RE = re.compile(
@@ -238,20 +344,30 @@ def _start_background_turn(
         assistant_msg_id=asst_msg["id"],
         handle=ChatRunHandle(),
     )
+    live_engine = _live_engine(current)
+    if live_engine is not None:
+        run.engine = live_engine
+        run.engine_session = _engine_session(current)
     _active_runs[thread_id] = run
 
     async def _worker() -> None:
         err_msg: str | None = None
         was_cancelled = False
         last_flush_len = 0
+        bound_sid = current.get("provider_session_id")
 
-        try:
-            # Avoid Claude session forking if the interactive CLI is still open in its tmux fallback session
-            if current["harness_id"] == "claude" and current.get("provider_session_id"):
-                tmux_name = f"claude-{thread_id[:8]}"
-                await release_interactive_cli_in_tmux(tmux_name, "claude")
+        def _flush() -> None:
+            chat_store.update_message(
+                asst_msg["id"],
+                content="".join(run.content_parts),
+                reasoning="".join(run.reasoning_parts),
+                tool_events=run.tool_events,
+            )
 
-            async for evt in stream_harness_turn(
+        if run.engine is not None and run.engine_session is not None:
+            events = run.engine.send_turn(run.engine_session, effective_prompt)
+        else:
+            events = stream_harness_turn(
                 harness_id=current["harness_id"],
                 prompt=effective_prompt,
                 workspace=current["workspace_path"],
@@ -260,12 +376,20 @@ def _start_background_turn(
                 permission_mode=current.get("permission_mode") or "auto",
                 effort=current.get("effort"),
                 handle=run.handle,
-            ):
+            )
+
+        try:
+            async for evt in events:
                 etype = evt.get("type")
                 if etype == "session_bound":
+                    # Runners re-announce the session id on every stream event; only act on changes.
                     sid = evt["provider_session_id"]
-                    chat_store.update_thread(thread_id, provider_session_id=sid)
-                    run.broadcast({"type": "session_bound", "provider_session_id": sid})
+                    if sid != bound_sid:
+                        bound_sid = sid
+                        if run.engine_session is not None:
+                            run.engine_session.provider_session_id = sid
+                        chat_store.update_thread(thread_id, provider_session_id=sid)
+                        run.broadcast({"type": "session_bound", "provider_session_id": sid})
 
                 elif etype == "text_delta":
                     chunk = evt["text"]
@@ -274,12 +398,7 @@ def _start_background_turn(
                     total_len = sum(len(p) for p in run.content_parts)
                     if total_len - last_flush_len >= 256:
                         last_flush_len = total_len
-                        chat_store.update_message(
-                            asst_msg["id"],
-                            content="".join(run.content_parts),
-                            reasoning="".join(run.reasoning_parts),
-                            tool_events=run.tool_events,
-                        )
+                        _flush()
 
                 elif etype == "reasoning_delta":
                     chunk = evt["text"]
@@ -297,6 +416,7 @@ def _start_background_turn(
                     run.tool_index[item["id"]] = len(run.tool_events)
                     run.tool_events.append(item)
                     run.broadcast({"type": "tool_use", "message_id": asst_msg["id"], "tool": item})
+                    _flush()
 
                 elif etype == "tool_result":
                     tid = evt.get("id") or ""
@@ -315,6 +435,7 @@ def _start_background_turn(
                             "output": output,
                         }
                     )
+                    _flush()
 
                 elif etype == "usage":
                     chat_store.update_thread(
@@ -322,6 +443,41 @@ def _start_background_turn(
                         add_cost_usd=float(evt.get("cost_usd") or 0.0),
                         add_input_tokens=int(evt.get("input_tokens") or 0),
                         add_output_tokens=int(evt.get("output_tokens") or 0),
+                    )
+
+                elif etype == "permission_request":
+                    req = {
+                        "request_id": str(evt.get("request_id") or ""),
+                        "tool": str(evt.get("tool") or "tool"),
+                        "summary": str(evt.get("summary") or ""),
+                        "options": list(evt.get("options") or ["allow_once", "deny"]),
+                    }
+                    run.pending_permissions[req["request_id"]] = req
+                    run.broadcast({"type": "permission_request", "message_id": asst_msg["id"], **req})
+
+                elif etype == "permission_resolved":
+                    rid = str(evt.get("request_id") or "")
+                    req = run.pending_permissions.pop(rid, None) or {}
+                    decision = str(evt.get("decision") or "")
+                    # Keep a durable record of the decision alongside the turn's tool calls.
+                    record = {
+                        "id": f"permission-{rid}",
+                        "name": f"Permission · {req.get('tool') or 'tool'}",
+                        "summary": req.get("summary") or "",
+                        "status": "error" if decision == "deny" else "done",
+                        "output": decision,
+                    }
+                    run.tool_index[record["id"]] = len(run.tool_events)
+                    run.tool_events.append(record)
+                    run.broadcast({"type": "tool_use", "message_id": asst_msg["id"], "tool": record})
+                    _flush()
+                    run.broadcast(
+                        {
+                            "type": "permission_resolved",
+                            "message_id": asst_msg["id"],
+                            "request_id": rid,
+                            "decision": evt.get("decision"),
+                        }
                     )
 
                 elif etype == "cancelled":
@@ -356,12 +512,16 @@ def _start_background_turn(
                 }
             )
 
+    # Announce before the worker task gets a chance to run, so every subscriber sees
+    # turn_started ahead of the first delta.
+    run.broadcast(
+        {
+            "type": "turn_started",
+            "user_message": user_msg,
+            "assistant_message": asst_msg,
+        }
+    )
     run.task = asyncio.create_task(_worker())
-    run._initial_event = {
-        "type": "turn_started",
-        "user_message": user_msg,
-        "assistant_message": asst_msg,
-    }
     return run
 
 
@@ -394,6 +554,7 @@ async def create_thread(req: CreateThreadRequest) -> dict:
         model=req.model,
         effort=req.effort,
         permission_mode=req.permission_mode,
+        engine=req.engine,
     )
     return {"thread": thread}
 
@@ -404,7 +565,7 @@ async def get_thread(thread_id: str, sync: bool = False) -> dict:
     if thread is None:
         raise HTTPException(status_code=404, detail="Thread not found")
     if sync:
-        thread = await asyncio.to_thread(_sync_thread_from_native, thread)
+        thread = await _sync_thread_history(thread)
     else:
         thread = _overlay_active_run(thread)
     return {"thread": thread}
@@ -415,7 +576,7 @@ async def sync_thread(thread_id: str) -> dict:
     thread = chat_store.get_thread(thread_id)
     if thread is None:
         raise HTTPException(status_code=404, detail="Thread not found")
-    thread = await asyncio.to_thread(_sync_thread_from_native, thread)
+    thread = await _sync_thread_history(thread)
     return {"thread": thread}
 
 
@@ -450,6 +611,12 @@ async def patch_thread(thread_id: str, req: UpdateThreadRequest) -> dict:
         kwargs["permission_mode"] = req.permission_mode
     if "archived" in req.model_fields_set and req.archived is not None:
         kwargs["archived"] = req.archived
+    if "engine" in req.model_fields_set and req.engine is not None:
+        if req.engine not in ("legacy", "live"):
+            raise HTTPException(status_code=400, detail="engine must be 'legacy' or 'live'")
+        if thread_id in _active_runs:
+            raise HTTPException(status_code=409, detail="Can't switch engine while a turn is running.")
+        kwargs["engine"] = req.engine
 
     updated = chat_store.update_thread(thread_id, **kwargs)
     if updated is None:
@@ -461,7 +628,7 @@ async def patch_thread(thread_id: str, req: UpdateThreadRequest) -> dict:
 async def delete_thread(thread_id: str) -> dict:
     run = _active_runs.pop(thread_id, None)
     if run:
-        await run.handle.cancel()
+        await _cancel_run(run)
     ok = chat_store.delete_thread(thread_id)
     if not ok:
         raise HTTPException(status_code=404, detail="Thread not found")
@@ -472,7 +639,7 @@ async def delete_thread(thread_id: str) -> dict:
 async def cancel_turn(thread_id: str) -> dict:
     run = _active_runs.get(thread_id)
     if run:
-        await run.handle.cancel()
+        await _cancel_run(run)
         return {"ok": True, "cancelled": True}
     chat_store.update_thread(thread_id, status="idle")
     return {"ok": True, "cancelled": False}
@@ -483,25 +650,130 @@ async def drop_to_terminal(thread_id: str) -> dict:
     thread = chat_store.get_thread(thread_id)
     if thread is None:
         raise HTTPException(status_code=404, detail="Thread not found")
-    try:
-        cmd = build_resume_terminal_command(
-            thread["harness_id"],
-            thread.get("provider_session_id"),
-            permission_mode=thread.get("permission_mode") or "auto",
-            model=thread.get("model"),
-            effort=thread.get("effort"),
+    engine = _live_engine(thread)
+    shared = bool(engine is not None and engine.capabilities.shared_terminal)
+    if not shared and (thread_id in _active_runs or thread_id in _preparing_turns):
+        # Resuming while the headless turn still writes to the session forks it (Claude) or
+        # fails on the writer lock (Codex). Shared engines attach to the same live writer instead.
+        raise HTTPException(
+            status_code=409,
+            detail="A chat turn is still running on this thread. Wait for it to finish or press Stop, then Drop to Terminal.",
         )
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    session_name = f"{thread['harness_id']}-{thread_id[:8]}"
+    session_name = _terminal_session_name(thread)
+    if engine is not None:
+        sess = _engine_session(thread)
+        try:
+            await engine.release_for_terminal(sess)
+            cmd = engine.terminal_command(sess)
+        except Exception as exc:
+            raise HTTPException(status_code=409, detail=f"Could not hand the session to the terminal: {exc}") from exc
+    else:
+        try:
+            cmd = build_resume_terminal_command(
+                thread["harness_id"],
+                thread.get("provider_session_id"),
+                permission_mode=thread.get("permission_mode") or "auto",
+                model=thread.get("model"),
+                effort=thread.get("effort"),
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     session = await ensure_tmux_session(
         session_name,
         cwd=thread["workspace_path"],
         command=cmd,
         send_if_idle_shell=True,
     )
-    return {"session": session, "command": cmd}
+    return {"session": session, "command": cmd, "shared_terminal": shared}
+
+
+@router.get("/api/chat/engines")
+async def list_engines() -> dict:
+    """Which harnesses have a live single-writer engine, and what each supports."""
+    out: dict[str, Any] = {}
+    for hid in ("claude", "codex", "opencode", "antigravity"):
+        engine = get_engine(hid)
+        if engine is not None:
+            caps = engine.capabilities
+            out[hid] = {
+                "shared_terminal": caps.shared_terminal,
+                "permission_prompts": caps.permission_prompts,
+                "token_streaming": caps.token_streaming,
+                "list_sessions": caps.list_sessions,
+            }
+    return {"engines": out}
+
+
+@router.get("/api/chat/native-sessions")
+async def list_native_sessions(
+    harness_id: str | None = None, workspace: str | None = None, limit: int = 50
+) -> dict:
+    """Sessions each harness itself knows about — including ones never opened in the
+    dashboard — so Unified Chat can adopt and resume them."""
+    harness_ids = [harness_id] if harness_id else ["claude", "codex", "opencode", "antigravity"]
+    sessions: list[dict[str, Any]] = []
+    errors: dict[str, str] = {}
+    for hid in harness_ids:
+        engine = get_engine(hid)
+        if engine is None:
+            continue
+        try:
+            found = await engine.list_native_sessions(workspace=workspace, limit=limit)
+        except Exception as exc:
+            errors[hid] = str(exc) or exc.__class__.__name__
+            continue
+        for ns in found:
+            adopted = chat_store.find_thread_by_session(hid, ns.provider_session_id)
+            sessions.append(
+                {
+                    "harness_id": hid,
+                    "provider_session_id": ns.provider_session_id,
+                    "title": ns.title,
+                    "workspace": ns.workspace,
+                    "updated_at": ns.updated_at,
+                    "message_count": ns.message_count,
+                    "thread_id": adopted["id"] if adopted else None,
+                }
+            )
+    sessions.sort(key=lambda x: x["updated_at"] or 0, reverse=True)
+    return {"sessions": sessions[: max(1, limit)], "errors": errors}
+
+
+@router.post("/api/chat/threads/adopt")
+async def adopt_native_session(req: AdoptSessionRequest) -> dict:
+    """Resume a harness session in Unified Chat: bind (or reuse) a live-engine thread to it
+    and load its full history from the harness."""
+    engine = get_engine(req.harness_id)
+    if engine is None:
+        raise HTTPException(status_code=400, detail=f"No live engine for harness: {req.harness_id}")
+    existing = chat_store.find_thread_by_session(req.harness_id, req.provider_session_id)
+    if existing is not None:
+        if existing.get("engine") != "live" and existing["id"] not in _active_runs:
+            existing = chat_store.update_thread(existing["id"], engine="live") or existing
+        thread = chat_store.get_thread(existing["id"]) or existing
+        thread = await _sync_thread_history(thread)
+        return {"thread": thread, "adopted": False}
+
+    try:
+        history = await engine.load_history(req.provider_session_id)
+    except Exception as exc:
+        raise HTTPException(status_code=404, detail=f"Could not load that session: {exc}") from exc
+    title = (req.title or "").strip()
+    if not title:
+        first_user = next((m for m in history if m.get("role") == "user" and (m.get("content") or "").strip()), None)
+        title = (first_user["content"].strip().splitlines()[0] if first_user else "Resumed session")[:56]
+    thread = chat_store.create_thread(
+        harness_id=req.harness_id,
+        title=title,
+        workspace_path=req.workspace_path,
+        provider_session_id=req.provider_session_id,
+        engine="live",
+    )
+    if history:
+        thread["messages"] = chat_store.replace_messages(thread["id"], history)
+    return {"thread": thread, "adopted": True}
 
 
 @router.websocket("/ws/chat/{thread_id}")
@@ -512,15 +784,28 @@ async def chat_ws(websocket: WebSocket, thread_id: str) -> None:
         await websocket.close(code=1008)
         return
 
-    queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=2000)
+    # Returning from Drop to Terminal: pull turns typed there into the store first (read-only;
+    # the terminal CLI is left running). Done before subscribing so the snapshot includes them.
+    idle_thread = chat_store.get_thread(thread_id)
+    if (
+        idle_thread is not None
+        and thread_id not in _active_runs
+        and idle_thread.get("provider_session_id")
+        and (_live_engine(idle_thread) is not None or await _terminal_session_exists(idle_thread))
+    ):
+        try:
+            await _sync_thread_history(idle_thread)
+        except Exception:
+            pass  # history refresh is best-effort; the snapshot below still reflects the store
 
-    def _attach_if_running() -> ActiveThreadRun | None:
-        existing = _active_runs.get(thread_id)
-        if existing is not None:
-            existing.subscribers.add(queue)
-        return existing
-
-    attached_run = _attach_if_running()
+    # Subscribe and snapshot in the same event-loop tick (no await in between): the snapshot
+    # then contains exactly the deltas broadcast so far, and every later delta lands in the
+    # queue behind it. Clients replace their state with this frame on connect and reconnect.
+    queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+    _thread_subscribers.setdefault(thread_id, set()).add(queue)
+    snapshot = chat_store.get_thread(thread_id)
+    if snapshot is not None:
+        queue.put_nowait({"type": "sync", "thread": _overlay_active_run(snapshot)})
 
     async def _sender() -> None:
         try:
@@ -545,28 +830,56 @@ async def chat_ws(websocket: WebSocket, thread_id: str) -> None:
                 prompt = str(payload.get("prompt") or "").strip()
                 if not prompt:
                     continue
-                if thread_id in _active_runs:
-                    await websocket.send_json(
-                        {"type": "error", "message": "A turn is already running on this thread."}
-                    )
+                if thread_id in _active_runs or thread_id in _preparing_turns:
+                    queue.put_nowait({"type": "error", "message": "A turn is already running on this thread."})
                     continue
                 ctx_ids = payload.get("context_thread_ids")
                 clean_ctx = [str(x) for x in ctx_ids] if isinstance(ctx_ids, list) else None
-                run = _start_background_turn(thread_id, prompt, context_thread_ids=clean_ctx)
-                run.subscribers.add(queue)
-                attached_run = run
-                await websocket.send_json(run._initial_event)
+                _preparing_turns.add(thread_id)
+                try:
+                    try:
+                        reclaimed = await _reclaim_from_terminal(thread_id)
+                    except Exception as exc:
+                        # e.g. an unmanaged terminal still writes to this session: refuse the turn
+                        # rather than become a second writer.
+                        queue.put_nowait({"type": "error", "message": str(exc) or "Could not reclaim the session."})
+                        continue
+                    if reclaimed:
+                        refreshed = chat_store.get_thread(thread_id)
+                        if refreshed is not None:
+                            _broadcast_to_thread(thread_id, {"type": "sync", "thread": refreshed})
+                    _start_background_turn(thread_id, prompt, context_thread_ids=clean_ctx)
+                finally:
+                    _preparing_turns.discard(thread_id)
             elif action == "cancel":
                 run = _active_runs.get(thread_id)
                 if run:
-                    await run.handle.cancel()
+                    try:
+                        await _cancel_run(run)
+                    except Exception as exc:  # engine refused/failed: tell the client, keep the socket
+                        queue.put_nowait({"type": "error", "message": f"Cancel failed: {exc}"})
+            elif action == "permission":
+                run = _active_runs.get(thread_id)
+                rid = str(payload.get("request_id") or "")
+                decision = str(payload.get("decision") or "")
+                if run is None or run.engine is None or run.engine_session is None:
+                    queue.put_nowait({"type": "error", "message": "No live turn is waiting for a permission answer."})
+                elif rid not in run.pending_permissions:
+                    queue.put_nowait({"type": "error", "message": f"Unknown or already answered permission request {rid!r}."})
+                elif decision not in ("allow_once", "allow_always", "deny"):
+                    queue.put_nowait({"type": "error", "message": f"Invalid permission decision {decision!r}."})
+                else:
+                    try:
+                        await run.engine.respond_permission(run.engine_session, rid, decision)  # type: ignore[arg-type]
+                    except Exception as exc:
+                        queue.put_nowait({"type": "error", "message": f"Permission answer failed: {exc}"})
     except (WebSocketDisconnect, asyncio.CancelledError):
         pass
     finally:
         # IMPORTANT: Unsubscribe this WebSocket ONLY — never cancel the running agent turn!
-        if attached_run is not None:
-            attached_run.subscribers.discard(queue)
-        current_run = _active_runs.get(thread_id)
-        if current_run is not None:
-            current_run.subscribers.discard(queue)
+        subs = _thread_subscribers.get(thread_id)
+        if subs is not None:
+            subs.discard(queue)
+            if not subs:
+                _thread_subscribers.pop(thread_id, None)
         sender_task.cancel()

@@ -1,6 +1,8 @@
 import type {
   BrainMemory,
   BrainSkill,
+  ChatEngine,
+  ChatEnginesResponse,
   ChatModelsResponse,
   ChatThread,
   CommentReply,
@@ -16,6 +18,7 @@ import type {
   HarnessStatus,
   HealthInfo,
   McpStatusResponse,
+  NativeSessionsResponse,
   NavTab,
   SystemSnapshot,
   TailscaleStatus,
@@ -33,6 +36,21 @@ async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
     throw new Error(text || `HTTP ${resp.status}`)
   }
   return resp.json() as Promise<T>
+}
+
+/** Human-readable text for a failed request: FastAPI's `{"detail": ...}` body when present. */
+export function errorText(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err)
+  try {
+    const parsed = JSON.parse(raw)
+    if (parsed && typeof parsed.detail === 'string') return parsed.detail
+    if (parsed && Array.isArray(parsed.detail)) {
+      return parsed.detail.map((d: { msg?: string }) => d?.msg ?? JSON.stringify(d)).join('; ')
+    }
+  } catch {
+    // not JSON: fall through to the raw text
+  }
+  return raw
 }
 
 export function wsUrl(path: string): string {
@@ -117,6 +135,7 @@ export const api = {
     model?: string
     effort?: string
     permission_mode?: string
+    engine?: ChatEngine
   }) =>
     fetchJson<{ thread: ChatThread }>('/api/chat/threads', {
       method: 'POST',
@@ -130,6 +149,7 @@ export const api = {
       effort?: string | null
       permission_mode?: string
       archived?: boolean
+      engine?: ChatEngine
     },
   ) =>
     fetchJson<{ thread: ChatThread }>(`/api/chat/threads/${encodeURIComponent(threadId)}`, {
@@ -160,10 +180,29 @@ export const api = {
       { method: 'POST' },
     ),
   dropThreadToTerminal: (threadId: string) =>
-    fetchJson<{ session: TmuxSession; command: string }>(
+    fetchJson<{ session: TmuxSession; command: string; shared_terminal?: boolean }>(
       `/api/chat/threads/${encodeURIComponent(threadId)}/terminal`,
       { method: 'POST' },
     ),
+  chatEngines: () => fetchJson<ChatEnginesResponse>('/api/chat/engines'),
+  nativeSessions: (params: { harness_id?: string; workspace?: string; limit?: number } = {}) => {
+    const usp = new URLSearchParams()
+    if (params.harness_id) usp.set('harness_id', params.harness_id)
+    if (params.workspace) usp.set('workspace', params.workspace)
+    if (params.limit) usp.set('limit', String(params.limit))
+    const qs = usp.toString()
+    return fetchJson<NativeSessionsResponse>(qs ? `/api/chat/native-sessions?${qs}` : '/api/chat/native-sessions')
+  },
+  adoptNativeSession: (payload: {
+    harness_id: string
+    provider_session_id: string
+    workspace_path?: string
+    title?: string
+  }) =>
+    fetchJson<{ thread: ChatThread; adopted: boolean }>('/api/chat/threads/adopt', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 
   commentSets: () => fetchJson<CommentSetsResponse>('/api/comments/sets'),
   activeCommentSet: () => fetchJson<CommentSetDetail>('/api/comments/active'),

@@ -20,6 +20,10 @@ async def lifespan(_app: FastAPI):
     chat_store.recover_stale_runs()
     brain_service.ensure_builtin_cli_and_skills()
     yield
+    # Stop servers/processes the live engines started (never ones they didn't).
+    from app.engines import shutdown_all
+
+    await shutdown_all()
 
 
 app = FastAPI(
