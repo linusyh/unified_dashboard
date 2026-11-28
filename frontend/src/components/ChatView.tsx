@@ -19,6 +19,7 @@ import {
   Layers,
   Link2,
   Loader2,
+  Menu,
   MessageSquarePlus,
   PanelLeftClose,
   PanelLeftOpen,
@@ -243,6 +244,8 @@ export const ChatView = memo(function ChatView({
 
   const [thread, setThread] = useState<ChatThread | null>(null)
   const [agentMsgTick, setAgentMsgTick] = useState(0)
+  const [mobileHeaderOpen, setMobileHeaderOpen] = useState(false)
+  useEffect(() => setMobileHeaderOpen(false), [activeThreadId])
   const [messages, setMessages] = useState<ChatMessage[]>([])
   const [prompt, setPrompt] = useState('')
   const [running, setRunning] = useState(false)
@@ -1146,6 +1149,116 @@ export const ChatView = memo(function ChatView({
     </div>
   )
 
+  // Header details and actions: inline from sm up; behind the hamburger on phones.
+  const headerDetails = thread ? (
+    <>
+        <span className="inline-flex min-w-0 max-w-[260px] items-center gap-1">
+          <FolderOpen className="h-3 w-3 shrink-0" />
+          <span className="truncate">{thread.workspace_path}</span>
+        </span>
+        {thread.provider_session_id && (
+          <span className="text-slate-500">sid: {thread.provider_session_id.slice(0, 12)}</span>
+        )}
+        {thread.forked_from_thread_id && (
+          <button
+            onClick={() => onSelectThread(thread.forked_from_thread_id ?? null)}
+            title={`Jump to parent thread (${thread.forked_from_thread_id})`}
+            className="inline-flex items-center gap-1 rounded bg-slate-800/90 hover:bg-slate-700 border border-slate-700/80 px-1.5 py-0.5 text-[10px] text-cyan-300 transition-colors"
+          >
+            <GitFork className="h-2.5 w-2.5" />
+            Forked from {thread.forked_from_thread_id.slice(0, 8)}
+          </button>
+        )}
+        {(thread.input_tokens > 0 || thread.output_tokens > 0) && (
+          <span className="tabular-nums text-slate-500">
+            {thread.input_tokens.toLocaleString()} in / {thread.output_tokens.toLocaleString()} out
+            {thread.total_cost_usd > 0 ? ` · $${thread.total_cost_usd.toFixed(4)}` : ''}
+          </span>
+        )}
+    </>
+  ) : null
+
+  const headerActions = thread ? (
+    <>
+      {(threadIsLive || threadEngineCaps) && (
+        <EngineToggle
+          value={threadIsLive ? 'live' : 'legacy'}
+          liveAvailable={Boolean(threadEngineCaps)}
+          disabled={running || switchingEngine}
+          disabledReason={running ? "Can't switch engine while a turn is running" : 'Switching...'}
+          onChange={handleSwitchEngine}
+          size="xs"
+        />
+      )}
+      <AgentInboxButton
+        thread={thread}
+        refreshKey={agentMsgTick}
+        className={HEADER_BTN}
+        onThreadChange={(t) => {
+          setThread((prev) => (prev ? { ...prev, accept_agent_messages: t.accept_agent_messages } : prev))
+          void onRefreshThreads()
+        }}
+        onOpenThread={openThread}
+        threadTitle={(id) => threads.find((t) => t.id === id)?.title}
+      />
+      <button
+        onClick={() => handleToggleArchive(thread)}
+        className={HEADER_BTN}
+        title={thread.archived ? 'Restore thread from archive' : 'Archive this thread'}
+      >
+        {thread.archived ? (
+          <ArchiveRestore className="h-3.5 w-3.5 text-amber-300" />
+        ) : (
+          <Archive className="h-3.5 w-3.5 text-slate-400" />
+        )}
+        <span className="hidden md:inline">{thread.archived ? 'Unarchive' : 'Archive'}</span>
+      </button>
+      <button
+        disabled={syncing}
+        onClick={handleSyncThread}
+        className={HEADER_BTN}
+        title="Sync messages from harness native transcript (includes turns sent in CLI terminal)"
+      >
+        <RefreshCw className={`h-3.5 w-3.5 ${syncing ? 'animate-spin text-cyan-400' : 'text-slate-400'}`} />
+        <span className="hidden md:inline">Sync</span>
+      </button>
+      <button
+        disabled={droppingTerminal || terminalBlocked}
+        onClick={handleDropToTerminal}
+        aria-label={running && terminalMidTurnOk ? 'Attach live terminal' : 'Drop to Terminal'}
+        aria-describedby={terminalBlocked ? 'drop-terminal-hint' : undefined}
+        className={
+          terminalBlocked
+            ? `${HEADER_BTN_BASE} border-dashed border-slate-700 bg-transparent text-slate-500 cursor-not-allowed`
+            : running
+              ? `${HEADER_BTN_BASE} bg-emerald-500/10 hover:bg-emerald-500/20 border-emerald-500/40 text-emerald-200 disabled:opacity-60`
+              : HEADER_BTN
+        }
+        title={
+          terminalMidTurnOk
+            ? 'Attach an interactive tmux terminal to this same live session (chat and terminal share one writer).'
+            : threadIsLive && !running
+              ? 'Hand this live session to an interactive tmux terminal. Sending a message here takes it back.'
+              : running
+                ? 'A turn is still running. Wait for it to finish (or press Stop) before dropping to the terminal, or the session would get two writers.'
+                : 'Resume this exact session inside an interactive tmux terminal. Sending from chat again closes the terminal CLI and imports its turns.'
+        }
+      >
+        {terminalBlocked ? (
+          <Hourglass className="h-3.5 w-3.5 text-slate-500" />
+        ) : (
+          <Terminal className={`h-3.5 w-3.5 ${running ? 'text-emerald-300' : 'text-cyan-400'}`} />
+        )}
+        <span className="hidden sm:inline">
+          {droppingTerminal ? 'Opening...' : running && terminalMidTurnOk ? 'Attach live' : 'Drop to Terminal'}
+        </span>
+        {running && terminalMidTurnOk && !droppingTerminal && (
+          <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" aria-hidden="true" />
+        )}
+      </button>
+    </>
+  ) : null
+
   return (
     <div className="relative flex min-h-56 flex-1 overflow-hidden rounded-xl border border-slate-800/80 bg-slate-900/40">
       {showResumePicker && (
@@ -1281,30 +1394,8 @@ export const ChatView = memo(function ChatView({
                     </div>
                   )}
                 </div>
-                <div className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-slate-400 font-mono">
-                  <span className="inline-flex min-w-0 max-w-[260px] items-center gap-1">
-                    <FolderOpen className="h-3 w-3 shrink-0" />
-                    <span className="truncate">{thread.workspace_path}</span>
-                  </span>
-                  {thread.provider_session_id && (
-                    <span className="text-slate-500">sid: {thread.provider_session_id.slice(0, 12)}</span>
-                  )}
-                  {thread.forked_from_thread_id && (
-                    <button
-                      onClick={() => onSelectThread(thread.forked_from_thread_id ?? null)}
-                      title={`Jump to parent thread (${thread.forked_from_thread_id})`}
-                      className="inline-flex items-center gap-1 rounded bg-slate-800/90 hover:bg-slate-700 border border-slate-700/80 px-1.5 py-0.5 text-[10px] text-cyan-300 transition-colors"
-                    >
-                      <GitFork className="h-2.5 w-2.5" />
-                      Forked from {thread.forked_from_thread_id.slice(0, 8)}
-                    </button>
-                  )}
-                  {(thread.input_tokens > 0 || thread.output_tokens > 0) && (
-                    <span className="tabular-nums text-slate-500">
-                      {thread.input_tokens.toLocaleString()} in / {thread.output_tokens.toLocaleString()} out
-                      {thread.total_cost_usd > 0 ? ` · $${thread.total_cost_usd.toFixed(4)}` : ''}
-                    </span>
-                  )}
+                <div className="mt-0.5 hidden sm:flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-slate-400 font-mono">
+                  {headerDetails}
                 </div>
               </div>
             ) : (
@@ -1313,86 +1404,29 @@ export const ChatView = memo(function ChatView({
           </div>
 
           {thread && (
-            <div className="ml-auto flex items-center gap-1.5 shrink-0">
-              {(threadIsLive || threadEngineCaps) && (
-                <EngineToggle
-                  value={threadIsLive ? 'live' : 'legacy'}
-                  liveAvailable={Boolean(threadEngineCaps)}
-                  disabled={running || switchingEngine}
-                  disabledReason={running ? "Can't switch engine while a turn is running" : 'Switching...'}
-                  onChange={handleSwitchEngine}
-                  size="xs"
-                />
-              )}
-              <AgentInboxButton
-                thread={thread}
-                refreshKey={agentMsgTick}
-                className={HEADER_BTN}
-                onThreadChange={(t) => {
-                  setThread((prev) => (prev ? { ...prev, accept_agent_messages: t.accept_agent_messages } : prev))
-                  void onRefreshThreads()
-                }}
-                onOpenThread={openThread}
-                threadTitle={(id) => threads.find((t) => t.id === id)?.title}
-              />
+            <>
+              <div className="ml-auto hidden sm:flex items-center gap-1.5 shrink-0">{headerActions}</div>
               <button
-                onClick={() => handleToggleArchive(thread)}
-                className={HEADER_BTN}
-                title={thread.archived ? 'Restore thread from archive' : 'Archive this thread'}
+                onClick={() => setMobileHeaderOpen((v) => !v)}
+                className={`sm:hidden ml-auto min-h-11 min-w-11 shrink-0 inline-flex items-center justify-center rounded-lg border border-slate-800 bg-slate-900 hover:bg-slate-800 text-slate-300 ${FOCUS_RING}`}
+                aria-label={mobileHeaderOpen ? 'Hide thread details and actions' : 'Show thread details and actions'}
+                aria-expanded={mobileHeaderOpen}
+                aria-controls="chat-mobile-header-panel"
               >
-                {thread.archived ? (
-                  <ArchiveRestore className="h-3.5 w-3.5 text-amber-300" />
-                ) : (
-                  <Archive className="h-3.5 w-3.5 text-slate-400" />
-                )}
-                <span className="hidden md:inline">{thread.archived ? 'Unarchive' : 'Archive'}</span>
+                {mobileHeaderOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
               </button>
-              <button
-                disabled={syncing}
-                onClick={handleSyncThread}
-                className={HEADER_BTN}
-                title="Sync messages from harness native transcript (includes turns sent in CLI terminal)"
-              >
-                <RefreshCw className={`h-3.5 w-3.5 ${syncing ? 'animate-spin text-cyan-400' : 'text-slate-400'}`} />
-                <span className="hidden md:inline">Sync</span>
-              </button>
-              <button
-                disabled={droppingTerminal || terminalBlocked}
-                onClick={handleDropToTerminal}
-                aria-label={running && terminalMidTurnOk ? 'Attach live terminal' : 'Drop to Terminal'}
-                aria-describedby={terminalBlocked ? 'drop-terminal-hint' : undefined}
-                className={
-                  terminalBlocked
-                    ? `${HEADER_BTN_BASE} border-dashed border-slate-700 bg-transparent text-slate-500 cursor-not-allowed`
-                    : running
-                      ? `${HEADER_BTN_BASE} bg-emerald-500/10 hover:bg-emerald-500/20 border-emerald-500/40 text-emerald-200 disabled:opacity-60`
-                      : HEADER_BTN
-                }
-                title={
-                  terminalMidTurnOk
-                    ? 'Attach an interactive tmux terminal to this same live session (chat and terminal share one writer).'
-                    : threadIsLive && !running
-                      ? 'Hand this live session to an interactive tmux terminal. Sending a message here takes it back.'
-                      : running
-                        ? 'A turn is still running. Wait for it to finish (or press Stop) before dropping to the terminal, or the session would get two writers.'
-                        : 'Resume this exact session inside an interactive tmux terminal. Sending from chat again closes the terminal CLI and imports its turns.'
-                }
-              >
-                {terminalBlocked ? (
-                  <Hourglass className="h-3.5 w-3.5 text-slate-500" />
-                ) : (
-                  <Terminal className={`h-3.5 w-3.5 ${running ? 'text-emerald-300' : 'text-cyan-400'}`} />
-                )}
-                <span className="hidden sm:inline">
-                  {droppingTerminal ? 'Opening...' : running && terminalMidTurnOk ? 'Attach live' : 'Drop to Terminal'}
-                </span>
-                {running && terminalMidTurnOk && !droppingTerminal && (
-                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" aria-hidden="true" />
-                )}
-              </button>
-            </div>
+            </>
           )}
         </div>
+        {thread && mobileHeaderOpen && (
+          <div
+            id="chat-mobile-header-panel"
+            className="sm:hidden space-y-2.5 border-t border-slate-800/80 px-3 py-2.5 [&_.hidden]:inline"
+          >
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-400 font-mono">{headerDetails}</div>
+            <div className="flex flex-wrap items-center gap-1.5">{headerActions}</div>
+          </div>
+        )}
         {thread && terminalBlocked && (
           <div
             id="drop-terminal-hint"
