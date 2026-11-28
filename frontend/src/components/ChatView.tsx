@@ -245,9 +245,33 @@ export const ChatView = memo(function ChatView({
 
   const [thread, setThread] = useState<ChatThread | null>(null)
   const [agentMsgTick, setAgentMsgTick] = useState(0)
-  const [mobileHeaderOpen, setMobileHeaderOpen] = useState(false)
+  const [mobileActionsOpen, setMobileActionsOpen] = useState(false)
+  const [mobileInfoOpen, setMobileInfoOpen] = useState(false)
+  const mobileActionsRef = useRef<HTMLDivElement>(null)
   const [composerOptionsOpen, setComposerOptionsOpen] = useState(false)
-  useEffect(() => setMobileHeaderOpen(false), [activeThreadId])
+  useEffect(() => {
+    setMobileActionsOpen(false)
+    setMobileInfoOpen(false)
+  }, [activeThreadId])
+
+  useEffect(() => {
+    if (!mobileActionsOpen) return
+    const dismissOutside = (event: PointerEvent) => {
+      if (!mobileActionsRef.current?.contains(event.target as Node)) setMobileActionsOpen(false)
+    }
+    const dismissOnEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || mobileActionsRef.current?.querySelector('[role="dialog"]')) return
+      event.preventDefault()
+      setMobileActionsOpen(false)
+      mobileActionsRef.current?.querySelector<HTMLButtonElement>('button[aria-controls]')?.focus()
+    }
+    document.addEventListener('pointerdown', dismissOutside)
+    document.addEventListener('keydown', dismissOnEscape)
+    return () => {
+      document.removeEventListener('pointerdown', dismissOutside)
+      document.removeEventListener('keydown', dismissOnEscape)
+    }
+  }, [mobileActionsOpen])
   const [messages, setMessages] = useState<ChatMessage[]>([])
   const [prompt, setPrompt] = useState('')
   const [running, setRunning] = useState(false)
@@ -1237,7 +1261,8 @@ export const ChatView = memo(function ChatView({
   const startHeaderRename = (title: string) => {
     setHeaderRenameDraft(title)
     setRenamingHeader(true)
-    setMobileHeaderOpen(false)
+    setMobileActionsOpen(false)
+    setMobileInfoOpen(false)
   }
 
   const headerActions = thread ? (
@@ -1410,12 +1435,26 @@ export const ChatView = memo(function ChatView({
                     </div>
                   ) : (
                     <div className="group/title flex items-center gap-1.5 min-w-0">
-                      <h2
-                        onDoubleClick={() => startHeaderRename(thread.title)}
-                        title="Double-click or click pencil to rename"
-                        className="text-sm font-semibold text-slate-100 truncate cursor-text"
-                      >
-                        {thread.title}
+                      <h2 className="min-w-0 truncate text-sm font-semibold text-slate-100">
+                        <button
+                          onClick={() => {
+                            setMobileActionsOpen(false)
+                            setMobileInfoOpen((open) => !open)
+                          }}
+                          aria-expanded={mobileInfoOpen}
+                          aria-controls="chat-mobile-thread-info"
+                          className={`flex min-h-11 w-full items-center gap-1 rounded text-left sm:hidden ${FOCUS_RING}`}
+                        >
+                          <span className="truncate">{thread.title}</span>
+                          <ChevronDown className={`size-3 shrink-0 text-slate-400 ${mobileInfoOpen ? 'rotate-180' : ''}`} />
+                        </button>
+                        <span
+                          onDoubleClick={() => startHeaderRename(thread.title)}
+                          title="Double-click or click pencil to rename"
+                          className="hidden cursor-text sm:inline"
+                        >
+                          {thread.title}
+                        </span>
                       </h2>
                       <button
                         onClick={() => startHeaderRename(thread.title)}
@@ -1442,38 +1481,58 @@ export const ChatView = memo(function ChatView({
           </div>
 
           {thread && (
-            <button
-              onClick={() => setMobileHeaderOpen((v) => !v)}
-              className={`sm:hidden ml-auto min-h-11 min-w-11 shrink-0 inline-flex items-center justify-center rounded-lg border border-slate-800 bg-slate-900 hover:bg-slate-800 text-slate-300 ${FOCUS_RING}`}
-              aria-label={mobileHeaderOpen ? 'Hide thread details and actions' : 'Show thread details and actions'}
-              aria-expanded={mobileHeaderOpen}
-              aria-controls="chat-mobile-header-panel"
-            >
-              {mobileHeaderOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
-            </button>
-          )}
-          {thread && (
-            <div
-              id="chat-mobile-header-panel"
-              className={`${mobileHeaderOpen ? 'flex' : 'hidden'} w-full min-w-0 flex-col gap-2 border-t border-slate-800/80 pt-2 sm:ml-auto sm:flex sm:w-auto sm:flex-row sm:border-0 sm:pt-0`}
-            >
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11px] text-slate-400 sm:hidden">{headerDetails}</div>
-              <div className="flex flex-wrap items-center gap-1.5">{headerActions}</div>
+            <div ref={mobileActionsRef} className="relative ml-auto shrink-0 sm:static">
+              <button
+                onClick={() => {
+                  setMobileInfoOpen(false)
+                  setMobileActionsOpen((open) => !open)
+                }}
+                className={`grid size-11 place-items-center rounded-lg border border-slate-800 bg-slate-900 text-slate-300 hover:bg-slate-800 sm:hidden ${FOCUS_RING}`}
+                aria-label={mobileActionsOpen ? 'Hide thread actions' : 'Show thread actions'}
+                aria-expanded={mobileActionsOpen}
+                aria-controls="chat-mobile-header-panel"
+              >
+                {mobileActionsOpen ? <X className="size-4" /> : <Menu className="size-4" />}
+              </button>
+              <div
+                id="chat-mobile-header-panel"
+                className={`${mobileActionsOpen ? 'flex' : 'hidden'} max-sm:absolute max-sm:right-0 max-sm:top-full max-sm:z-30 max-sm:mt-1 max-sm:w-64 max-sm:max-w-[calc(100vw-1rem)] max-sm:flex-col max-sm:gap-2 max-sm:rounded-xl max-sm:border max-sm:border-slate-700 max-sm:bg-slate-950 max-sm:p-2 max-sm:shadow-xl sm:flex`}
+              >
+                <div className="flex flex-wrap items-center gap-1.5">{headerActions}</div>
+                {terminalBlocked && (
+                  <p className="px-1 text-[11px] text-amber-300/90 sm:hidden">
+                    Wait for this turn to finish or press Stop to use the terminal.
+                  </p>
+                )}
+                {running && terminalMidTurnOk && (
+                  <p className="px-1 text-[11px] text-emerald-300/90 sm:hidden">
+                    The terminal shares this running session.
+                  </p>
+                )}
+              </div>
             </div>
           )}
         </div>
+        {thread && (
+          <div
+            id="chat-mobile-thread-info"
+            className={`${mobileInfoOpen ? 'flex' : 'hidden'} flex-wrap items-center gap-x-3 gap-y-1 border-t border-slate-800/80 px-3 py-2 font-mono text-[11px] text-slate-400 sm:hidden`}
+          >
+            {headerDetails}
+          </div>
+        )}
         {thread && terminalBlocked && (
           <div
             id="drop-terminal-hint"
             role="status"
-            className={`${mobileHeaderOpen ? 'flex' : 'hidden'} items-center justify-end gap-1.5 px-3 pb-2 text-[11px] text-amber-300/90 sm:-mt-1 sm:flex sm:px-4`}
+            className="hidden items-center justify-end gap-1.5 px-4 pb-2 text-[11px] text-amber-300/90 sm:-mt-1 sm:flex"
           >
             <Hourglass className="h-3 w-3 shrink-0" />
             <span>Drop to Terminal: wait for this turn to finish (or press Stop).</span>
           </div>
         )}
         {thread && running && terminalMidTurnOk && (
-          <div className={`${mobileHeaderOpen ? 'flex' : 'hidden'} items-center justify-end gap-1.5 px-3 pb-2 text-[11px] text-emerald-300/90 sm:-mt-1 sm:flex sm:px-4`}>
+          <div className="hidden items-center justify-end gap-1.5 px-4 pb-2 text-[11px] text-emerald-300/90 sm:-mt-1 sm:flex">
             <Terminal className="h-3 w-3 shrink-0" />
             <span>Safe to attach a terminal mid-turn: it shares this live session.</span>
           </div>
