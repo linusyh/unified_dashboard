@@ -132,3 +132,14 @@
 .xterm {
   padding: 8px 10px;
 }
+
+.md-body .katex-display {
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 0.4rem 0;
+  margin: 0.5rem 0;
+}
+
+.md-body .katex {
+  font-size: 1.03em;
+}

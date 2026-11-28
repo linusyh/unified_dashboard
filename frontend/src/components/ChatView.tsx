@@ -19,6 +19,7 @@ import {
 import { useEffect, useRef, useState } from 'react'
 import { api, wsUrl } from '../api/client'
 import type { ChatMessage, ChatThread, ChatToolEvent, HarnessStatus } from '../types/api'
+import { MarkdownMessage } from './MarkdownMessage'
 
 interface ChatViewProps {
   harnesses: HarnessStatus[]
@@ -89,36 +90,11 @@ function ReasoningBlock({ text }: { text: string }) {
   )
 }
 
-function MessageContent({ content }: { content: string }) {
-  const segments = content.split(/(```[\s\S]*?```)/g)
-  return (
-    <div className="space-y-2 text-sm leading-relaxed text-slate-100">
-      {segments.map((seg, idx) => {
-        if (seg.startsWith('```') && seg.endsWith('```')) {
-          const inner = seg.slice(3, -3)
-          const nl = inner.indexOf('\n')
-          const lang = nl > -1 ? inner.slice(0, nl).trim() : ''
-          const code = nl > -1 ? inner.slice(nl + 1) : inner
-          return (
-            <div key={idx} className="rounded-lg bg-slate-950 border border-slate-800 overflow-hidden my-1">
-              {lang && (
-                <div className="px-3 py-1 text-[10px] font-mono uppercase tracking-wider text-slate-400 bg-slate-900/90 border-b border-slate-800">
-                  {lang}
-                </div>
-              )}
-              <pre className="p-3 font-mono text-xs text-slate-200 overflow-x-auto">{code}</pre>
-            </div>
-          )
-        }
-        if (!seg) return null
-        return (
-          <div key={idx} className="whitespace-pre-wrap break-words">
-            {seg}
-          </div>
-        )
-      })}
-    </div>
-  )
+function MessageContent({ content, role }: { content: string; role: 'user' | 'assistant' }) {
+  if (role === 'user') {
+    return <div className="text-sm leading-relaxed text-slate-100 whitespace-pre-wrap break-words">{content}</div>
+  }
+  return <MarkdownMessage content={content} />
 }
 
 export function ChatView({
@@ -633,7 +609,7 @@ export function ChatView({
                           : ''
                       }
                     >
-                      <MessageContent content={m.content} />
+                      <MessageContent content={m.content} role={m.role} />
                     </div>
                   ) : m.status === 'streaming' ? (
                     <div className="inline-flex items-center gap-2 rounded-xl bg-slate-900/80 border border-slate-800 px-3.5 py-2 text-xs text-slate-400">
