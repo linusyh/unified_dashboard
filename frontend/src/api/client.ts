@@ -1,14 +1,20 @@
 import type {
+  BrainMemory,
+  BrainSkill,
   ChatThread,
   CommentReply,
   CommentSetDetail,
   CommentSetsResponse,
+  ContextSearchHit,
+  DiscoveredSession,
   DockerImagesResponse,
   DockerListResponse,
   DockerStats,
   DockerVolumesResponse,
+  HandoffBrief,
   HarnessStatus,
   HealthInfo,
+  McpStatusResponse,
   NavTab,
   SystemSnapshot,
   TailscaleStatus,
@@ -100,9 +106,15 @@ export const api = {
     title?: string
     workspace_path?: string
     model?: string
+    permission_mode?: string
   }) =>
     fetchJson<{ thread: ChatThread }>('/api/chat/threads', {
       method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateChatThread: (threadId: string, payload: { title?: string; permission_mode?: string }) =>
+    fetchJson<{ thread: ChatThread }>(`/api/chat/threads/${encodeURIComponent(threadId)}`, {
+      method: 'PATCH',
       body: JSON.stringify(payload),
     }),
   getChatThread: (threadId: string) =>
@@ -193,6 +205,90 @@ export const api = {
         method: 'POST',
         body: JSON.stringify(payload),
       },
+    ),
+
+  // Phase 3: Shared Brain (Memory, Skills, Context Briefs, Discovery, MCP)
+  brainMemories: (params?: { q?: string; scope?: string; status?: string }) => {
+    const usp = new URLSearchParams()
+    if (params?.q) usp.set('q', params.q)
+    if (params?.scope && params.scope !== 'all') usp.set('scope', params.scope)
+    if (params?.status && params.status !== 'all') usp.set('status', params.status)
+    const qs = usp.toString()
+    return fetchJson<{ memories: BrainMemory[]; memory_dir: string }>(
+      qs ? `/api/brain/memories?${qs}` : '/api/brain/memories',
+    )
+  },
+  createBrainMemory: (payload: {
+    title: string
+    content: string
+    scope: 'global' | 'machine' | 'project'
+    project?: string
+    tags?: string[]
+  }) =>
+    fetchJson<{ memory: BrainMemory }>('/api/brain/memories', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateBrainMemory: (
+    id: string,
+    payload: Partial<{
+      title: string
+      content: string
+      scope: 'global' | 'machine' | 'project'
+      project: string
+      tags: string[]
+      status: 'approved' | 'pending_review'
+    }>,
+  ) =>
+    fetchJson<{ memory: BrainMemory }>(`/api/brain/memories/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+  deleteBrainMemory: (id: string) =>
+    fetchJson<{ ok: boolean }>(`/api/brain/memories/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  brainSkills: () => fetchJson<{ skills: BrainSkill[]; skills_dir: string }>('/api/brain/skills'),
+  upsertBrainSkill: (payload: {
+    slug: string
+    name: string
+    description: string
+    body: string
+    enabled: boolean
+    targets: string[]
+  }) =>
+    fetchJson<{ skill: BrainSkill }>('/api/brain/skills', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  syncBrainSkills: () => fetchJson<{ skills: BrainSkill[] }>('/api/brain/skills/sync', { method: 'POST' }),
+  deleteBrainSkill: (slug: string) =>
+    fetchJson<{ ok: boolean }>(`/api/brain/skills/${encodeURIComponent(slug)}`, { method: 'DELETE' }),
+
+  brainSearchContext: (q = '', harnessId?: string) => {
+    const usp = new URLSearchParams()
+    if (q) usp.set('q', q)
+    if (harnessId && harnessId !== 'all') usp.set('harness_id', harnessId)
+    return fetchJson<{ results: ContextSearchHit[] }>(`/api/brain/context/search?${usp.toString()}`)
+  },
+  brainHandoffBrief: (threadId: string) =>
+    fetchJson<HandoffBrief>(`/api/brain/context/brief/${encodeURIComponent(threadId)}`),
+  brainDiscoverSessions: () => fetchJson<{ sessions: DiscoveredSession[] }>('/api/brain/context/discover'),
+  brainImportSession: (payload: {
+    harness_id: string
+    provider_session_id: string
+    title?: string
+    workspace_path?: string
+  }) =>
+    fetchJson<{ thread: ChatThread }>('/api/brain/context/import', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  brainMcpStatus: () => fetchJson<McpStatusResponse>('/api/brain/mcp/status'),
+  brainRegisterMcp: (harnessId: string) =>
+    fetchJson<{ ok: boolean; harness_id: string; config_path: string; status: McpStatusResponse }>(
+      `/api/brain/mcp/register/${encodeURIComponent(harnessId)}`,
+      { method: 'POST' },
     ),
 }
 

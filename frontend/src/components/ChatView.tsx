@@ -1,9 +1,11 @@
 import {
+  AtSign,
   Bot,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   FolderOpen,
+  GripVertical,
   Loader2,
   MessageSquarePlus,
   PanelLeft,
@@ -14,6 +16,7 @@ import {
   Trash2,
   User,
   Wrench,
+  X,
   XCircle,
 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
@@ -129,6 +132,9 @@ export function ChatView({
   const [error, setError] = useState<string | null>(null)
   const [droppingTerminal, setDroppingTerminal] = useState(false)
   const [syncing, setSyncing] = useState(false)
+  const [attachedContextIds, setAttachedContextIds] = useState<string[]>([])
+  const [dragOverChat, setDragOverChat] = useState(false)
+  const [showContextPicker, setShowContextPicker] = useState(false)
 
   const wsRef = useRef<WebSocket | null>(null)
   const endRef = useRef<HTMLDivElement | null>(null)
@@ -292,8 +298,22 @@ export function ChatView({
     const trimmed = prompt.trim()
     if (!trimmed || running || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return
     setError(null)
-    wsRef.current.send(JSON.stringify({ type: 'send', prompt: trimmed }))
+    wsRef.current.send(
+      JSON.stringify({
+        type: 'send',
+        prompt: trimmed,
+        context_thread_ids: attachedContextIds,
+      }),
+    )
     setPrompt('')
+    setAttachedContextIds([])
+    setShowContextPicker(false)
+  }
+
+  const attachContextThread = (tid: string) => {
+    if (!tid || tid === activeThreadId) return
+    setAttachedContextIds((prev) => (prev.includes(tid) ? prev : [...prev, tid]))
+    setShowContextPicker(false)
   }
 
   const cancelTurn = () => {
@@ -422,16 +442,23 @@ export function ChatView({
             return (
               <div
                 key={t.id}
+                draggable
+                onDragStart={(e) => {
+                  e.dataTransfer.setData('text/aod-thread-id', t.id)
+                  e.dataTransfer.effectAllowed = 'copy'
+                }}
                 onClick={() => {
                   onSelectThread(t.id)
                   setShowMobileList(false)
                 }}
+                title="Click to open · Drag onto another chat to hand off context"
                 className={`group flex items-start justify-between gap-2 rounded-lg p-2.5 cursor-pointer border transition-colors ${
                   active
                     ? 'bg-cyan-500/10 border-cyan-500/30'
                     : 'bg-transparent border-transparent hover:bg-slate-800/50'
                 }`}
               >
+                <GripVertical className="h-3.5 w-3.5 text-slate-600 group-hover:text-slate-400 mt-1 shrink-0 cursor-grab" />
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-1.5">
                     <span
@@ -479,8 +506,30 @@ export function ChatView({
         </div>
       )}
 
-      {/* Main chat area */}
-      <div className="flex-1 flex flex-col min-w-0 bg-slate-950/60">
+      {/* Main chat area (supports dropping thread cards for cross-harness context handoff) */}
+      <div
+        onDragOver={(e) => {
+          if (thread && e.dataTransfer.types.includes('text/aod-thread-id')) {
+            e.preventDefault()
+            setDragOverChat(true)
+          }
+        }}
+        onDragLeave={() => setDragOverChat(false)}
+        onDrop={(e) => {
+          e.preventDefault()
+          setDragOverChat(false)
+          const droppedId = e.dataTransfer.getData('text/aod-thread-id')
+          if (droppedId) attachContextThread(droppedId)
+        }}
+        className="flex-1 flex flex-col min-w-0 bg-slate-950/60 relative"
+      >
+        {dragOverChat && (
+          <div className="absolute inset-3 z-30 rounded-xl border-2 border-dashed border-cyan-400 bg-cyan-500/15 backdrop-blur-[1px] flex items-center justify-center pointer-events-none">
+            <div className="rounded-lg bg-slate-950/90 border border-cyan-400/50 px-4 py-2 text-xs font-semibold text-cyan-200 shadow-lg">
+              Drop thread here to attach its Cross-Harness Handoff Brief
+            </div>
+          </div>
+        )}
         {/* Header */}
         <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-slate-800/80 bg-slate-900/70">
           <div className="flex items-center gap-2.5 min-w-0">
@@ -526,6 +575,25 @@ export function ChatView({
 
           {thread && (
             <div className="flex items-center gap-1.5 shrink-0">
+              <select
+                value={thread.permission_mode || 'auto'}
+                onChange={async (e) => {
+                  const nextPerm = e.target.value
+                  try {
+                    const res = await api.updateChatThread(thread.id, { permission_mode: nextPerm })
+                    setThread((prev) => (prev ? { ...prev, permission_mode: res.thread.permission_mode } : prev))
+                  } catch (err) {
+                    setError(err instanceof Error ? err.message : String(err))
+                  }
+                }}
+                title="Permission mode applied to both Unified Chat and Drop to Terminal"
+                className="rounded-lg bg-slate-900 border border-slate-800 px-2 py-1.5 text-[11px] font-medium text-slate-200 focus:outline-none focus:border-cyan-500"
+              >
+                <option value="auto">Perm: Auto</option>
+                <option value="acceptEdits">Perm: Accept Edits</option>
+                <option value="plan">Perm: Plan (RO)</option>
+                <option value="bypass">Perm: Bypass</option>
+              </select>
               <button
                 disabled={syncing}
                 onClick={handleSyncThread}
@@ -651,7 +719,66 @@ export function ChatView({
 
         {/* Composer */}
         {thread && (
-          <div className="p-3 border-t border-slate-800/80 bg-slate-900/70">
+          <div className="p-3 border-t border-slate-800/80 bg-slate-900/70 space-y-2">
+            {/* Attached cross-harness context chips + @ Context picker */}
+            <div className="flex flex-wrap items-center gap-1.5 relative">
+              <button
+                onClick={() => setShowContextPicker((v) => !v)}
+                className="inline-flex items-center gap-1 rounded-md bg-slate-950 hover:bg-slate-800 border border-slate-800 px-2 py-1 text-[11px] text-slate-300"
+                title="Attach context brief from another harness thread (or drag any thread card here)"
+              >
+                <AtSign className="h-3 w-3 text-cyan-400" />
+                Attach Context
+              </button>
+
+              {attachedContextIds.map((cid) => {
+                const refThread = threads.find((t) => t.id === cid)
+                return (
+                  <span
+                    key={cid}
+                    className="inline-flex items-center gap-1.5 rounded-full bg-cyan-500/15 border border-cyan-500/35 px-2.5 py-0.5 text-[11px] text-cyan-200"
+                  >
+                    <span className="font-mono uppercase text-[10px]">
+                      @{shortHarnessLabel(refThread?.harness_id ?? 'thread')}
+                    </span>
+                    <span className="max-w-[160px] truncate">{refThread?.title ?? cid}</span>
+                    <button
+                      onClick={() => setAttachedContextIds((prev) => prev.filter((x) => x !== cid))}
+                      className="hover:text-white"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </span>
+                )
+              })}
+
+              {showContextPicker && (
+                <div className="absolute bottom-8 left-0 z-30 w-80 max-w-[calc(100vw-48px)] rounded-xl bg-slate-950 border border-slate-700 shadow-2xl p-2 space-y-1 max-h-56 overflow-y-auto">
+                  <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                    Attach Cross-Harness Thread Brief
+                  </div>
+                  {threads.filter((t) => t.id !== activeThreadId).length === 0 ? (
+                    <div className="px-2 py-2 text-xs text-slate-500">No other threads available yet.</div>
+                  ) : (
+                    threads
+                      .filter((t) => t.id !== activeThreadId)
+                      .map((t) => (
+                        <button
+                          key={t.id}
+                          onClick={() => attachContextThread(t.id)}
+                          className="w-full flex items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs hover:bg-slate-800/80"
+                        >
+                          <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] uppercase text-cyan-300 shrink-0">
+                            {shortHarnessLabel(t.harness_id)}
+                          </span>
+                          <span className="truncate text-slate-200">{t.title}</span>
+                        </button>
+                      ))
+                  )}
+                </div>
+              )}
+            </div>
+
             <div className="flex items-end gap-2">
               <textarea
                 rows={2}

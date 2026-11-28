@@ -106,10 +106,33 @@ async def list_tmux_sessions() -> list[dict[str, Any]]:
     return sessions
 
 
+async def release_interactive_cli_in_tmux(session_name: str, harness_id: str) -> bool:
+    """
+    If a managed tmux session is still running an interactive CLI (e.g. `claude`) on the same
+    session ID, gracefully ask it to `/exit` back to the shell before Unified Chat calls `--resume`,
+    preventing Claude Code from forking the session.
+    """
+    sessions = await list_tmux_sessions()
+    match = next((s for s in sessions if s["name"] == session_name), None)
+    if not match:
+        return False
+    cmd = (match.get("current_command") or "").lower()
+    if harness_id == "claude" and ("claude" in cmd or cmd == "node"):
+        await _run_tmux(["send-keys", "-t", session_name, "Escape", "/exit", "C-m"], capture_output=False)
+        for _ in range(12):
+            await asyncio.sleep(0.15)
+            cur = next((s for s in await list_tmux_sessions() if s["name"] == session_name), None)
+            if not cur or ("claude" not in (cur.get("current_command") or "").lower()):
+                return True
+        return True
+    return False
+
+
 async def ensure_tmux_session(
     name: str,
     cwd: str | None = None,
     command: str | None = None,
+    send_if_idle_shell: bool = False,
 ) -> dict[str, Any]:
     validate_session_name(name)
     work_dir = cwd or settings.default_cwd
@@ -131,9 +154,13 @@ async def ensure_tmux_session(
         created = True
 
     if command and created:
-        # Give the shell a brief moment to initialize before sending the command
         await asyncio.sleep(0.25)
         await _run_tmux(["send-keys", "-t", name, command, "C-m"], capture_output=False)
+    elif command and send_if_idle_shell:
+        cur = next((s for s in await list_tmux_sessions() if s["name"] == name), None)
+        cur_cmd = (cur.get("current_command") or "").lower() if cur else ""
+        if cur_cmd in ("bash", "zsh", "fish", "sh"):
+            await _run_tmux(["send-keys", "-t", name, command, "C-m"], capture_output=False)
 
     sessions = await list_tmux_sessions()
     match = next((s for s in sessions if s["name"] == name), None)

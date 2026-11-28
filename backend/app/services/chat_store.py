@@ -43,6 +43,7 @@ class ChatStore:
                 title TEXT NOT NULL,
                 workspace_path TEXT NOT NULL,
                 model TEXT,
+                permission_mode TEXT NOT NULL DEFAULT 'auto',
                 provider_session_id TEXT,
                 status TEXT NOT NULL DEFAULT 'idle',
                 total_cost_usd REAL NOT NULL DEFAULT 0.0,
@@ -70,7 +71,21 @@ class ChatStore:
                 ON threads(updated_at DESC);
             """
         )
+        # Lightweight schema migration for existing DBs
+        cols = {row["name"] for row in conn.execute("PRAGMA table_info(threads)").fetchall()}
+        if "permission_mode" not in cols:
+            conn.execute("ALTER TABLE threads ADD COLUMN permission_mode TEXT NOT NULL DEFAULT 'auto'")
         conn.commit()
+
+    def recover_stale_runs(self) -> int:
+        """Reset any threads/messages left in 'running'/'streaming' after a server restart."""
+        with self._connect() as conn:
+            cur = conn.execute("UPDATE threads SET status = 'idle' WHERE status = 'running'")
+            conn.execute(
+                "UPDATE messages SET status = 'cancelled', error = COALESCE(error, 'Interrupted by server restart — click Sync to pull native transcript.') WHERE status = 'streaming'"
+            )
+            conn.commit()
+            return cur.rowcount
 
     def _row_to_thread(self, row: sqlite3.Row) -> dict[str, Any]:
         return {
@@ -79,6 +94,7 @@ class ChatStore:
             "title": row["title"],
             "workspace_path": row["workspace_path"],
             "model": row["model"],
+            "permission_mode": row["permission_mode"] if "permission_mode" in row.keys() else "auto",
             "provider_session_id": row["provider_session_id"],
             "status": row["status"],
             "total_cost_usd": row["total_cost_usd"],
@@ -125,6 +141,7 @@ class ChatStore:
         title: str | None = None,
         workspace_path: str | None = None,
         model: str | None = None,
+        permission_mode: str = "auto",
         provider_session_id: str | None = None,
     ) -> dict[str, Any]:
         now = time.time()
@@ -133,16 +150,17 @@ class ChatStore:
         if not Path(cwd).is_dir():
             cwd = settings.default_cwd
         clean_title = (title or "").strip() or f"New {harness_id.capitalize()} Chat"
+        perm = permission_mode if permission_mode in ("auto", "acceptEdits", "plan", "bypass") else "auto"
 
         with self._connect() as conn:
             conn.execute(
                 """
                 INSERT INTO threads (
-                    id, harness_id, title, workspace_path, model,
+                    id, harness_id, title, workspace_path, model, permission_mode,
                     provider_session_id, status, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, 'idle', ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, 'idle', ?, ?)
                 """,
-                (thread_id, harness_id, clean_title, cwd, model or None, provider_session_id, now, now),
+                (thread_id, harness_id, clean_title, cwd, model or None, perm, provider_session_id, now, now),
             )
             conn.commit()
             row = conn.execute("SELECT * FROM threads WHERE id = ?", (thread_id,)).fetchone()
@@ -167,6 +185,7 @@ class ChatStore:
         thread_id: str,
         *,
         title: str | None = None,
+        permission_mode: str | None = None,
         provider_session_id: str | None = None,
         status: str | None = None,
         add_cost_usd: float = 0.0,
@@ -180,6 +199,11 @@ class ChatStore:
                 return None
 
             new_title = title if title is not None else existing["title"]
+            new_perm = (
+                permission_mode
+                if permission_mode in ("auto", "acceptEdits", "plan", "bypass")
+                else existing["permission_mode"]
+            )
             new_sid = provider_session_id if provider_session_id is not None else existing["provider_session_id"]
             new_status = status if status is not None else existing["status"]
             new_cost = (existing["total_cost_usd"] or 0.0) + add_cost_usd
@@ -189,12 +213,12 @@ class ChatStore:
             conn.execute(
                 """
                 UPDATE threads
-                SET title = ?, provider_session_id = ?, status = ?,
+                SET title = ?, permission_mode = ?, provider_session_id = ?, status = ?,
                     total_cost_usd = ?, input_tokens = ?, output_tokens = ?,
                     updated_at = ?
                 WHERE id = ?
                 """,
-                (new_title, new_sid, new_status, new_cost, new_in, new_out, now, thread_id),
+                (new_title, new_perm, new_sid, new_status, new_cost, new_in, new_out, now, thread_id),
             )
             conn.commit()
             row = conn.execute("SELECT * FROM threads WHERE id = ?", (thread_id,)).fetchone()

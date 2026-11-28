@@ -200,12 +200,15 @@ export interface ChatMessage {
   created_at: number
 }
 
+export type PermissionMode = 'auto' | 'acceptEdits' | 'plan' | 'bypass'
+
 export interface ChatThread {
   id: string
   harness_id: string
   title: string
   workspace_path: string
   model: string | null
+  permission_mode: PermissionMode
   provider_session_id: string | null
   status: 'idle' | 'running'
   total_cost_usd: number
@@ -264,7 +267,76 @@ export interface CommentSetDetail {
   comments: UiComment[]
 }
 
+export interface BrainMemory {
+  id: string
+  title: string
+  scope: 'global' | 'machine' | 'project'
+  project: string | null
+  author: string
+  status: 'approved' | 'pending_review'
+  tags: string[]
+  content: string
+  file_path: string
+  created_at: number
+  updated_at: number
+}
+
+export interface BrainSkill {
+  slug: string
+  name: string
+  description: string
+  body: string
+  enabled: boolean
+  targets: string[]
+  file_path: string
+  updated_at: number
+  sync_status: Record<string, 'synced' | 'pending' | 'disabled' | 'stale' | 'conflict'>
+}
+
+export interface ContextSearchHit {
+  id: string
+  harness_id: string
+  title: string
+  workspace_path: string
+  provider_session_id: string | null
+  message_count: number
+  updated_at: number
+  snippet: string
+  score: number
+}
+
+export interface HandoffBrief {
+  thread_id: string
+  harness_id: string
+  title: string
+  workspace_path: string
+  message_count: number
+  brief_markdown: string
+}
+
+export interface DiscoveredSession {
+  harness_id: string
+  provider_session_id: string
+  title: string
+  workspace_path: string
+  message_count: number
+  updated_at: number
+  already_imported: boolean
+}
+
+export interface McpStatusResponse {
+  spec: {
+    server_name: string
+    command: string
+    args: string[]
+    cwd: string
+    env: Record<string, string>
+  }
+  tools: Array<{ name: string; description: string }>
+  harnesses: Array<{ id: string; name: string; config_path: string; registered: boolean }>
+}
+
 export type ThemeMode = 'dark' | 'light'
 export type AccentColor = 'green' | 'orange' | 'purple' | 'cyan'
 
-export type NavTab = 'overview' | 'chat' | 'terminal' | 'harnesses' | 'docker' | 'system'
+export type NavTab = 'overview' | 'chat' | 'brain' | 'terminal' | 'harnesses' | 'docker' | 'system'

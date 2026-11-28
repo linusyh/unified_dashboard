@@ -171,7 +171,7 @@ def _load_claude_transcript(session_id: str) -> list[dict[str, Any]]:
             content = msg.get("content")
             if isinstance(content, str):
                 clean = content.strip()
-                if clean:
+                if clean and not clean.startswith("<task-notification>"):
                     messages.append(
                         {
                             "role": "user",

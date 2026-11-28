@@ -2,6 +2,7 @@ import {
   Activity,
   Bot,
   Box,
+  Brain,
   Cpu,
   Eye,
   EyeOff,
@@ -53,6 +54,7 @@ const ACCENT_SWATCHES: Array<{ id: AccentColor; label: string; dot: string }> = 
 const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: typeof LayoutDashboard; badgeKey?: 'sessions' | 'docker' | 'threads' }> = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
   { id: 'chat', label: 'Unified Chat', icon: MessageSquare, badgeKey: 'threads' },
+  { id: 'brain', label: 'Shared Brain', icon: Brain },
   { id: 'terminal', label: 'Terminal', icon: Terminal, badgeKey: 'sessions' },
   { id: 'harnesses', label: 'Agents & Auth', icon: Bot },
   { id: 'docker', label: 'Docker', icon: Box, badgeKey: 'docker' },
@@ -94,7 +96,7 @@ export function Sidebar({
             </div>
             <div>
               <div className="text-sm font-semibold tracking-tight text-slate-100">Agent Ops</div>
-              <div className="text-[11px] text-slate-400">CachyOS · Phase 2</div>
+              <div className="text-[11px] text-slate-400">CachyOS · Phase 3</div>
             </div>
           </div>
           <div className="flex items-center gap-1">
@@ -205,18 +207,6 @@ export function Sidebar({
             </button>
           )
         })}
-
-        <div className="pt-4 mt-4 border-t border-slate-800/70 px-2">
-          <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 mb-2">
-            Coming Next
-          </div>
-          <div className="space-y-1.5 text-xs text-slate-500">
-            <div className="flex items-center justify-between rounded-md bg-slate-900/40 px-2.5 py-1.5 border border-slate-800/50">
-              <span>Shared Brain &amp; MCP</span>
-              <span className="text-[10px] text-slate-600">Phase 3</span>
-            </div>
-          </div>
-        </div>
       </nav>
 
       <div className="p-3 border-t border-slate-800/80 space-y-2 text-xs">

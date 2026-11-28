@@ -5,8 +5,11 @@ import json
 from fastapi.testclient import TestClient
 
 from app.main import app
+from app import mcp_server
+from app.routers import brain as brain_router
 from app.routers import chat as chat_router
 from app.routers import comments as comments_router
+from app.services.brain_svc import BrainService
 from app.services.chat_store import ChatStore
 from app.services.comments_svc import CommentsService
 
@@ -19,7 +22,7 @@ def test_health_endpoint():
     assert resp.status_code == 200
     data = resp.json()
     assert data["status"] == "ok"
-    assert data["phase"] == 2
+    assert data["phase"] == 3
     assert data["tailscale_user"] == "user@tailnet.ts.net"
 
 
@@ -97,7 +100,7 @@ def test_unified_chat_crud_streaming_and_terminal_handoff(tmp_path, monkeypatch)
     test_store = ChatStore(db_path=tmp_path / "test_chat.db")
     monkeypatch.setattr(chat_router, "chat_store", test_store)
 
-    async def fake_stream(harness_id, prompt, workspace, provider_session_id, model, handle):
+    async def fake_stream(harness_id, prompt, workspace, provider_session_id, model, handle, permission_mode="auto"):
         yield {"type": "session_bound", "provider_session_id": "sess-xyz-123"}
         yield {"type": "reasoning_delta", "text": "Checking files..."}
         yield {"type": "tool_use", "id": "t1", "name": "Shell", "summary": "ls -la", "status": "running"}
@@ -145,11 +148,11 @@ def test_unified_chat_crud_streaming_and_terminal_handoff(tmp_path, monkeypatch)
     assert thread["messages"][1]["content"] == "Echo from claude: List project files"
     assert thread["messages"][1]["tool_events"][0]["status"] == "done"
 
-    # Verify 1-click terminal fallback command builds resume session
+    # Verify 1-click terminal fallback command builds resume session with consistent permission mode
     term = client.post(f"/api/chat/threads/{thread_id}/terminal")
     assert term.status_code == 200
     term_body = term.json()
-    assert term_body["command"] == "claude --resume sess-xyz-123"
+    assert term_body["command"] == "claude --permission-mode auto --resume sess-xyz-123"
     client.delete(f"/api/terminal/sessions/{term_body['session']['name']}")
 
     # Delete thread
@@ -247,4 +250,126 @@ def test_ui_comments_file_sets_and_threaded_replies(tmp_path, monkeypatch):
     sw = client.post("/api/comments/sets/default/activate")
     assert sw.status_code == 200
     assert sw.json()["active_set"] == "default"
+
+
+def test_shared_brain_memory_skills_context_and_mcp(tmp_path, monkeypatch):
+    fake_home = tmp_path / "home"
+    fake_home.mkdir()
+    test_store = ChatStore(db_path=tmp_path / "chat.db")
+    test_brain = BrainService(brain_dir=tmp_path / "brain", store=test_store, home_dir=fake_home)
+
+    monkeypatch.setattr(brain_router, "brain_service", test_brain)
+    monkeypatch.setattr(chat_router, "brain_service", test_brain)
+    monkeypatch.setattr(chat_router, "chat_store", test_store)
+    monkeypatch.setattr(mcp_server, "brain_service", test_brain)
+
+    # 1. Common Memory Pool (Markdown + FTS5 + review approval)
+    mem_resp = client.post(
+        "/api/brain/memories",
+        json={
+            "title": "CachyOS Tailscale Rule",
+            "content": "Always bind personal web apps to 127.0.0.1 and expose via tailscale serve.",
+            "scope": "machine",
+            "tags": ["tailscale", "security"],
+            "author": "Claude Code",
+            "status": "pending_review",
+        },
+    )
+    assert mem_resp.status_code == 200
+    mem_id = mem_resp.json()["memory"]["id"]
+
+    # Approve memory and search via FTS5
+    assert client.patch(f"/api/brain/memories/{mem_id}", json={"status": "approved"}).status_code == 200
+    found = client.get("/api/brain/memories", params={"q": "tailscale"}).json()["memories"]
+    assert len(found) == 1 and found[0]["id"] == mem_id
+
+    # 2. Common Skills Registry + native symlink sync across all 4 harnesses
+    sk_resp = client.post(
+        "/api/brain/skills",
+        json={
+            "slug": "git-conventions",
+            "name": "Git Branching Conventions",
+            "description": "Use trunk/, tmp/, merge/, and release tags.",
+            "body": "Always branch off master using trunk/<feature> or tmp/<fix>.",
+            "enabled": True,
+            "targets": ["antigravity", "claude", "codex", "opencode"],
+        },
+    )
+    assert sk_resp.status_code == 200
+    sync_map = sk_resp.json()["skill"]["sync_status"]
+    assert all(v == "synced" for v in sync_map.values())
+    assert (fake_home / ".claude" / "skills" / "git-conventions").is_symlink()
+    assert (fake_home / ".codex" / "skills" / "git-conventions").is_symlink()
+    assert (fake_home / ".config" / "opencode" / "skills" / "git-conventions").is_symlink()
+    assert (fake_home / ".gemini" / "config" / "skills" / "git-conventions").is_symlink()
+
+    # Delete skill cleans up symlinks
+    assert client.delete("/api/brain/skills/git-conventions").status_code == 200
+    assert not (fake_home / ".claude" / "skills" / "git-conventions").exists()
+
+    # 3. Cross-Harness Handoff Brief + Chat Context Injection
+    src = test_store.create_thread("antigravity", title="Maxwell Equations", workspace_path=str(tmp_path))
+    test_store.add_message(src["id"], "user", "Write Maxwell equations in LaTeX")
+    test_store.add_message(src["id"], "assistant", "Gauss law and Faraday law written in SI units.")
+
+    brief = client.get(f"/api/brain/context/brief/{src['id']}")
+    assert brief.status_code == 200
+    assert "Maxwell Equations" in brief.json()["brief_markdown"]
+    assert "read_thread_turns" in brief.json()["brief_markdown"]
+
+    captured_prompts = []
+
+    async def fake_stream(harness_id, prompt, workspace, provider_session_id, model, handle, permission_mode="auto"):
+        captured_prompts.append(prompt)
+        yield {"type": "text_delta", "text": "Received shared context!"}
+
+    monkeypatch.setattr(chat_router, "stream_harness_turn", fake_stream)
+    dst = test_store.create_thread("opencode", title="Continue Physics", workspace_path=str(tmp_path))
+    with client.websocket_connect(f"/ws/chat/{dst['id']}") as ws:
+        ws.send_text(
+            json.dumps(
+                {
+                    "type": "send",
+                    "prompt": "Now derive the wave equation from those equations.",
+                    "context_thread_ids": [src["id"]],
+                }
+            )
+        )
+        while True:
+            evt = ws.receive_json()
+            if evt["type"] == "turn_completed":
+                break
+
+    assert len(captured_prompts) == 1
+    assert "<shared_context_handoff>" in captured_prompts[0]
+    assert "Gauss law and Faraday law" in captured_prompts[0]
+
+    # 4. Local MCP JSON-RPC 2.0 Server + Safe Registration across all 4 harnesses
+    init_res = mcp_server.handle_rpc_message({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
+    assert init_res and init_res["result"]["serverInfo"]["name"] == "shared-brain"
+
+    tools_res = mcp_server.handle_rpc_message({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+    tool_names = {t["name"] for t in tools_res["result"]["tools"]}
+    assert tool_names == {"search_threads", "get_thread_brief", "read_thread_turns", "search_memory", "save_memory"}
+
+    save_res = mcp_server.handle_rpc_message(
+        {
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "save_memory",
+                "arguments": {"title": "From MCP", "content": "Agents share one brain", "author": "OpenCode"},
+            },
+        }
+    )
+    assert save_res["result"]["isError"] is False
+    assert "pending_review" in save_res["result"]["content"][0]["text"]
+
+    for hid in ("antigravity", "claude", "codex", "opencode"):
+        reg = client.post(f"/api/brain/mcp/register/{hid}")
+        assert reg.status_code == 200
+    status = client.get("/api/brain/mcp/status").json()
+    assert all(h["registered"] for h in status["harnesses"])
+
 

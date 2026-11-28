@@ -43,11 +43,20 @@ def _summarize_tool_input(tool_input: Any) -> str:
     return str(tool_input)[:260]
 
 
+def _claude_perm_flag(permission_mode: str) -> str:
+    if permission_mode == "bypass":
+        return "bypassPermissions"
+    if permission_mode in ("auto", "acceptEdits", "plan"):
+        return permission_mode
+    return "auto"
+
+
 async def stream_claude_turn(
     prompt: str,
     workspace: str,
     provider_session_id: str | None,
     model: str | None,
+    permission_mode: str,
     handle: ChatRunHandle,
 ) -> AsyncIterator[dict[str, Any]]:
     binary = shutil.which("claude")
@@ -55,6 +64,7 @@ async def stream_claude_turn(
         yield {"type": "error", "message": "Claude Code CLI (`claude`) is not installed."}
         return
 
+    claude_perm = _claude_perm_flag(permission_mode)
     cmd = [
         binary,
         "-p",
@@ -62,7 +72,11 @@ async def stream_claude_turn(
         "--output-format",
         "stream-json",
         "--include-partial-messages",
+        "--permission-mode",
+        claude_perm,
     ]
+    if claude_perm == "bypassPermissions":
+        cmd.append("--allow-dangerously-skip-permissions")
     if provider_session_id:
         cmd.extend(["--resume", provider_session_id])
     if model:
@@ -205,6 +219,7 @@ async def stream_codex_turn(
     workspace: str,
     provider_session_id: str | None,
     model: str | None,
+    permission_mode: str,
     handle: ChatRunHandle,
 ) -> AsyncIterator[dict[str, Any]]:
     binary = shutil.which("codex")
@@ -212,13 +227,22 @@ async def stream_codex_turn(
         yield {"type": "error", "message": "Codex CLI (`codex`) is not installed."}
         return
 
+    perm_flags: list[str] = []
+    if permission_mode == "plan":
+        perm_flags = ["-c", 'sandbox_mode="read-only"', "-c", 'approval_policy="never"']
+    elif permission_mode == "bypass":
+        perm_flags = ["--dangerously-bypass-approvals-and-sandbox"]
+    else:
+        # "auto" / "acceptEdits": allow workspace edits & shell commands cleanly without blocking on TTY approvals
+        perm_flags = ["-c", 'sandbox_mode="workspace-write"', "-c", 'approval_policy="never"']
+
     if provider_session_id:
-        cmd = [binary, "exec", "resume", "--json", "--skip-git-repo-check"]
+        cmd = [binary, "exec", "resume", "--json", "--skip-git-repo-check", *perm_flags]
         if model:
             cmd.extend(["-m", model])
         cmd.extend([provider_session_id, prompt])
     else:
-        cmd = [binary, "exec", "--json", "--skip-git-repo-check"]
+        cmd = [binary, "exec", "--json", "--skip-git-repo-check", *perm_flags]
         if model:
             cmd.extend(["-m", model])
         cmd.append(prompt)
@@ -347,11 +371,15 @@ async def stream_antigravity_turn(
     workspace: str,
     provider_session_id: str | None,
     model: str | None,
+    permission_mode: str,
     handle: ChatRunHandle,
 ) -> AsyncIterator[dict[str, Any]]:
     agy_bin = shutil.which("agy")
     if agy_bin:
-        cmd = [agy_bin, "--output-format=stream-json"]
+        agy_mode = "plan" if permission_mode == "plan" else ("accept-edits" if permission_mode == "acceptEdits" else "auto")
+        cmd = [agy_bin, "--output-format=stream-json", f"--mode={agy_mode}"]
+        if permission_mode == "bypass":
+            cmd.append("--dangerously-skip-permissions")
         if provider_session_id:
             cmd.append(f"--resume={provider_session_id}")
         if model:
@@ -534,6 +562,7 @@ async def stream_opencode_turn(
     workspace: str,
     provider_session_id: str | None,
     model: str | None,
+    permission_mode: str,
     handle: ChatRunHandle,
 ) -> AsyncIterator[dict[str, Any]]:
     binary = shutil.which("opencode")
@@ -542,6 +571,8 @@ async def stream_opencode_turn(
         return
 
     cmd = [binary, "run", "--format", "json", "--thinking"]
+    if permission_mode in ("auto", "bypass"):
+        cmd.append("--auto")
     if provider_session_id:
         cmd.extend(["--session", provider_session_id])
     if model:
@@ -659,9 +690,17 @@ async def stream_opencode_turn(
             stderr_task.cancel()
 
 
-def build_resume_terminal_command(harness_id: str, provider_session_id: str | None) -> str:
+def build_resume_terminal_command(
+    harness_id: str,
+    provider_session_id: str | None,
+    permission_mode: str = "auto",
+) -> str:
     if harness_id == "claude":
-        return f"claude --resume {provider_session_id}" if provider_session_id else "claude"
+        perm = _claude_perm_flag(permission_mode)
+        extra = f"--permission-mode {perm}"
+        if perm == "bypassPermissions":
+            extra += " --allow-dangerously-skip-permissions"
+        return f"claude {extra} --resume {provider_session_id}" if provider_session_id else f"claude {extra}"
     if harness_id == "codex":
         return f"codex resume {provider_session_id}" if provider_session_id else "codex"
     if harness_id == "antigravity":
@@ -678,18 +717,19 @@ async def stream_harness_turn(
     provider_session_id: str | None,
     model: str | None,
     handle: ChatRunHandle,
+    permission_mode: str = "auto",
 ) -> AsyncIterator[dict[str, Any]]:
     if harness_id == "claude":
-        async for evt in stream_claude_turn(prompt, workspace, provider_session_id, model, handle):
+        async for evt in stream_claude_turn(prompt, workspace, provider_session_id, model, permission_mode, handle):
             yield evt
     elif harness_id == "codex":
-        async for evt in stream_codex_turn(prompt, workspace, provider_session_id, model, handle):
+        async for evt in stream_codex_turn(prompt, workspace, provider_session_id, model, permission_mode, handle):
             yield evt
     elif harness_id == "antigravity":
-        async for evt in stream_antigravity_turn(prompt, workspace, provider_session_id, model, handle):
+        async for evt in stream_antigravity_turn(prompt, workspace, provider_session_id, model, permission_mode, handle):
             yield evt
     elif harness_id == "opencode":
-        async for evt in stream_opencode_turn(prompt, workspace, provider_session_id, model, handle):
+        async for evt in stream_opencode_turn(prompt, workspace, provider_session_id, model, permission_mode, handle):
             yield evt
     else:
         yield {"type": "error", "message": f"Unsupported harness for chat: {harness_id}"}

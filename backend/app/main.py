@@ -8,13 +8,15 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.config import settings
-from app.routers import chat, comments, docker_ops, harnesses, system, terminal
+from app.routers import brain, chat, comments, docker_ops, harnesses, system, terminal
+from app.services.chat_store import chat_store
 from app.services.telemetry import warmup_telemetry
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     warmup_telemetry()
+    chat_store.recover_stale_runs()
     yield
 
 
@@ -44,7 +46,7 @@ async def health(request: Request) -> dict:
         "status": "ok",
         "app": settings.app_name,
         "version": settings.version,
-        "phase": 2,
+        "phase": 3,
         "tailscale_user": request.headers.get("Tailscale-User-Login"),
     }
 
@@ -55,6 +57,7 @@ app.include_router(harnesses.router)
 app.include_router(terminal.router)
 app.include_router(chat.router)
 app.include_router(comments.router)
+app.include_router(brain.router)
 
 
 if settings.frontend_dist.is_dir():

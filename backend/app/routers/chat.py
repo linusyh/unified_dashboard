@@ -8,6 +8,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel
 
+from app.services.brain_svc import brain_service
 from app.services.chat_runner import (
     ChatRunHandle,
     build_resume_terminal_command,
@@ -15,7 +16,7 @@ from app.services.chat_runner import (
 )
 from app.services.chat_store import chat_store
 from app.services.harness_svc import harness_registry
-from app.services.tmux_pty import ensure_tmux_session
+from app.services.tmux_pty import ensure_tmux_session, release_interactive_cli_in_tmux
 from app.services.transcript_sync import load_native_transcript
 
 
@@ -50,10 +51,12 @@ class CreateThreadRequest(BaseModel):
     title: str | None = None
     workspace_path: str | None = None
     model: str | None = None
+    permission_mode: str = "auto"
 
 
 class UpdateThreadRequest(BaseModel):
-    title: str
+    title: str | None = None
+    permission_mode: str | None = None
 
 
 def _sync_thread_from_native(thread: dict[str, Any]) -> dict[str, Any]:
@@ -86,7 +89,11 @@ def _sync_thread_from_native(thread: dict[str, Any]) -> dict[str, Any]:
     return thread
 
 
-def _start_background_turn(thread_id: str, prompt: str) -> ActiveThreadRun:
+def _start_background_turn(
+    thread_id: str,
+    prompt: str,
+    context_thread_ids: list[str] | None = None,
+) -> ActiveThreadRun:
     current = chat_store.get_thread(thread_id)
     if current is None:
         raise KeyError("Thread not found")
@@ -96,7 +103,33 @@ def _start_background_turn(thread_id: str, prompt: str) -> ActiveThreadRun:
         if short_title:
             chat_store.update_thread(thread_id, title=short_title)
 
-    user_msg = chat_store.add_message(thread_id, role="user", content=prompt, status="complete")
+    # Compile compact Cross-Harness Handoff Briefs if the user dragged/attached other threads
+    brief_blocks: list[str] = []
+    ref_tags: list[str] = []
+    for cid in context_thread_ids or []:
+        if cid == thread_id:
+            continue
+        try:
+            brief = brain_service.compile_handoff_brief(cid)
+            brief_blocks.append(brief["brief_markdown"])
+            ref_tags.append(f"@{brief['harness_id']}:{brief['title'][:32]}")
+        except KeyError:
+            continue
+
+    effective_prompt = prompt
+    display_prompt = prompt
+    if brief_blocks:
+        joined_briefs = "\n\n---\n\n".join(brief_blocks)
+        effective_prompt = (
+            "<shared_context_handoff>\n"
+            "The user attached context from another agent thread for reference:\n\n"
+            f"{joined_briefs}\n"
+            "</shared_context_handoff>\n\n"
+            f"{prompt}"
+        )
+        display_prompt = f"[Attached context: {', '.join(ref_tags)}]\n\n{prompt}"
+
+    user_msg = chat_store.add_message(thread_id, role="user", content=display_prompt, status="complete")
     asst_msg = chat_store.add_message(thread_id, role="assistant", content="", status="streaming")
     chat_store.update_thread(thread_id, status="running")
 
@@ -113,12 +146,18 @@ def _start_background_turn(thread_id: str, prompt: str) -> ActiveThreadRun:
         last_flush_len = 0
 
         try:
+            # Avoid Claude session forking if the interactive CLI is still open in its tmux fallback session
+            if current["harness_id"] == "claude" and current.get("provider_session_id"):
+                tmux_name = f"claude-{thread_id[:8]}"
+                await release_interactive_cli_in_tmux(tmux_name, "claude")
+
             async for evt in stream_harness_turn(
                 harness_id=current["harness_id"],
-                prompt=prompt,
+                prompt=effective_prompt,
                 workspace=current["workspace_path"],
                 provider_session_id=current.get("provider_session_id"),
                 model=current.get("model"),
+                permission_mode=current.get("permission_mode") or "auto",
                 handle=run.handle,
             ):
                 etype = evt.get("type")
@@ -243,6 +282,7 @@ async def create_thread(req: CreateThreadRequest) -> dict:
         title=req.title,
         workspace_path=req.workspace_path,
         model=req.model,
+        permission_mode=req.permission_mode,
     )
     return {"thread": thread}
 
@@ -267,7 +307,11 @@ async def sync_thread(thread_id: str) -> dict:
 
 @router.patch("/api/chat/threads/{thread_id}")
 async def patch_thread(thread_id: str, req: UpdateThreadRequest) -> dict:
-    updated = chat_store.update_thread(thread_id, title=req.title.strip())
+    updated = chat_store.update_thread(
+        thread_id,
+        title=req.title.strip() if req.title is not None else None,
+        permission_mode=req.permission_mode,
+    )
     if updated is None:
         raise HTTPException(status_code=404, detail="Thread not found")
     return {"thread": updated}
@@ -300,7 +344,11 @@ async def drop_to_terminal(thread_id: str) -> dict:
     if thread is None:
         raise HTTPException(status_code=404, detail="Thread not found")
     try:
-        cmd = build_resume_terminal_command(thread["harness_id"], thread.get("provider_session_id"))
+        cmd = build_resume_terminal_command(
+            thread["harness_id"],
+            thread.get("provider_session_id"),
+            permission_mode=thread.get("permission_mode") or "auto",
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -309,6 +357,7 @@ async def drop_to_terminal(thread_id: str) -> dict:
         session_name,
         cwd=thread["workspace_path"],
         command=cmd,
+        send_if_idle_shell=True,
     )
     return {"session": session, "command": cmd}
 
@@ -359,7 +408,9 @@ async def chat_ws(websocket: WebSocket, thread_id: str) -> None:
                         {"type": "error", "message": "A turn is already running on this thread."}
                     )
                     continue
-                run = _start_background_turn(thread_id, prompt)
+                ctx_ids = payload.get("context_thread_ids")
+                clean_ctx = [str(x) for x in ctx_ids] if isinstance(ctx_ids, list) else None
+                run = _start_background_turn(thread_id, prompt, context_thread_ids=clean_ctx)
                 run.subscribers.add(queue)
                 attached_run = run
                 await websocket.send_json(run._initial_event)

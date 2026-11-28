@@ -1,6 +1,7 @@
 import { Menu, MessageSquarePlus, PanelLeftOpen } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import { api, wsUrl } from './api/client'
+import { BrainView } from './components/BrainView'
 import { ChatView } from './components/ChatView'
 import { CommentModeLayer } from './components/CommentModeLayer'
 import { CommentsDrawer } from './components/CommentsDrawer'
@@ -416,6 +417,15 @@ export default function App() {
                 onSelectThread={setActiveThreadId}
                 onRefreshThreads={refreshThreads}
                 onAttachTerminalSession={attachSession}
+              />
+            )}
+            {activeTab === 'brain' && (
+              <BrainView
+                onOpenChatThread={(tid) => {
+                  setActiveThreadId(tid)
+                  setActiveTab('chat')
+                }}
+                onRefreshThreads={refreshThreads}
               />
             )}
             {activeTab === 'terminal' && (
