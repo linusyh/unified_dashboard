@@ -98,10 +98,10 @@ export const api = {
     ),
 
   terminalSessions: () => fetchJson<{ sessions: TmuxSession[] }>('/api/terminal/sessions'),
-  createTerminalSession: (name: string, command?: string, cwd?: string) =>
+  createTerminalSession: (name: string, command?: string, cwd?: string, harness?: string) =>
     fetchJson<{ session: TmuxSession }>('/api/terminal/sessions', {
       method: 'POST',
-      body: JSON.stringify({ name, command, cwd }),
+      body: JSON.stringify({ name, command, cwd, harness }),
     }),
   renameTerminalSession: (oldName: string, newName: string) =>
     fetchJson<{ ok: boolean; old_name: string; new_name: string; session: TmuxSession }>(

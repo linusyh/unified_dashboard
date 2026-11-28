@@ -57,7 +57,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from app.services.tmux_pty import _clean_shell_env, _run_tmux
+from app.services.tmux_pty import _clean_shell_env, _run_tmux, resolve_thread_tmux_name
 
 from .base import (
     EngineCapabilities,
@@ -336,6 +336,18 @@ def load_claude_history(session_id: str, claude_home: Path | None = None) -> lis
         ts = _parse_ts(rec.get("timestamp"), base_ts + idx * 0.001)
         msg = rec.get("message") or {}
         content = msg.get("content")
+        if rtype == "attachment":
+            # A message the user queued while the TUI was busy, absorbed mid-turn.
+            att = rec.get("attachment") or {}
+            prompt = str(att.get("prompt") or "").strip()
+            if (
+                att.get("type") == "queued_command"
+                and att.get("commandMode", "prompt") == "prompt"
+                and prompt
+                and not prompt.startswith(_NON_PROMPT_PREFIXES)
+            ):
+                messages.append(_message("user", prompt, ts))
+            continue
         if rtype == "user":
             texts: list[str] = []
             if isinstance(content, str):
@@ -1070,11 +1082,13 @@ class ClaudeEngine(SessionEngine):
         ]
         if not writers:
             return
-        managed_name = self.managed_tmux_name(session.thread_id)
+        default_name = self.managed_tmux_name(session.thread_id)
+        # Follow the thread's `@aod_thread`-tagged session even if the user renamed it.
+        managed_name = await resolve_thread_tmux_name(session.thread_id, default_name)
         pane_pid = await self._tmux_pane_pid(managed_name)
         managed: list[SessionWriter] = []
         for w in writers:
-            if w.tmux == managed_name or (pane_pid is not None and _is_descendant(w.pid, pane_pid)):
+            if w.tmux in (managed_name, default_name) or (pane_pid is not None and _is_descendant(w.pid, pane_pid)):
                 managed.append(w)
             else:
                 raise ClaudeWriterConflict(

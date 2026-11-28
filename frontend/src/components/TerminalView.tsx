@@ -6,6 +6,7 @@ import {
   Copy,
   FileText,
   Maximize2,
+  MessageSquare,
   Minimize2,
   Pencil,
   Plus,
@@ -17,7 +18,22 @@ import {
 import { useEffect, useRef, useState } from 'react'
 import { api, wsUrl } from '../api/client'
 import type { AccentColor, TmuxSession } from '../types/api'
-import { SessionGroupsPicker, SessionGroupsSidebar } from './TerminalSessionGroups'
+import {
+  AGENT_GROUPS,
+  openInChatBlocker,
+  SessionGroupsPicker,
+  SessionGroupsSidebar,
+  sessionGroupOf,
+} from './TerminalSessionGroups'
+
+/** Preset session-name prefix -> harness tag (keeps the group after a rename). */
+const PRESET_HARNESS: Record<string, string> = {
+  shell: 'shell',
+  claude: 'claude',
+  codex: 'codex',
+  agy: 'antigravity',
+  opencode: 'opencode',
+}
 
 interface TerminalViewProps {
   sessions: TmuxSession[]
@@ -29,6 +45,8 @@ interface TerminalViewProps {
   initialSession?: string | null
   /** Called whenever the selected session changes. */
   onSessionChange?: (name: string | null) => void
+  /** Switch to Unified Chat with this thread selected ("Open in Unified Chat" on agent sessions). */
+  onOpenThread?: (threadId: string) => void
 }
 
 const LAST_SESSION_KEY = 'aod-terminal-last-session'
@@ -101,6 +119,7 @@ export function TerminalView({
   accentColor,
   initialSession,
   onSessionChange,
+  onOpenThread,
 }: TerminalViewProps) {
   const containerRef = useRef<HTMLDivElement | null>(null)
   const termRef = useRef<XTerm | null>(null)
@@ -235,7 +254,8 @@ export function TerminalView({
     const suffix = Math.random().toString(36).slice(2, 6)
     const name = `${prefix}-${suffix}`
     try {
-      await api.createTerminalSession(name, command)
+      // Tag the session with its harness so it keeps its group if renamed later.
+      await api.createTerminalSession(name, command, undefined, PRESET_HARNESS[prefix])
       await onRefreshSessions()
       onSelectSession(name)
     } catch (err) {
@@ -261,6 +281,33 @@ export function TerminalView({
       setCreating(false)
     }
   }
+
+  const [openingChat, setOpeningChat] = useState(false)
+  const openInChat = async (session: TmuxSession) => {
+    if (!onOpenThread || openInChatBlocker(session)) return
+    setError(null)
+    if (session.thread_id) {
+      onOpenThread(session.thread_id)
+      return
+    }
+    setOpeningChat(true)
+    try {
+      // A CLI session with no dashboard thread yet: adopt it into Unified Chat first.
+      const res = await api.adoptNativeSession({
+        harness_id: sessionGroupOf(session),
+        provider_session_id: session.provider_session_id as string,
+        workspace_path: session.current_path || undefined,
+      })
+      onOpenThread(res.thread.id)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setOpeningChat(false)
+    }
+  }
+  const activeSessionInfo = activeSession ? sessions.find((s) => s.name === activeSession) : undefined
+  const activeIsAgent = !!activeSessionInfo && AGENT_GROUPS.has(sessionGroupOf(activeSessionInfo))
+  const activeChatBlocker = activeSessionInfo ? openInChatBlocker(activeSessionInfo) : null
 
   const killSession = async (name: string) => {
     setError(null)
@@ -568,6 +615,7 @@ export function TerminalView({
           onKillSession={killSession}
           onNewShell={() => createPreset('shell')}
           creating={creating}
+          onOpenInChat={onOpenThread ? openInChat : undefined}
         />
 
         {/* Terminal Viewport (always dark surface even in light mode) */}
@@ -637,6 +685,19 @@ export function TerminalView({
                   <Check className="h-3 w-3" />
                   {copyToast}
                 </span>
+              )}
+              {onOpenThread && activeIsAgent && activeSessionInfo && (
+                <button
+                  onClick={() => openInChat(activeSessionInfo)}
+                  disabled={!!activeChatBlocker || openingChat}
+                  data-testid="open-in-chat-header"
+                  className="inline-flex items-center gap-1 rounded bg-[#1a1a20] hover:bg-[#292932] px-2 py-0.5 text-[11px] text-[#e5e5ea] transition-colors disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-[#1a1a20]"
+                  title={activeChatBlocker ?? 'Open this session in Unified Chat'}
+                  aria-label="Open in Unified Chat"
+                >
+                  <MessageSquare className="h-3 w-3 text-cyan-400" />
+                  <span className="hidden md:inline">{openingChat ? 'Opening…' : 'Open in Unified Chat'}</span>
+                </button>
               )}
               {activeSession && (
                 <>

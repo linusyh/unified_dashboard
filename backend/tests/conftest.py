@@ -9,6 +9,7 @@ and marks the user's *live* streaming turns as "Interrupted by server restart".
 from __future__ import annotations
 
 import os
+import shutil
 import tempfile
 from pathlib import Path
 
@@ -22,6 +23,10 @@ SANDBOX_HOME = _SANDBOX / "home"
 SANDBOX_HOME.mkdir(parents=True, exist_ok=True)
 
 LIVE = os.environ.get("AOD_LIVE_TESTS") == "1"
+
+
+def pytest_unconfigure(config: pytest.Config) -> None:
+    shutil.rmtree(_SANDBOX, ignore_errors=True)
 
 
 def pytest_configure(config: pytest.Config) -> None:

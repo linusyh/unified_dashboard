@@ -1,7 +1,8 @@
 """OpenCode engine tests.
 
 Unit tests drive the engine against a scripted fake of the `opencode serve` HTTP API (and a
-tiny fake `opencode` binary for the server lifecycle). Tests marked `live` start a real
+tiny fake `opencode` binary, hosted in a throwaway `aod-srvtest-*` systemd --user unit, for the
+detached server lifecycle and restart survival). Tests marked `live` start a real
 `opencode serve`, attach a real TUI in a throwaway tmux session, and cost model calls; run them
 with AOD_LIVE_TESTS=1. The model defaults to the local `gptoss/gpt-oss-20b` and can be
 overridden with AOD_OPENCODE_TEST_MODEL.
@@ -10,8 +11,10 @@ overridden with AOD_OPENCODE_TEST_MODEL.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -26,7 +29,7 @@ import pytest
 
 from app.engines import get_engine
 from app.engines.base import EngineSession
-from app.engines.opencode import ENGINE_CLASS, OpencodeEngine
+from app.engines.opencode import ENGINE_CLASS, OpencodeEngine, read_env_state, systemd_user_available
 
 SID = "ses_test1"
 WS = "/tmp/aod-engine-opencode/unit"
@@ -331,15 +334,40 @@ def test_list_native_sessions() -> None:
     assert [n.provider_session_id for n in everything] == ["ses_b", "ses_c", "ses_a"]
 
 
-def test_terminal_command_attaches_to_the_engine_server() -> None:
-    eng = OpencodeEngine()
+def test_terminal_command_uses_wrapper_and_keeps_password_off_the_command_line(tmp_path: Path) -> None:
+    eng = OpencodeEngine(state_dir=tmp_path / "run")
+    state = {
+        "AOD_OPENCODE_URL": "http://127.0.0.1:4242", "AOD_OPENCODE_PORT": "4242",
+        "AOD_OPENCODE_UNIT": "aod-srvtest-x", "AOD_OPENCODE_PID": "", "AOD_OPENCODE_BIN": str(tmp_path / "oc"),
+        "AOD_OPENCODE_STARTED_AT": "1", "OPENCODE_SERVER_USERNAME": "opencode",
+        "OPENCODE_SERVER_PASSWORD": "s3cret-pa$$'word",
+    }
+    eng._write_state(state)
+    assert (eng.state_path.stat().st_mode & 0o777) == 0o600
+    assert read_env_state(eng.state_path) == state  # sh-quoted roundtrip
+    eng._state = state
     cmd = eng.terminal_command(session(provider_session_id=SID))
-    assert cmd == (f"opencode attach {eng.base_url} --password {eng._password} --dir {WS} --session {SID}")
-    assert eng.base_url.startswith("http://127.0.0.1:")
+    script = eng.attach_script
+    assert cmd == shlex.join([str(script), "--dir", WS, "--session", SID])
+    assert "s3cret" not in cmd and "--password" not in cmd
+    assert (script.stat().st_mode & 0o777) == 0o700 and "s3cret" not in script.read_text()
     assert "--session" not in eng.terminal_command(session())
 
+    # The wrapper hands the URL as an argument and the password via the environment.
+    fake = tmp_path / "oc"
+    fake.write_text('#!/bin/sh\nprintf "%s|" "$@"; printf "PW=%s|USER=%s" "$OPENCODE_SERVER_PASSWORD" "$OPENCODE_SERVER_USERNAME"\n')
+    fake.chmod(0o755)
+    out = subprocess.run(shlex.split(cmd), capture_output=True, text=True, timeout=10, check=True).stdout
+    assert out == f"attach|http://127.0.0.1:4242|--dir|{WS}|--session|{SID}|PW=s3cret-pa$$'word|USER=opencode"
 
-# ----- server lifecycle (fake binary) ---------------------------------------------------
+
+# ----- server lifecycle: detached systemd --user unit (fake binary) ----------------------
+needs_systemd = pytest.mark.skipif(
+    not systemd_user_available()
+    or subprocess.run(["systemctl", "--user", "is-system-running"], capture_output=True).returncode not in (0, 1),
+    reason="needs a systemd --user manager",
+)
+
 FAKE_SERVER = textwrap.dedent(
     """
     import base64, json, os, sys, time
@@ -357,7 +385,7 @@ FAKE_SERVER = textwrap.dedent(
             if self.headers.get("Authorization") != AUTH:
                 self.send_response(401); self.end_headers(); return
             if self.path == "/global/health":
-                body = json.dumps({"healthy": True}).encode()
+                body = json.dumps({"healthy": True, "pid": os.getpid()}).encode()
                 self.send_response(200); self.send_header("content-length", str(len(body))); self.end_headers()
                 self.wfile.write(body); return
             if self.path == "/global/event":
@@ -374,44 +402,140 @@ FAKE_SERVER = textwrap.dedent(
 )
 
 
-def test_server_lifecycle_start_restart_shutdown(tmp_path: Path) -> None:
+@pytest.fixture
+def fake_oc(tmp_path: Path):
+    """Fake `opencode` binary (counts `serve` launches) + a unique aod-srvtest-* unit, stopped afterwards."""
     script = tmp_path / "fake_server.py"
     script.write_text(FAKE_SERVER)
+    counter = tmp_path / "serve-count"
     binary = tmp_path / "opencode"
-    binary.write_text(f"#!/bin/sh\nshift\nexec {sys.executable} {script} \"$@\"\n")
+    binary.write_text(f"#!/bin/sh\necho serve >> {counter}\nshift\nexec {sys.executable} {script} \"$@\"\n")
     binary.chmod(0o755)
+    unit = f"aod-srvtest-oc-{uuid.uuid4().hex[:8]}"
+    run_dir = tmp_path / "run"
+    yield binary, unit, run_dir, counter
+    subprocess.run(["systemctl", "--user", "stop", unit], capture_output=True, timeout=30)
+
+
+def _launches(counter: Path) -> int:
+    return len(counter.read_text().splitlines()) if counter.exists() else 0
+
+
+def _ancestors(pid: int) -> list[int]:
+    out = []
+    while pid > 1:
+        try:
+            stat = Path(f"/proc/{pid}/stat").read_text()
+        except OSError:
+            break
+        pid = int(stat.rsplit(")", 1)[1].split()[1])
+        out.append(pid)
+    return out
+
+
+def _unit_active(unit: str) -> bool:
+    return subprocess.run(["systemctl", "--user", "is-active", "--quiet", unit], timeout=10).returncode == 0
+
+
+@needs_systemd
+def test_server_is_detached_reused_and_stopped_only_explicitly(fake_oc: Any) -> None:
+    binary, unit, run_dir, counter = fake_oc
 
     async def go() -> None:
-        eng = OpencodeEngine(binary=str(binary))
+        eng = OpencodeEngine(binary=str(binary), unit_name=unit, state_dir=run_dir)
+        await eng.start()
+        state = read_env_state(eng.state_path)
+        assert state is not None and state["AOD_OPENCODE_UNIT"] == unit
+        assert (eng.state_path.stat().st_mode & 0o777) == 0o600
+        pid = int(state["AOD_OPENCODE_PID"])
+        assert os.getpid() not in _ancestors(pid)  # not our descendant: owned by systemd --user
+        await eng.start()  # idempotent
+        await eng.shutdown()  # disconnect only
+        assert _unit_active(unit) and _launches(counter) == 1
+
+        eng2 = OpencodeEngine(binary=str(binary), unit_name=unit, state_dir=run_dir)
+        await eng2.start()  # reconnects, no second server
+        assert _launches(counter) == 1 and eng2._state == state
+        assert (await eng2._http().get("/global/health")).json()["pid"] == pid
+
+        subprocess.run(["systemctl", "--user", "stop", unit], check=True, timeout=30)  # server dies
+        await eng2.start()  # -> a new healthy server is started
+        assert _launches(counter) == 2 and eng2._password != state["OPENCODE_SERVER_PASSWORD"]
+        assert _unit_active(unit)
+
+        assert await eng2.stop_server() is True
+        assert not _unit_active(unit) and not eng2.state_path.exists()
+
+    run(go(), timeout=60)
+
+
+SURVIVOR = textwrap.dedent(
+    """
+    import asyncio, sys
+    from pathlib import Path
+    from app.engines.opencode import OpencodeEngine
+
+    async def main():
+        eng = OpencodeEngine(binary=sys.argv[1], unit_name=sys.argv[2], state_dir=Path(sys.argv[3]))
+        await eng.start()
+        print("READY", flush=True)
+        await asyncio.sleep(3600)
+
+    asyncio.run(main())
+    """
+)
+
+
+@needs_systemd
+def test_server_survives_owning_process_being_killed(fake_oc: Any) -> None:
+    binary, unit, run_dir, counter = fake_oc
+    owner = subprocess.Popen(
+        [sys.executable, "-c", SURVIVOR, str(binary), unit, str(run_dir)],
+        cwd=str(Path(__file__).resolve().parents[1]), stdout=subprocess.PIPE, text=True,
+    )
+    try:
+        assert owner.stdout is not None and owner.stdout.readline().strip() == "READY"
+        state = read_env_state(run_dir / "opencode-server.env")
+        assert state is not None
+        pid = int(state["AOD_OPENCODE_PID"])
+        assert owner.pid not in _ancestors(pid)
+    finally:
+        owner.kill()  # SIGKILL: no shutdown hook runs at all
+        owner.wait(10)
+
+    async def go() -> None:
+        import httpx
+
+        auth = ("opencode", state["OPENCODE_SERVER_PASSWORD"])
+        async with httpx.AsyncClient(base_url=state["AOD_OPENCODE_URL"], auth=auth) as c:
+            res = await c.get("/global/health")
+        assert res.status_code == 200 and res.json()["pid"] == pid  # still the same healthy server
+
+        eng = OpencodeEngine(binary=str(binary), unit_name=unit, state_dir=run_dir)
         try:
             await eng.start()
-            first = eng._proc
-            assert first is not None and first.returncode is None
-            port = eng._port
-            await eng.start()  # idempotent
-            assert eng._proc is first
-            first.kill()  # server dies -> next start() respawns (same port when free)
-            await first.wait()
-            await eng.start()
-            assert eng._proc is not None and eng._proc is not first and eng._proc.returncode is None
-            assert eng._port == port
-            second = eng._proc
+            assert _launches(counter) == 1  # reconnected, no second server
+            assert (await eng._http().get("/global/health")).json()["pid"] == pid
         finally:
-            await eng.shutdown()
-        assert eng._proc is None and second.returncode is not None
+            await eng.stop_server()
 
     run(go(), timeout=30)
 
 
 # ----- live (real opencode) --------------------------------------------------------------
 LIVE_MODEL = os.environ.get("AOD_OPENCODE_TEST_MODEL", "gptoss/gpt-oss-20b")
-LIVE_ROOT = Path("/tmp/aod-engine-opencode")
+LIVE_ROOT = Path("/tmp")
 
 
 def _live_workspace() -> str:
-    ws = LIVE_ROOT / f"live-{uuid.uuid4().hex[:8]}"
+    ws = LIVE_ROOT / f"aod-srv-live-oc-{uuid.uuid4().hex[:8]}"
     ws.mkdir(parents=True, exist_ok=True)
     return str(ws)
+
+
+def _live_engine(ws: str) -> OpencodeEngine:
+    """Real opencode in its own aod-srvtest-* unit and state dir (never the dashboard's server)."""
+    return OpencodeEngine(unit_name=f"aod-srvtest-oc-{Path(ws).name[-8:]}", state_dir=Path(ws) / ".aod-run")
 
 
 async def _turn(eng: OpencodeEngine, sess: EngineSession, prompt: str, interrupt_after: int = 0) -> list[dict[str, Any]]:
@@ -431,18 +555,35 @@ async def _turn(eng: OpencodeEngine, sess: EngineSession, prompt: str, interrupt
 
 
 async def _cleanup(eng: OpencodeEngine, sid: str | None, ws: str) -> None:
-    """Delete the throwaway session so live runs don't clutter the user's session list."""
+    """Delete only the throwaway session we created, then stop our test server unit."""
     try:
         if sid:
-            await eng._request("DELETE", f"/session/{sid}", params={"directory": ws})
-    except Exception:
-        pass
+            res = subprocess.run(["opencode", "session", "delete", sid], cwd=ws, capture_output=True, timeout=60)
+            if res.returncode != 0:
+                with contextlib.suppress(Exception):
+                    await eng._request("DELETE", f"/session/{sid}", params={"directory": ws})
     finally:
-        await eng.shutdown()
+        await eng.stop_server()
 
 
 def _text(evs: list[dict[str, Any]]) -> str:
     return "".join(e["text"] for e in evs if e["type"] == "text_delta")
+
+
+def _pane(name: str) -> str:
+    return subprocess.run(["tmux", "capture-pane", "-p", "-S", "-200", "-t", name],
+                          capture_output=True, text=True, timeout=10).stdout
+
+
+async def _wait_pane(name: str, text: str, timeout: float = 60) -> str:
+    deadline = time.monotonic() + timeout
+    pane = ""
+    while time.monotonic() < deadline:
+        pane = _pane(name)
+        if text in pane:
+            return pane
+        await asyncio.sleep(0.5)
+    raise AssertionError(f"{text!r} not in TUI pane:\n{pane}")
 
 
 @pytest.mark.live
@@ -450,10 +591,10 @@ def _text(evs: list[dict[str, Any]]) -> str:
 def test_live_shared_terminal_roundtrip() -> None:
     """Engine turn with a TUI attached, then a TUI turn seen via history; one session, no fork."""
     ws = _live_workspace()
-    tmux_name = f"aod-test-opencode-{uuid.uuid4().hex[:6]}"
+    tmux_name = f"aod-srvtest-oc-tui-{uuid.uuid4().hex[:6]}"
 
     async def go() -> None:
-        eng = OpencodeEngine()
+        eng = _live_engine(ws)
         sess = EngineSession(thread_id="live", workspace=ws, model=LIVE_MODEL, permission_mode="auto")
         try:
             await eng.start()
@@ -463,15 +604,11 @@ def test_live_shared_terminal_roundtrip() -> None:
 
             subprocess.run(["tmux", "new-session", "-d", "-s", tmux_name, "-x", "160", "-y", "45", "-c", ws,
                             eng.terminal_command(sess)], check=True, timeout=10)
-            await asyncio.sleep(6)
-            pane = subprocess.run(["tmux", "capture-pane", "-p", "-t", tmux_name], capture_output=True, text=True, timeout=10).stdout
-            assert "Reply with exactly: OK" in pane, pane
+            await _wait_pane(tmux_name, "Reply with exactly: OK", 30)
 
             evs = await _turn(eng, sess, "Reply with exactly: SECOND")
             assert "SECOND" in _text(evs)
-            await asyncio.sleep(2)
-            pane = subprocess.run(["tmux", "capture-pane", "-p", "-t", tmux_name], capture_output=True, text=True, timeout=10).stdout
-            assert "Reply with exactly: SECOND" in pane, pane  # the attached TUI saw the dashboard turn live
+            await _wait_pane(tmux_name, "Reply with exactly: SECOND", 30)  # the TUI saw the dashboard turn live
 
             subprocess.run(["tmux", "send-keys", "-t", tmux_name, "-l", "Reply with exactly: FROMTUI"], check=True, timeout=10)
             await asyncio.sleep(0.5)
@@ -498,6 +635,98 @@ def test_live_shared_terminal_roundtrip() -> None:
     run(go(), timeout=400)
 
 
+LIVE_OWNER = textwrap.dedent(
+    """
+    import asyncio, json, sys
+    from pathlib import Path
+    from app.engines.base import EngineSession
+    from app.engines.opencode import OpencodeEngine
+
+    async def main():
+        ws, unit, run_dir, model, sid, prompt = sys.argv[1:7]
+        eng = OpencodeEngine(unit_name=unit, state_dir=Path(run_dir))
+        sess = EngineSession(thread_id="live", workspace=ws, model=model, provider_session_id=sid,
+                             permission_mode="auto")
+        async for e in eng.send_turn(sess, prompt):
+            print(json.dumps(e), flush=True)
+
+    asyncio.run(main())
+    """
+)
+
+
+@pytest.mark.live
+@pytest.mark.skipif(shutil.which("opencode") is None or shutil.which("tmux") is None, reason="needs opencode + tmux")
+def test_live_backend_restart_mid_turn_keeps_turn_and_tui() -> None:
+    """A dashboard process is SIGKILLed mid-turn: the turn finishes on the detached server, a new
+    engine reconnects to the same server (no second one), history shows the finished turn, and
+    the TUI attached in tmux keeps working throughout."""
+    ws = _live_workspace()
+    tmux_name = f"aod-srvtest-oc-tui-{uuid.uuid4().hex[:6]}"
+
+    async def go() -> None:
+        eng = _live_engine(ws)
+        sess = EngineSession(thread_id="live", workspace=ws, model=LIVE_MODEL, permission_mode="auto")
+        try:
+            await eng.start()
+            state = read_env_state(eng.state_path)
+            assert state is not None
+            evs = await _turn(eng, sess, "Reply with exactly: OK")
+            assert "OK" in _text(evs), evs
+            cmd = eng.terminal_command(sess)
+            subprocess.run(["tmux", "new-session", "-d", "-s", tmux_name, "-x", "160", "-y", "45", "-c", ws, cmd],
+                           check=True, timeout=10)
+            await _wait_pane(tmux_name, "Reply with exactly: OK", 30)
+            assert state["OPENCODE_SERVER_PASSWORD"] not in _pane(tmux_name) + cmd
+            await eng.shutdown()  # this "backend" is done; the next one owns the turn
+
+            # A separate dashboard process starts a long turn and is SIGKILLed mid-stream.
+            prompt = "Count from 1 to 150, one number per line, then write the word FINISHED on its own line."
+            owner = subprocess.Popen(
+                [sys.executable, "-c", LIVE_OWNER, ws, eng.unit_name, str(eng.run_dir), LIVE_MODEL,
+                 sess.provider_session_id, prompt],
+                cwd=str(Path(__file__).resolve().parents[1]), stdout=subprocess.PIPE, text=True,
+            )
+            try:
+                assert owner.stdout is not None
+                for line in owner.stdout:
+                    if json.loads(line)["type"] in ("text_delta", "reasoning_delta"):
+                        break
+                else:
+                    raise AssertionError("owner produced no output")
+            finally:
+                owner.kill()
+                owner.wait(10)
+
+            eng2 = _live_engine(ws)
+            try:
+                await eng2.start()
+                assert eng2._state == state  # reconnected to the same server, nothing restarted
+                assert read_env_state(eng2.state_path)["AOD_OPENCODE_PID"] == state["AOD_OPENCODE_PID"]
+                # The owner died mid-turn and the turn is still running on the server.
+                assert await eng2._session_status(sess.provider_session_id, ws) == "busy"
+                hist: list[dict[str, Any]] = []
+                for _ in range(180):
+                    hist = await eng2.load_history(sess.provider_session_id)
+                    if hist[-1]["role"] == "assistant" and hist[-1]["status"] == "complete":
+                        break
+                    await asyncio.sleep(1)
+                assert hist[-2] == {**hist[-2], "role": "user", "content": prompt}
+                assert hist[-1]["status"] == "complete" and "FINISHED" in hist[-1]["content"], hist[-1]
+                await _wait_pane(tmux_name, "FINISHED", 30)  # the TUI streamed the turn through the restart
+
+                evs = await _turn(eng2, sess, "Reply with exactly: AFTER")
+                assert "AFTER" in _text(evs), evs
+                await _wait_pane(tmux_name, "Reply with exactly: AFTER", 30)  # TUI still live
+            finally:
+                eng = eng2
+        finally:
+            subprocess.run(["tmux", "kill-session", "-t", tmux_name], capture_output=True, timeout=10)
+            await _cleanup(eng, sess.provider_session_id, ws)
+
+    run(go(), timeout=500)
+
+
 @pytest.mark.live
 @pytest.mark.skipif(shutil.which("opencode") is None, reason="needs opencode")
 def test_live_resume_session_created_outside_dashboard() -> None:
@@ -509,7 +738,7 @@ def test_live_resume_session_created_outside_dashboard() -> None:
     sid = next(json.loads(line)["sessionID"] for line in res.stdout.splitlines() if '"sessionID"' in line)
 
     async def go() -> None:
-        eng = OpencodeEngine()
+        eng = _live_engine(ws)
         try:
             listed = await eng.list_native_sessions(ws)
             assert [n.provider_session_id for n in listed] == [sid]

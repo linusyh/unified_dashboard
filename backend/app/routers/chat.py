@@ -21,6 +21,7 @@ from app.services.chat_store import chat_store
 from app.services.harness_svc import harness_registry
 from app.services.tmux_pty import (
     ensure_tmux_session,
+    find_thread_tmux_session,
     list_tmux_sessions,
     release_interactive_cli_in_tmux,
 )
@@ -60,6 +61,29 @@ _thread_subscribers: dict[str, set[asyncio.Queue[dict[str, Any]]]] = {}
 def _broadcast_to_thread(thread_id: str, event: dict[str, Any]) -> None:
     for q in list(_thread_subscribers.get(thread_id, ())):
         q.put_nowait(event)
+
+
+# Hosted-TUI engines (Claude/agy in tmux): the latest "waiting for you in the terminal" state
+# per thread (included in snapshots), and one history watcher task per subscribed thread.
+_awaiting: dict[str, dict[str, Any]] = {}
+_watchers: dict[str, asyncio.Task] = {}
+WATCH_INTERVAL_S = 1.5
+WATCH_PREVIEW_S = 2.0
+
+
+def _hosted(engine: SessionEngine | None) -> bool:
+    return bool(engine is not None and getattr(engine, "hosted_tmux", False))
+
+
+def _set_awaiting(thread_id: str, evt: dict[str, Any]) -> bool:
+    """Record an awaiting_terminal event; returns True if the state changed."""
+    if evt.get("active", True):
+        new = {"type": "awaiting_terminal", "active": True, "summary": str(evt.get("summary") or "")}
+        if _awaiting.get(thread_id) == new:
+            return False
+        _awaiting[thread_id] = new
+        return True
+    return _awaiting.pop(thread_id, None) is not None
 
 
 def _live_engine(thread: dict[str, Any]) -> SessionEngine | None:
@@ -132,6 +156,7 @@ def _overlay_active_run(thread: dict[str, Any]) -> dict[str, Any]:
                 m["status"] = "streaming"
         thread["status"] = "running"
         thread["pending_permissions"] = list(run.pending_permissions.values())
+    thread["awaiting_terminal"] = _awaiting.get(thread_id)
     return thread
 
 
@@ -184,12 +209,18 @@ _preparing_turns: set[str] = set()
 
 
 def _terminal_session_name(thread: dict[str, Any]) -> str:
+    """Default name of a thread's managed tmux session (it may have been renamed since)."""
     return f"{thread['harness_id']}-{thread['id'][:8]}"
 
 
+async def _thread_tmux_session_name(thread: dict[str, Any]) -> str | None:
+    """Current name of the thread's tmux session: tagged `@aod_thread` first, then the default name."""
+    found = await find_thread_tmux_session(thread["id"], _terminal_session_name(thread))
+    return found["name"] if found else None
+
+
 async def _terminal_session_exists(thread: dict[str, Any]) -> bool:
-    name = _terminal_session_name(thread)
-    return any(s["name"] == name for s in await list_tmux_sessions())
+    return await _thread_tmux_session_name(thread) is not None
 
 
 async def _reclaim_from_terminal(thread_id: str) -> bool:
@@ -207,8 +238,8 @@ async def _reclaim_from_terminal(thread_id: str) -> bool:
         # The engine knows its own writer model: shared engines no-op, owned engines make
         # sure no terminal writer is left (and raise if an unmanaged one can't be released).
         await engine.reclaim_from_terminal(_engine_session(thread))
-    elif await _terminal_session_exists(thread):
-        await release_interactive_cli_in_tmux(_terminal_session_name(thread), thread["harness_id"])
+    elif (tmux_name := await _thread_tmux_session_name(thread)) is not None:
+        await release_interactive_cli_in_tmux(tmux_name, thread["harness_id"], thread_id=thread["id"])
     else:
         return False
     if not thread.get("provider_session_id"):
@@ -480,6 +511,13 @@ def _start_background_turn(
                         }
                     )
 
+                elif etype in ("awaiting_terminal", "pane_preview", "queued"):
+                    # Hosted-TUI engines: the agent waits on the terminal, shows live pane
+                    # output, or queued the message behind a running turn.
+                    if etype == "awaiting_terminal":
+                        _set_awaiting(thread_id, evt)
+                    run.broadcast({**evt, "message_id": asst_msg["id"]})
+
                 elif etype == "cancelled":
                     was_cancelled = True
 
@@ -628,7 +666,14 @@ async def patch_thread(thread_id: str, req: UpdateThreadRequest) -> dict:
 async def delete_thread(thread_id: str) -> dict:
     run = _active_runs.pop(thread_id, None)
     if run:
-        await _cancel_run(run)
+        if _hosted(run.engine):
+            # A hosted TUI keeps running (and keeps its turn) when its thread is deleted; only
+            # stop-session ends it. Just stop following the turn here.
+            if run.task is not None:
+                run.task.cancel()
+        else:
+            await _cancel_run(run)
+    _awaiting.pop(thread_id, None)
     ok = chat_store.delete_thread(thread_id)
     if not ok:
         raise HTTPException(status_code=404, detail="Thread not found")
@@ -660,7 +705,25 @@ async def drop_to_terminal(thread_id: str) -> dict:
             detail="A chat turn is still running on this thread. Wait for it to finish or press Stop, then Drop to Terminal.",
         )
 
-    session_name = _terminal_session_name(thread)
+    session_name = await _thread_tmux_session_name(thread) or _terminal_session_name(thread)
+    if _hosted(engine):
+        # The TUI in tmux IS the session: start it if needed and show it — nothing is typed.
+        sess = _engine_session(thread)
+        try:
+            st = await engine.ensure_hosted(sess)  # type: ignore[union-attr]
+        except Exception as exc:
+            raise HTTPException(status_code=409, detail=f"Could not open the agent session: {exc}") from exc
+        _bind_session(thread, st.provider_session_id)
+        name = st.tmux_session or session_name
+        match = next((s for s in await list_tmux_sessions() if s["name"] == name), None)
+        return {
+            "session": match or {"name": name, "windows": 1, "attached": False, "created": 0,
+                                 "current_command": thread["harness_id"], "current_path": thread["workspace_path"]},
+            "command": None,
+            "shared_terminal": True,
+            "hosted": True,
+            "tmux_session_id": st.tmux_session_id,
+        }  # fmt: skip
     if engine is not None:
         sess = _engine_session(thread)
         try:
@@ -685,8 +748,121 @@ async def drop_to_terminal(thread_id: str) -> dict:
         cwd=thread["workspace_path"],
         command=cmd,
         send_if_idle_shell=True,
+        harness=thread["harness_id"],
+        thread_id=thread["id"],
     )
     return {"session": session, "command": cmd, "shared_terminal": shared}
+
+
+@router.post("/api/chat/threads/{thread_id}/stop-session")
+async def stop_hosted_session(thread_id: str) -> dict:
+    """Explicitly end a hosted agent TUI (SIGTERM to the TUI only). Its tmux session stays."""
+    thread = chat_store.get_thread(thread_id)
+    if thread is None:
+        raise HTTPException(status_code=404, detail="Thread not found")
+    engine = _live_engine(thread)
+    if not _hosted(engine):
+        raise HTTPException(status_code=400, detail="This thread has no hosted agent session.")
+    try:
+        stopped = await engine.stop_session(_engine_session(thread))  # type: ignore[union-attr]
+    except Exception as exc:
+        raise HTTPException(status_code=409, detail=f"Could not stop the session: {exc}") from exc
+    if _set_awaiting(thread_id, {"active": False}):
+        _broadcast_to_thread(thread_id, {"type": "awaiting_terminal", "active": False, "summary": ""})
+    return {"ok": True, "stopped": stopped}
+
+
+@router.get("/api/chat/hosted-status/{thread_id}")
+async def hosted_status(thread_id: str) -> dict:
+    thread = chat_store.get_thread(thread_id)
+    if thread is None:
+        raise HTTPException(status_code=404, detail="Thread not found")
+    engine = _live_engine(thread)
+    if not _hosted(engine):
+        return {"hosted": False}
+    st = await engine.hosted_status(_engine_session(thread))  # type: ignore[union-attr]
+    return {"hosted": True, "state": st.state, "tmux_session": st.tmux_session,
+            "tmux_session_id": st.tmux_session_id, "summary": st.summary}  # fmt: skip
+
+
+def _bind_session(thread: dict[str, Any], sid: str | None) -> None:
+    if sid and sid != thread.get("provider_session_id"):
+        thread["provider_session_id"] = sid
+        chat_store.update_thread(thread["id"], provider_session_id=sid)
+        _broadcast_to_thread(thread["id"], {"type": "session_bound", "provider_session_id": sid})
+
+
+def _history_fingerprint(msgs: list[dict[str, Any]]) -> list[tuple[Any, ...]]:
+    return [(m.get("role"), (m.get("content") or "").strip(), len(m.get("tool_events") or [])) for m in msgs]
+
+
+async def _watch_hosted_thread(thread_id: str) -> None:
+    """While a hosted thread has subscribers and no dashboard turn runs, follow the TUI:
+    turns typed in the terminal and background follow-ups land as `sync` frames, dialogs as
+    `awaiting_terminal`, busy output as `pane_preview`."""
+    last_sig: Any = None
+    last_preview = 0.0
+    last_preview_text = ""
+    me = asyncio.current_task()
+    try:
+        while _thread_subscribers.get(thread_id):
+            await asyncio.sleep(WATCH_INTERVAL_S)
+            if thread_id in _active_runs or thread_id in _preparing_turns:
+                last_sig = None  # re-check history once the dashboard turn is over
+                continue
+            thread = chat_store.get_thread(thread_id)
+            if thread is None:
+                break
+            engine = _live_engine(thread)
+            if not _hosted(engine):
+                continue
+            loop_now = asyncio.get_running_loop().time()
+            want_preview = loop_now - last_preview >= WATCH_PREVIEW_S
+            try:
+                st = await engine.hosted_status(_engine_session(thread), with_preview=want_preview)  # type: ignore[union-attr]
+            except Exception:
+                continue
+            if thread_id in _active_runs:
+                continue
+            _bind_session(thread, st.provider_session_id)
+            if st.state == "waiting":
+                evt = {"type": "awaiting_terminal", "active": True, "summary": st.summary}
+                if _set_awaiting(thread_id, evt):
+                    _broadcast_to_thread(thread_id, evt)
+            elif _set_awaiting(thread_id, {"active": False}):
+                _broadcast_to_thread(thread_id, {"type": "awaiting_terminal", "active": False, "summary": ""})
+            if st.state == "busy" and want_preview:
+                last_preview = loop_now
+                if st.preview and st.preview != last_preview_text:
+                    last_preview_text = st.preview
+                    _broadcast_to_thread(thread_id, {"type": "pane_preview", "text": st.preview})
+            sid = thread.get("provider_session_id")
+            if not sid or thread.get("forked_from_thread_id"):
+                continue
+            sig = engine.history_signature(sid)  # type: ignore[union-attr]
+            if sig is None or sig == last_sig:
+                continue
+            last_sig = sig
+            try:
+                native = await engine.load_history(sid)  # type: ignore[union-attr]
+            except Exception:
+                continue
+            if thread_id in _active_runs or not native:
+                continue
+            existing = thread.get("messages") or []
+            kept = [m for m in existing if m.get("status") != "error"]
+            if _history_fingerprint(native) != _history_fingerprint(existing) and len(native) >= len(kept):
+                thread["messages"] = chat_store.replace_messages(thread_id, native)
+                _broadcast_to_thread(thread_id, {"type": "sync", "thread": _overlay_active_run(thread)})
+    finally:
+        if _watchers.get(thread_id) is me:
+            _watchers.pop(thread_id, None)
+
+
+def _ensure_watcher(thread_id: str) -> None:
+    task = _watchers.get(thread_id)
+    if task is None or task.done():
+        _watchers[thread_id] = asyncio.create_task(_watch_hosted_thread(thread_id))
 
 
 @router.get("/api/chat/engines")
@@ -702,6 +878,7 @@ async def list_engines() -> dict:
                 "permission_prompts": caps.permission_prompts,
                 "token_streaming": caps.token_streaming,
                 "list_sessions": caps.list_sessions,
+                "hosted_tmux": _hosted(engine),
             }
     return {"engines": out}
 
@@ -816,6 +993,9 @@ async def chat_ws(websocket: WebSocket, thread_id: str) -> None:
             pass
 
     sender_task = asyncio.create_task(_sender())
+    current = chat_store.get_thread(thread_id)
+    if current is not None and _hosted(_live_engine(current)):
+        _ensure_watcher(thread_id)
 
     try:
         while True:

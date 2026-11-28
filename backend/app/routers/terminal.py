@@ -6,12 +6,13 @@ import json
 from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel
 
+from app.services.chat_store import chat_store
 from app.services.tmux_pty import (
     TmuxPtyBridge,
     capture_tmux_pane,
+    describe_tmux_sessions,
     ensure_tmux_session,
     kill_tmux_session,
-    list_tmux_sessions,
     rename_tmux_session,
 )
 
@@ -23,6 +24,9 @@ class CreateSessionRequest(BaseModel):
     name: str
     cwd: str | None = None
     command: str | None = None
+    # Tag the new session with its harness (claude|codex|opencode|antigravity|shell) so it keeps
+    # its group after a rename.
+    harness: str | None = None
 
 
 class RenameSessionRequest(BaseModel):
@@ -31,14 +35,20 @@ class RenameSessionRequest(BaseModel):
 
 @router.get("/api/terminal/sessions")
 async def get_sessions() -> dict:
-    sessions = await list_tmux_sessions()
+    sessions = await describe_tmux_sessions()
+    for s in sessions:
+        # Untagged agent session (e.g. renamed, or started by hand): match the running CLI's
+        # provider session to a chat thread.
+        if not s.get("thread_id") and s.get("provider_session_id") and s.get("harness"):
+            thread = chat_store.find_thread_by_session(s["harness"], s["provider_session_id"])
+            s["thread_id"] = thread["id"] if thread else None
     return {"sessions": sessions}
 
 
 @router.post("/api/terminal/sessions")
 async def create_session(req: CreateSessionRequest) -> dict:
     try:
-        session = await ensure_tmux_session(req.name, cwd=req.cwd, command=req.command)
+        session = await ensure_tmux_session(req.name, cwd=req.cwd, command=req.command, harness=req.harness)
         return {"session": session}
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

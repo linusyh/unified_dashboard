@@ -9,8 +9,8 @@ from .base import EngineCapabilities, EngineSession, NativeSession, PermissionDe
 _MODULES = {
     "opencode": "app.engines.opencode",
     "codex": "app.engines.codex",
-    "claude": "app.engines.claude",
-    "antigravity": "app.engines.antigravity",
+    "claude": "app.engines.claude_tmux",  # TUI-in-tmux (claude.py keeps parsing helpers)
+    "antigravity": "app.engines.antigravity_tmux",  # TUI-in-tmux
 }
 _instances: dict[str, SessionEngine] = {}
 

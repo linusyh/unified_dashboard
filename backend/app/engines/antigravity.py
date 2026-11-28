@@ -46,7 +46,7 @@ from typing import Any
 
 import psutil
 
-from app.services.tmux_pty import _clean_shell_env, _run_tmux
+from app.services.tmux_pty import _clean_shell_env, _run_tmux, resolve_thread_tmux_name
 from app.services.transcript_sync import _unwrap_agy_user_content
 
 from .base import (
@@ -891,7 +891,7 @@ class AntigravityEngine(SessionEngine):
         sid = session.provider_session_id
         if not sid:
             return
-        managed_name = f"{HARNESS_ID}-{session.thread_id[:8]}"
+        managed_name = await resolve_thread_tmux_name(session.thread_id, f"{HARNESS_ID}-{session.thread_id[:8]}")
         own = self.worker_pid(session.thread_id)
         writers = [p for p in self._find_writers(sid) if p != own]
         if not writers:

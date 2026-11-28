@@ -132,12 +132,17 @@ def fake_engine(monkeypatch, tmp_path):
     engine = FakeEngine()
     monkeypatch.setitem(engines_mod._instances, "claude", engine)
 
-    async def fake_tmux(name, cwd=None, command=None, send_if_idle_shell=False):
+    async def fake_tmux(name, cwd=None, command=None, send_if_idle_shell=False, harness=None, thread_id=None):
         engine.calls.append(f"tmux:{name}:{command}")
+        assert harness == "claude" and thread_id  # new sessions get the rename-proof tags
         return {"name": name, "current_command": "zsh"}
+
+    async def no_session(_thread):
+        return None
 
     monkeypatch.setattr(chat_router, "ensure_tmux_session", fake_tmux)
     monkeypatch.setattr(chat_router, "_terminal_session_exists", _async_false)
+    monkeypatch.setattr(chat_router, "_thread_tmux_session_name", no_session)
     yield engine
 
 
@@ -334,4 +339,5 @@ def test_engines_endpoint_reports_capabilities(fake_engine):
         "permission_prompts": True,
         "token_streaming": True,
         "list_sessions": True,
+        "hosted_tmux": False,
     }
