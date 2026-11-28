@@ -1,4 +1,4 @@
-import { Menu } from 'lucide-react'
+import { Menu, MessageSquarePlus } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import { api, wsUrl } from './api/client'
 import { ChatView } from './components/ChatView'
@@ -260,6 +260,7 @@ export default function App() {
   }
 
   const runningContainers = docker?.containers.filter((c) => c.status === 'running').length ?? 0
+  const openCommentCount = (activeCommentSet?.comments ?? []).filter((c) => c.status === 'open').length
 
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-slate-950 text-slate-100">
@@ -273,6 +274,14 @@ export default function App() {
         sessionCount={sessions.length}
         runningContainers={runningContainers}
         threadCount={threads.length}
+        commentMode={commentMode}
+        onToggleCommentMode={() => setCommentMode((v) => !v)}
+        showPins={showPins}
+        onTogglePins={() => setShowPins((v) => !v)}
+        commentsDrawerOpen={commentsDrawerOpen}
+        onToggleCommentsDrawer={() => setCommentsDrawerOpen((v) => !v)}
+        activeCommentSetName={activeCommentSet?.name ?? 'default'}
+        openCommentCount={openCommentCount}
       />
 
       <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
@@ -286,7 +295,25 @@ export default function App() {
             <Menu className="h-5 w-5" />
           </button>
           <span className="text-sm font-semibold text-slate-100">Agent Ops</span>
-          <span className={`h-2.5 w-2.5 rounded-full ${wsConnected ? 'bg-emerald-400' : 'bg-amber-400'}`} />
+          <div data-comment-ui="true" className="flex items-center gap-2">
+            <button
+              onClick={() => setCommentMode((v) => !v)}
+              className={`rounded-md p-1.5 ${
+                commentMode ? 'bg-cyan-400 text-slate-950' : 'text-slate-300 hover:bg-slate-800'
+              }`}
+              aria-label="Toggle Comment Mode"
+            >
+              <MessageSquarePlus className="h-4 w-4" />
+            </button>
+            <button
+              onClick={() => setCommentsDrawerOpen((v) => !v)}
+              className="rounded-full bg-slate-800 px-2 py-0.5 text-[11px] font-semibold tabular-nums text-cyan-300"
+              aria-label="Open Comments Drawer"
+            >
+              {openCommentCount}
+            </button>
+            <span className={`h-2.5 w-2.5 rounded-full ${wsConnected ? 'bg-emerald-400' : 'bg-amber-400'}`} />
+          </div>
         </header>
 
         <main className="flex-1 overflow-y-auto p-4 md:p-6">
@@ -350,9 +377,6 @@ export default function App() {
         enabled={commentMode}
         onToggleMode={() => setCommentMode((v) => !v)}
         showPins={showPins}
-        onTogglePins={() => setShowPins((v) => !v)}
-        drawerOpen={commentsDrawerOpen}
-        onToggleDrawer={() => setCommentsDrawerOpen((v) => !v)}
         activeTab={activeTab}
         activeSetName={activeCommentSet?.name ?? 'default'}
         comments={activeCommentSet?.comments ?? []}

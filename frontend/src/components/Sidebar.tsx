@@ -3,8 +3,11 @@ import {
   Bot,
   Box,
   Cpu,
+  Eye,
+  EyeOff,
   LayoutDashboard,
   MessageSquare,
+  MessageSquarePlus,
   ShieldCheck,
   Terminal,
   X,
@@ -21,6 +24,14 @@ interface SidebarProps {
   sessionCount: number
   runningContainers: number
   threadCount: number
+  commentMode: boolean
+  onToggleCommentMode: () => void
+  showPins: boolean
+  onTogglePins: () => void
+  commentsDrawerOpen: boolean
+  onToggleCommentsDrawer: () => void
+  activeCommentSetName: string
+  openCommentCount: number
 }
 
 const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: typeof LayoutDashboard; badgeKey?: 'sessions' | 'docker' | 'threads' }> = [
@@ -42,26 +53,86 @@ export function Sidebar({
   sessionCount,
   runningContainers,
   threadCount,
+  commentMode,
+  onToggleCommentMode,
+  showPins,
+  onTogglePins,
+  commentsDrawerOpen,
+  onToggleCommentsDrawer,
+  activeCommentSetName,
+  openCommentCount,
 }: SidebarProps) {
   const content = (
     <div className="flex h-full flex-col bg-slate-950 border-r border-slate-800/80 w-64">
-      <div className="flex items-center justify-between px-4 py-4 border-b border-slate-800/80">
-        <div className="flex items-center gap-2.5">
-          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-cyan-500/15 border border-cyan-500/30 text-cyan-400">
-            <Activity className="h-4 w-4" />
+      <div className="px-4 py-3.5 border-b border-slate-800/80 space-y-3">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-cyan-500/15 border border-cyan-500/30 text-cyan-400">
+              <Activity className="h-4 w-4" />
+            </div>
+            <div>
+              <div className="text-sm font-semibold tracking-tight text-slate-100">Agent Ops</div>
+              <div className="text-[11px] text-slate-400">CachyOS · Phase 2</div>
+            </div>
           </div>
-          <div>
-            <div className="text-sm font-semibold tracking-tight text-slate-100">Agent Ops</div>
-            <div className="text-[11px] text-slate-400">CachyOS · Phase 2</div>
-          </div>
+          <button
+            onClick={onCloseMobile}
+            className="md:hidden rounded-md p-1.5 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+            aria-label="Close navigation"
+          >
+            <X className="h-4 w-4" />
+          </button>
         </div>
-        <button
-          onClick={onCloseMobile}
-          className="md:hidden rounded-md p-1.5 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
-          aria-label="Close navigation"
+
+        {/* Integrated Comment Mode Controls */}
+        <div
+          data-comment-ui="true"
+          className="flex items-center gap-1.5 rounded-lg bg-slate-900/90 border border-slate-800 p-1"
         >
-          <X className="h-4 w-4" />
-        </button>
+          <button
+            onClick={onToggleCommentMode}
+            title="Toggle Comment Mode (Alt+C)"
+            className={`flex-1 inline-flex items-center justify-center gap-1.5 rounded-md px-2 py-1.5 text-[11px] font-medium transition-colors ${
+              commentMode
+                ? 'bg-cyan-400 text-slate-950 font-semibold'
+                : 'text-slate-200 hover:bg-slate-800'
+            }`}
+          >
+            <MessageSquarePlus className="h-3.5 w-3.5 shrink-0" />
+            <span>{commentMode ? 'Commenting' : 'Comment'}</span>
+          </button>
+
+          <button
+            onClick={onTogglePins}
+            title={showPins ? 'Hide DOM pins' : 'Show DOM pins'}
+            className={`rounded-md p-1.5 transition-colors ${
+              showPins || commentMode
+                ? 'text-cyan-300 bg-cyan-500/15'
+                : 'text-slate-400 hover:bg-slate-800 hover:text-slate-200'
+            }`}
+          >
+            {showPins || commentMode ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
+          </button>
+
+          <button
+            onClick={onToggleCommentsDrawer}
+            title={`Open comments drawer (${activeCommentSetName}.json)`}
+            className={`inline-flex items-center gap-1 rounded-md px-2 py-1.5 text-[11px] font-medium transition-colors ${
+              commentsDrawerOpen
+                ? 'bg-slate-700 text-white'
+                : 'bg-slate-800/80 text-slate-200 hover:bg-slate-700'
+            }`}
+          >
+            <span className="font-mono text-[10px] max-w-[54px] truncate">{activeCommentSetName}</span>
+            <span
+              className={`rounded-full px-1.5 py-0.2 text-[10px] font-bold tabular-nums ${
+                openCommentCount > 0 ? 'bg-cyan-400 text-slate-950' : 'bg-slate-700 text-slate-300'
+              }`}
+            >
+              {openCommentCount}
+            </span>
+          </button>
+        </div>
       </div>
 
       <nav className="flex-1 space-y-1 p-3 overflow-y-auto">

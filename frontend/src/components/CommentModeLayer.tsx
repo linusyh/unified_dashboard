@@ -1,4 +1,4 @@
-import { Eye, EyeOff, MessageSquareCode, MessageSquarePlus, Send, X } from 'lucide-react'
+import { MessageSquareCode, MessageSquarePlus, Send, X } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import type { NavTab, UiComment } from '../types/api'
 import {
@@ -13,9 +13,6 @@ interface CommentModeLayerProps {
   enabled: boolean
   onToggleMode: () => void
   showPins: boolean
-  onTogglePins: () => void
-  drawerOpen: boolean
-  onToggleDrawer: () => void
   activeTab: NavTab
   activeSetName: string
   comments: UiComment[]
@@ -35,9 +32,6 @@ export function CommentModeLayer({
   enabled,
   onToggleMode,
   showPins,
-  onTogglePins,
-  drawerOpen,
-  onToggleDrawer,
   activeTab,
   activeSetName,
   comments,
@@ -51,8 +45,6 @@ export function CommentModeLayer({
   const [saving, setSaving] = useState(false)
   const [pins, setPins] = useState<PinPosition[]>([])
   const [flashRect, setFlashRect] = useState<{ x: number; y: number; width: number; height: number } | null>(null)
-
-  const openCount = comments.filter((c) => c.status === 'open').length
 
   // Keyboard shortcuts: Alt+C toggles comment mode, Esc exits popover or mode
   useEffect(() => {
@@ -347,54 +339,6 @@ export function CommentModeLayer({
           </button>
         </div>
       )}
-
-      {/* Floating Comment Control Dock (Bottom-Right) */}
-      <div
-        data-comment-ui="true"
-        className="fixed bottom-4 right-4 z-[65] flex items-center gap-1.5 rounded-full bg-slate-900/95 border border-slate-700/90 p-1.5 shadow-xl shadow-black/60 backdrop-blur-sm"
-      >
-        <button
-          onClick={onToggleMode}
-          title="Toggle Comment Mode (Alt+C)"
-          className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium transition-colors ${
-            enabled
-              ? 'bg-cyan-400 text-slate-950 font-semibold'
-              : 'text-slate-200 hover:bg-slate-800'
-          }`}
-        >
-          <MessageSquarePlus className="h-3.5 w-3.5" />
-          <span className="hidden sm:inline">{enabled ? 'Commenting' : 'Comment Mode'}</span>
-        </button>
-
-        <button
-          onClick={onTogglePins}
-          title={showPins ? 'Hide DOM pins' : 'Show DOM pins'}
-          className={`rounded-full p-1.5 transition-colors ${
-            showPins || enabled ? 'text-cyan-300 bg-cyan-500/15' : 'text-slate-400 hover:bg-slate-800 hover:text-slate-200'
-          }`}
-        >
-          {showPins || enabled ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
-        </button>
-
-        <button
-          onClick={onToggleDrawer}
-          title="Open Comments Drawer"
-          className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium transition-colors ${
-            drawerOpen
-              ? 'bg-slate-700 text-white'
-              : 'bg-slate-800/90 text-slate-200 hover:bg-slate-700'
-          }`}
-        >
-          <span className="font-mono text-[11px] max-w-[100px] truncate">{activeSetName}</span>
-          <span
-            className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold tabular-nums ${
-              openCount > 0 ? 'bg-cyan-400 text-slate-950' : 'bg-slate-700 text-slate-300'
-            }`}
-          >
-            {openCount}
-          </span>
-        </button>
-      </div>
     </>
   )
 }
