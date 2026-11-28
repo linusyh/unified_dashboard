@@ -55,6 +55,7 @@ async def _run_tmux(
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             env=_clean_shell_env(),
+            close_fds=True,
         )
         stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
         return (
@@ -73,6 +74,7 @@ async def _run_tmux(
         stderr=asyncio.subprocess.DEVNULL,
         env=_clean_shell_env(),
         start_new_session=True,
+        close_fds=True,
     )
     code = await asyncio.wait_for(proc.wait(), timeout=timeout)
     return code, "", ""
@@ -184,6 +186,7 @@ class TmuxPtyBridge:
                 stderr=slave_fd,
                 env=_clean_shell_env(),
                 start_new_session=True,
+                close_fds=True,
             )
         finally:
             os.close(slave_fd)

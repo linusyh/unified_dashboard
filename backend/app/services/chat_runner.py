@@ -78,6 +78,7 @@ async def stream_claude_turn(
         stderr=asyncio.subprocess.PIPE,
         env=env,
         limit=1024 * 1024 * 4,
+        close_fds=True,
     )
     handle.proc = proc
     assert proc.stdout is not None and proc.stderr is not None
@@ -220,6 +221,7 @@ async def stream_codex_turn(
         stderr=asyncio.subprocess.PIPE,
         env=env,
         limit=1024 * 1024 * 4,
+        close_fds=True,
     )
     handle.proc = proc
     assert proc.stdout is not None and proc.stderr is not None
