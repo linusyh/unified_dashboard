@@ -11,7 +11,7 @@ fi
 
 trap 'kill 0' EXIT
 
-(cd "${ROOT_DIR}/backend" && uv run uvicorn app.main:app --host 127.0.0.1 --port "${BACKEND_PORT}" --loop asyncio --reload --timeout-graceful-shutdown 2) &
+(cd "${ROOT_DIR}/backend" && uv run uvicorn app.main:app --host 127.0.0.1 --port "${BACKEND_PORT}" --loop asyncio --reload --reload-dir app --timeout-graceful-shutdown 2) &
 (cd "${ROOT_DIR}/frontend" && VITE_BACKEND_PORT="${BACKEND_PORT}" npm run dev) &
 
 wait

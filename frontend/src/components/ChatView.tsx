@@ -53,6 +53,7 @@ import {
   type PermissionCardState,
   ResumeSessionPicker,
 } from './LiveEngineParts'
+import { AgentEnvelopeView, AgentInboxButton, parseAgentEnvelope } from './AgentMessaging'
 import { MarkdownMessage } from './MarkdownMessage'
 import { HarnessIcon } from './HarnessIcon'
 
@@ -200,12 +201,16 @@ function MessageContent({
   content,
   role,
   streaming,
+  onOpenThread,
 }: {
   content: string
   role: 'user' | 'assistant'
   streaming: boolean
+  onOpenThread?: (threadId: string) => void
 }) {
   if (role === 'user') {
+    const envelope = parseAgentEnvelope(content)
+    if (envelope) return <AgentEnvelopeView envelope={envelope} onOpenThread={onOpenThread} />
     return <div className="text-sm leading-relaxed text-slate-100 whitespace-pre-wrap break-words">{content}</div>
   }
   return <MarkdownMessage content={content} streaming={streaming} />
@@ -237,6 +242,7 @@ export const ChatView = memo(function ChatView({
   const [handoffMode, setHandoffMode] = useState<'shared' | 'owned' | null>(null)
 
   const [thread, setThread] = useState<ChatThread | null>(null)
+  const [agentMsgTick, setAgentMsgTick] = useState(0)
   const [messages, setMessages] = useState<ChatMessage[]>([])
   const [prompt, setPrompt] = useState('')
   const [running, setRunning] = useState(false)
@@ -461,6 +467,8 @@ export const ChatView = memo(function ChatView({
           if (firstSync) {
             requestAnimationFrame(() => endRef.current?.scrollIntoView({ behavior: 'auto' }))
           }
+        } else if (data.type === 'agent_message') {
+          setAgentMsgTick((n) => n + 1)
         } else if (data.type === 'turn_started') {
           setRunning(true)
           // A chat send reclaims an owned session from the terminal.
@@ -1316,6 +1324,17 @@ export const ChatView = memo(function ChatView({
                   size="xs"
                 />
               )}
+              <AgentInboxButton
+                thread={thread}
+                refreshKey={agentMsgTick}
+                className={HEADER_BTN}
+                onThreadChange={(t) => {
+                  setThread((prev) => (prev ? { ...prev, accept_agent_messages: t.accept_agent_messages } : prev))
+                  void onRefreshThreads()
+                }}
+                onOpenThread={openThread}
+                threadTitle={(id) => threads.find((t) => t.id === id)?.title}
+              />
               <button
                 onClick={() => handleToggleArchive(thread)}
                 className={HEADER_BTN}
@@ -1514,7 +1533,7 @@ export const ChatView = memo(function ChatView({
                             : ''
                         }
                       >
-                        <MessageContent content={m.content} role={m.role} streaming={m.status === 'streaming'} />
+                        <MessageContent content={m.content} role={m.role} streaming={m.status === 'streaming'} onOpenThread={openThread} />
                       </div>
                       {m.status !== 'streaming' && (
                         <div

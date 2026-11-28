@@ -312,7 +312,10 @@ def test_unsupported_server_requests_are_declined() -> None:
     server = FakeServer()
 
     def turn_start(p: dict[str, Any]) -> dict[str, Any]:
-        server.emit({"id": 3, "method": "mcpServer/elicitation/request", "params": {"threadId": TID, "turnId": TURN}})
+        # A form the dashboard can't render is still declined so the turn doesn't hang.
+        form = {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}
+        server.emit({"id": 3, "method": "mcpServer/elicitation/request",
+                     "params": {"threadId": TID, "turnId": TURN, "requestedSchema": form}})
         server.notify("turn/completed", threadId=TID, turn={"id": TURN, "status": "completed", "items": []})
         return {"turn": {"id": TURN}}
 
@@ -321,6 +324,36 @@ def test_unsupported_server_requests_are_declined() -> None:
     engine = make_engine(server)
     run(collect(engine.send_turn(EngineSession(thread_id="t", workspace="/w", provider_session_id=TID), "x")))
     assert server.responses == [{"id": 3, "result": {"action": "decline", "content": None, "_meta": None}}]
+
+
+def test_mcp_tool_approval_elicitation_becomes_permission_card() -> None:
+    server = FakeServer()
+    server.handlers["thread/resume"] = lambda p: {"thread": thread_obj()}
+    server.handlers["turn/start"] = lambda p: (
+        server.emit({"id": 4, "method": "mcpServer/elicitation/request",
+                     "params": {"threadId": TID, "turnId": TURN, "serverName": "shared-brain",
+                                "message": "Allow send_agent_message?", "requestedSchema": {"type": "object", "properties": {}}}}),
+        {"turn": {"id": TURN}},
+    )[1]
+    server.on_response = lambda _msg: server.notify(
+        "turn/completed", threadId=TID, turn={"id": TURN, "status": "completed", "items": []}
+    )
+    engine = make_engine(server)
+    session = EngineSession(thread_id="t", workspace="/w", provider_session_id=TID)
+
+    async def scenario() -> list[dict[str, Any]]:
+        events: list[dict[str, Any]] = []
+        async for evt in engine.send_turn(session, "x"):
+            events.append(evt)
+            if evt["type"] == "permission_request":
+                assert evt["tool"] == "MCP · shared-brain" and "send_agent_message" in evt["summary"]
+                assert evt["options"] == ["allow_once", "deny"]
+                await engine.respond_permission(session, evt["request_id"], "allow_once")
+        return events
+
+    events = run(scenario())
+    assert [e["type"] for e in events][:2] == ["permission_request", "permission_resolved"]
+    assert {"id": 4, "result": {"action": "accept", "content": {}, "_meta": None}} in server.responses
 
 
 def test_interrupt_yields_cancelled() -> None:

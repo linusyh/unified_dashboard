@@ -13,6 +13,10 @@ class Settings(BaseSettings):
     comments_dir: Path = Path(__file__).resolve().parents[2] / ".comments"
     frontend_dist: Path = Path(__file__).resolve().parents[2] / "frontend" / "dist"
     telemetry_interval_sec: float = 2.0
+    # Install ~/.local/bin/shared-brain and harness skill links at startup. Sandboxed
+    # instances (tests, a second dev backend) set AOD_SEED_HOME=0 so they never repoint
+    # the user's real CLI at their own data dir.
+    seed_home: bool = True
 
     model_config = {"env_prefix": "AOD_"}
 

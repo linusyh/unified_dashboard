@@ -135,6 +135,7 @@ class UpdateThreadRequest(BaseModel):
     permission_mode: str | None = None
     archived: bool | None = None
     engine: str | None = None
+    accept_agent_messages: bool | None = None
 
 
 class ForkThreadRequest(BaseModel):
@@ -655,6 +656,8 @@ async def patch_thread(thread_id: str, req: UpdateThreadRequest) -> dict:
         if thread_id in _active_runs:
             raise HTTPException(status_code=409, detail="Can't switch engine while a turn is running.")
         kwargs["engine"] = req.engine
+    if "accept_agent_messages" in req.model_fields_set and req.accept_agent_messages is not None:
+        kwargs["accept_agent_messages"] = req.accept_agent_messages
 
     updated = chat_store.update_thread(thread_id, **kwargs)
     if updated is None:

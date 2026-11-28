@@ -640,7 +640,8 @@ class TmuxHostedEngine(SessionEngine):
         # The shell fallback keeps the pane (and any crash output) when the TUI exits.
         command = f'{shlex.join(argv)}; exec "${{SHELL:-/bin/sh}}"'
         env_args: list[str] = []
-        for k, v in self.launch_env().items():
+        # AOD_THREAD_ID lets `shared-brain send`/`whoami` inside the agent identify its thread.
+        for k, v in {**self.launch_env(), "AOD_THREAD_ID": session.thread_id}.items():
             env_args += ["-e", f"{k}={v}"]
         panes = await list_panes()
         pane = self._managed_pane(session, panes)

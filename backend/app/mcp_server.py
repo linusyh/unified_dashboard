@@ -119,6 +119,38 @@ TOOLS = [
             "required": ["title", "content"],
         },
     },
+    {
+        "name": "list_agents",
+        "description": "List other AI agent threads (Claude, Codex, OpenCode, Antigravity) on this machine that accept messages from agents, with their thread IDs and whether they are busy.",
+        "inputSchema": {"type": "object", "properties": {"include_closed": {"type": "boolean", "description": "Also list threads that don't accept agent messages"}}},
+    },
+    {
+        "name": "send_agent_message",
+        "description": "Send a message to another AI agent's thread. It is delivered as a new turn when that agent is idle; its answer to that turn is the reply. Use wait_seconds to block for the answer, or auto_reply to have the answer delivered back to you as a new turn.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "thread_id": {"type": "string", "description": "Target thread ID (from list_agents)"},
+                "message": {"type": "string", "description": "What to ask or tell the other agent; include all context it needs"},
+                "wait_seconds": {"type": "integer", "description": "Block up to this many seconds for the answer (0 = don't wait; max 600)"},
+                "auto_reply": {"type": "boolean", "description": "Deliver the answer back to your own thread as a new turn"},
+                "from_thread_id": {"type": "string", "description": "Your own thread ID, if known (otherwise detected)"},
+            },
+            "required": ["thread_id", "message"],
+        },
+    },
+    {
+        "name": "get_agent_reply",
+        "description": "Get the status and answer of an agent message you sent (optionally waiting for it).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "message_id": {"type": "string"},
+                "wait_seconds": {"type": "integer", "description": "Block up to this many seconds (max 600)"},
+            },
+            "required": ["message_id"],
+        },
+    },
 ]
 
 
@@ -212,6 +244,33 @@ def _execute_tool(name: str, args: dict[str, Any]) -> str:
             status="pending_review",
         )
         return json.dumps({"saved": True, "id": created["id"], "status": created["status"], "file_path": created["file_path"]})
+
+    if name == "list_agents":
+        from app.agent_client import request
+
+        q = "" if args.get("include_closed") else "?accepting_only=true"
+        return json.dumps(request("GET", "/api/agents" + q)["agents"], indent=2)
+
+    if name == "send_agent_message":
+        from app.agent_client import request, sender_hints
+
+        payload = {
+            "to_thread_id": str(args["thread_id"]),
+            "body": str(args["message"]),
+            "auto_reply": bool(args.get("auto_reply")),
+            **sender_hints(args.get("from_thread_id")),
+        }
+        data = request("POST", "/api/agents/messages", payload)
+        wait = max(0, min(int(args.get("wait_seconds") or 0), 600))
+        if wait:
+            data["message"] = request("GET", f"/api/agents/messages/{data['message']['id']}?wait={wait}", timeout=wait + 15)["message"]
+        return json.dumps(data, indent=2)
+
+    if name == "get_agent_reply":
+        from app.agent_client import request
+
+        wait = max(0, min(int(args.get("wait_seconds") or 0), 600))
+        return json.dumps(request("GET", f"/api/agents/messages/{args['message_id']}?wait={wait}", timeout=wait + 15)["message"], indent=2)
 
     raise ValueError(f"Unknown tool: {name}")
 

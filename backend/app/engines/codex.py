@@ -72,6 +72,14 @@ _APPROVAL_METHODS = {
 }
 
 
+def _is_confirmation(params: dict[str, Any]) -> bool:
+    """An elicitation that only asks yes/no (no form fields to fill in), e.g. an MCP tool approval."""
+    if params.get("mode") == "url" or params.get("url"):
+        return False
+    schema = params.get("requestedSchema") or params.get("requested_schema") or {}
+    return not (schema.get("properties") or schema.get("required"))
+
+
 class EngineUnavailable(RuntimeError):
     pass
 
@@ -253,7 +261,9 @@ def map_permission_mode(mode: str) -> tuple[str, str, dict[str, Any]]:
     """Dashboard permission mode -> (approvalPolicy, SandboxMode, SandboxPolicy).
 
     auto/acceptEdits use Codex's own "Auto" preset (workspace-write + on-request): the model
-    runs freely inside the workspace and asks — via permission_request — only to escalate."""
+    runs freely inside the workspace and asks — via permission_request — only to escalate.
+    Network is allowed inside the sandbox (package installs, local APIs such as the
+    dashboard's own `shared-brain send`)."""
     if mode == "plan":
         return "never", "read-only", {"type": "readOnly", "networkAccess": False}
     if mode == "bypass":
@@ -264,7 +274,7 @@ def map_permission_mode(mode: str) -> tuple[str, str, dict[str, Any]]:
         {
             "type": "workspaceWrite",
             "writableRoots": [],
-            "networkAccess": False,
+            "networkAccess": True,
             "excludeTmpdirEnvVar": False,
             "excludeSlashTmp": False,
         },
@@ -860,6 +870,15 @@ class CodexEngine(SessionEngine):
         method = msg.get("method") or ""
         params = msg.get("params") or {}
         rpc_id = msg["id"]
+        if method == "mcpServer/elicitation/request" and _is_confirmation(params):
+            # MCP tool-call approvals arrive as a form-less elicitation: show them as a normal
+            # permission card instead of silently declining.
+            request_id = f"{active.turn_id}:{rpc_id}"
+            active.pending[request_id] = _Pending(rpc_id=rpc_id, method=method, params=params)
+            server = params.get("serverName") or params.get("server_name") or "MCP"
+            text = params.get("message") or params.get("prompt") or "Allow this MCP tool call?"
+            return {"type": "permission_request", "request_id": request_id, "tool": f"MCP · {server}",
+                    "summary": _clip(text, 1000), "options": ["allow_once", "deny"]}
         if method not in _APPROVAL_METHODS:
             # The dashboard can't render these yet; decline so the turn doesn't hang.
             if method == "mcpServer/elicitation/request":
@@ -900,6 +919,10 @@ class CodexEngine(SessionEngine):
     @staticmethod
     def _decision_payload(pending: _Pending, decision: PermissionDecision) -> Any:
         m, p = pending.method, pending.params
+        if m == "mcpServer/elicitation/request":
+            if decision == "deny":
+                return {"action": "decline", "content": None, "_meta": None}
+            return {"action": "accept", "content": {}, "_meta": None}
         if m == "item/commandExecution/requestApproval":
             avail = p.get("availableDecisions")
             if decision == "allow_once":
