@@ -3,6 +3,7 @@ import { WebLinksAddon } from '@xterm/addon-web-links'
 import { Terminal as XTerm } from '@xterm/xterm'
 import {
   Check,
+  ChevronDown,
   Copy,
   FileText,
   Maximize2,
@@ -111,6 +112,19 @@ const MOBILE_KEYS: Array<{ label: string; seq: string }> = [
   { label: '→', seq: '\x1b[C' },
 ]
 
+// How many recently used sessions stay attached in the background.
+const TERMINAL_POOL_SIZE = 4
+
+interface PooledTerm {
+  name: string
+  host: HTMLDivElement
+  term: XTerm
+  fit: FitAddon
+  socket: WebSocket
+  status: 'connecting' | 'connected' | 'closed'
+  dispose: () => void
+}
+
 export function TerminalView({
   sessions,
   activeSession,
@@ -121,6 +135,8 @@ export function TerminalView({
   onSessionChange,
   onOpenThread,
 }: TerminalViewProps) {
+  const [sessionToolsOpen, setSessionToolsOpen] = useState<boolean | null>(null)
+  const showSessionTools = sessionToolsOpen ?? !activeSession
   const containerRef = useRef<HTMLDivElement | null>(null)
   const termRef = useRef<XTerm | null>(null)
   const fitRef = useRef<FitAddon | null>(null)
@@ -351,11 +367,28 @@ export function TerminalView({
     }
   }
 
-  useEffect(() => {
-    if (!restoreDone || !activeSession || !containerRef.current) {
-      setStatus('idle')
-      return
-    }
+  // Keep-alive pool: the last few sessions stay attached in hidden hosts, so
+  // switching back is instant (no reconnect, no tmux resize, no TUI repaint).
+  // Stored in a ref so the xterm handlers created earlier always call the
+  // latest helpers rather than the ones captured when the terminal was made.
+  const poolRef = useRef(new Map<string, PooledTerm>())
+  const activeNameRef = useRef<string | null>(null)
+  const keyActionsRef = useRef({ copyToClipboard, loadCaptureOverlay, joinWrapped })
+  keyActionsRef.current = { copyToClipboard, loadCaptureOverlay, joinWrapped }
+  const lastReconnectSeq = useRef(reconnectSeq)
+  const observedRef = useRef<{ el: HTMLDivElement; obs: ResizeObserver } | null>(null)
+
+  const disposePooled = (name: string) => {
+    const entry = poolRef.current.get(name)
+    if (!entry) return
+    poolRef.current.delete(name)
+    entry.dispose()
+  }
+
+  const createPooled = (name: string, container: HTMLDivElement): PooledTerm => {
+    const host = document.createElement('div')
+    host.className = 'absolute inset-0'
+    container.appendChild(host)
 
     const term = new XTerm({
       cursorBlink: true,
@@ -366,6 +399,7 @@ export function TerminalView({
       macOptionClickForcesSelection: true,
       rightClickSelectsWord: true,
     })
+    const isActive = () => activeNameRef.current === name && poolRef.current.get(name) === entry
 
     // Support native OSC 52 clipboard passthrough from tmux / TUIs (claude, codex, opencode, nvim)
     const osc52Disp = term.parser.registerOscHandler(52, (data) => {
@@ -376,9 +410,7 @@ export function TerminalView({
       try {
         const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))
         const decoded = new TextDecoder().decode(bytes)
-        if (decoded) {
-          copyToClipboard(decoded, 'Copied via OSC 52')
-        }
+        if (decoded && isActive()) keyActionsRef.current.copyToClipboard(decoded, 'Copied via OSC 52')
       } catch {
         // ignore invalid base64
       }
@@ -394,7 +426,7 @@ export function TerminalView({
         const sel = term.getSelection()
         if (sel) {
           ev.preventDefault()
-          copyToClipboard(sel, `Copied ${sel.length} chars`)
+          keyActionsRef.current.copyToClipboard(sel, `Copied ${sel.length} chars`)
           return false
         }
       }
@@ -404,7 +436,7 @@ export function TerminalView({
           const next = !open
           if (next) {
             setCaptureQuery('')
-            loadCaptureOverlay(joinWrapped)
+            keyActionsRef.current.loadCaptureOverlay(keyActionsRef.current.joinWrapped)
           }
           return next
         })
@@ -414,38 +446,65 @@ export function TerminalView({
     })
 
     const selDisp = term.onSelectionChange(() => {
-      setSelectionText(term.getSelection() || '')
+      if (isActive()) setSelectionText(term.getSelection() || '')
     })
 
-    const fitAddon = new FitAddon()
-    fitRef.current = fitAddon
-    term.loadAddon(fitAddon)
+    const fit = new FitAddon()
+    term.loadAddon(fit)
     term.loadAddon(new WebLinksAddon())
-    term.open(containerRef.current)
-    fitAddon.fit()
-    term.focus()
-    termRef.current = term
-    setSelectionText('')
-    setSelectModeOpen(false)
-
-    setStatus('connecting')
-    const socket = new WebSocket(
-      wsUrl(`/ws/terminal/${encodeURIComponent(activeSession)}?rows=${term.rows}&cols=${term.cols}`),
-    )
-    wsRef.current = socket
-
-    socket.onopen = () => {
-      setStatus('connected')
-      fitAddon.fit()
-      socket.send(JSON.stringify({ type: 'resize', rows: term.rows, cols: term.cols }))
+    term.open(host)
+    try {
+      fit.fit()
+    } catch {
+      // host may not be laid out yet
     }
 
+    const socket = new WebSocket(
+      wsUrl(`/ws/terminal/${encodeURIComponent(name)}?rows=${term.rows}&cols=${term.cols}`),
+    )
+    let disposed = false
+    const entry: PooledTerm = {
+      name,
+      host,
+      term,
+      fit,
+      socket,
+      status: 'connecting',
+      dispose: () => {
+        if (disposed) return
+        disposed = true
+        // Detach handlers first: a closing socket must never touch a newer
+        // terminal's status or write into a disposed xterm.
+        socket.onopen = socket.onmessage = socket.onclose = null
+        socket.close()
+        osc52Disp.dispose()
+        selDisp.dispose()
+        dataDisp.dispose()
+        term.dispose()
+        host.remove()
+      },
+    }
+    const setEntryStatus = (s: PooledTerm['status']) => {
+      entry.status = s
+      if (isActive()) setStatus(s)
+    }
+
+    socket.onopen = () => {
+      setEntryStatus('connected')
+      if (isActive()) {
+        try {
+          fit.fit()
+        } catch {
+          // ignore
+        }
+      }
+      socket.send(JSON.stringify({ type: 'resize', rows: term.rows, cols: term.cols }))
+    }
     socket.onmessage = (evt) => {
       term.write(String(evt.data))
     }
-
     socket.onclose = () => {
-      setStatus('closed')
+      setEntryStatus('closed')
       term.write('\r\n\x1b[33m[disconnected — tmux session remains alive on host]\x1b[0m\r\n')
     }
 
@@ -455,42 +514,100 @@ export function TerminalView({
       }
     })
 
-    const resizeObs = new ResizeObserver(() => {
-      try {
-        fitAddon.fit()
-        if (socket.readyState === WebSocket.OPEN) {
-          socket.send(JSON.stringify({ type: 'resize', rows: term.rows, cols: term.cols }))
-        }
-      } catch {
-        // ignore resize race on unmount
-      }
-    })
-    resizeObs.observe(containerRef.current)
+    return entry
+  }
 
-    const fitTimer = window.setTimeout(() => {
-      try {
-        fitAddon.fit()
-        if (socket.readyState === WebSocket.OPEN) {
-          socket.send(JSON.stringify({ type: 'resize', rows: term.rows, cols: term.cols }))
-        }
-      } catch {
-        // ignore
+  const fitActive = () => {
+    const entry = activeNameRef.current ? poolRef.current.get(activeNameRef.current) : undefined
+    if (!entry) return
+    try {
+      const { rows, cols } = entry.term
+      entry.fit.fit()
+      if (entry.socket.readyState === WebSocket.OPEN && (rows !== entry.term.rows || cols !== entry.term.cols)) {
+        entry.socket.send(JSON.stringify({ type: 'resize', rows: entry.term.rows, cols: entry.term.cols }))
       }
-    }, 120)
+    } catch {
+      // ignore resize race on unmount
+    }
+  }
 
+  useEffect(() => {
+    const container = containerRef.current
+    if (!restoreDone || !activeSession || !container) {
+      activeNameRef.current = null
+      setStatus('idle')
+      return
+    }
+
+    // Reconnect button: rebuild only the active terminal.
+    if (lastReconnectSeq.current !== reconnectSeq) {
+      lastReconnectSeq.current = reconnectSeq
+      disposePooled(activeSession)
+    }
+
+    activeNameRef.current = activeSession
+    let entry = poolRef.current.get(activeSession)
+    if (entry) {
+      // Refresh LRU order; re-home the host if the container was re-mounted.
+      poolRef.current.delete(activeSession)
+      poolRef.current.set(activeSession, entry)
+      if (entry.host.parentElement !== container) container.appendChild(entry.host)
+    } else {
+      entry = createPooled(activeSession, container)
+      poolRef.current.set(activeSession, entry)
+    }
+    for (const [name, other] of poolRef.current) other.host.style.display = name === activeSession ? '' : 'none'
+
+    // Evict least-recently-used terminals beyond the pool size.
+    while (poolRef.current.size > TERMINAL_POOL_SIZE) {
+      const oldest = poolRef.current.keys().next().value as string
+      if (oldest === activeSession) break
+      disposePooled(oldest)
+    }
+
+    // One observer for the shared container; only the visible terminal is fitted.
+    if (observedRef.current?.el !== container) {
+      observedRef.current?.obs.disconnect()
+      const obs = new ResizeObserver(() => fitActive())
+      obs.observe(container)
+      observedRef.current = { el: container, obs }
+    }
+
+    termRef.current = entry.term
+    fitRef.current = entry.fit
+    wsRef.current = entry.socket
+    setStatus(entry.status)
+    setSelectionText(entry.term.getSelection() || '')
+    setSelectModeOpen(false)
+    fitActive()
+    if (!window.matchMedia('(pointer: coarse)').matches) entry.term.focus()
+    const fitTimer = window.setTimeout(fitActive, 120)
+    return () => window.clearTimeout(fitTimer)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeSession, reconnectSeq, restoreDone])
+
+  // Drop pooled terminals whose tmux session is gone (killed or renamed).
+  useEffect(() => {
+    if (sessions.length === 0) return
+    for (const name of [...poolRef.current.keys()]) {
+      if (!sessions.some((s) => s.name === name)) disposePooled(name)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessions])
+
+  // Tear everything down when the Terminal view unmounts.
+  useEffect(() => {
+    const pool = poolRef.current
     return () => {
-      window.clearTimeout(fitTimer)
-      resizeObs.disconnect()
-      osc52Disp.dispose()
-      selDisp.dispose()
-      dataDisp.dispose()
-      socket.close()
-      term.dispose()
+      for (const entry of pool.values()) entry.dispose()
+      pool.clear()
+      observedRef.current?.obs.disconnect()
+      observedRef.current = null
       wsRef.current = null
       termRef.current = null
       fitRef.current = null
     }
-  }, [activeSession, reconnectSeq, restoreDone])
+  }, [])
 
   // Refit terminal immediately when entering/exiting fullscreen
   useEffect(() => {
@@ -500,7 +617,7 @@ export function TerminalView({
         if (termRef.current && wsRef.current?.readyState === WebSocket.OPEN) {
           wsRef.current.send(JSON.stringify({ type: 'resize', rows: termRef.current.rows, cols: termRef.current.cols }))
         }
-        termRef.current?.focus()
+        if (!window.matchMedia('(pointer: coarse)').matches) termRef.current?.focus()
       } catch {
         // ignore
       }
@@ -510,15 +627,25 @@ export function TerminalView({
 
   // Keep terminal dark even in light mode; live-update cursor accent color
   useEffect(() => {
-    if (termRef.current) {
-      termRef.current.options.theme = buildXtermTheme(accentColor)
-    }
+    for (const entry of poolRef.current.values()) entry.term.options.theme = buildXtermTheme(accentColor)
   }, [accentColor])
 
   return (
-    <div className="flex flex-col h-[calc(100vh-5.5rem)] md:h-[calc(100vh-3rem)] gap-3">
+    <div className="flex min-h-0 flex-1 flex-col gap-2 sm:gap-3">
+      <button
+        onClick={() => setSessionToolsOpen(!showSessionTools)}
+        aria-expanded={showSessionTools}
+        aria-controls="terminal-session-tools"
+        className="flex min-h-11 shrink-0 items-center justify-between rounded-lg border border-slate-800 bg-slate-900 px-3 text-sm text-slate-200 sm:hidden"
+      >
+        Session controls
+        <ChevronDown className={`size-4 ${showSessionTools ? 'rotate-180' : ''}`} />
+      </button>
       {/* Header & Quick Presets */}
-      <div className="flex flex-col gap-2 lg:flex-row lg:items-center lg:justify-between">
+      <div
+        id="terminal-session-tools"
+        className={`${showSessionTools ? 'flex' : 'hidden'} shrink-0 flex-col gap-2 sm:flex lg:flex-row lg:items-center lg:justify-between`}
+      >
         <div className="flex flex-wrap items-center gap-2">
           <button
             disabled={creating}
@@ -574,7 +701,7 @@ export function TerminalView({
             onChange={(e) => setNewName(e.target.value)}
             onKeyDown={(e) => e.key === 'Enter' && createCustom()}
             placeholder="Custom session name..."
-            className="w-44 rounded-lg bg-slate-900 border border-slate-800 px-2.5 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-500"
+            className="min-w-0 flex-1 rounded-lg bg-slate-900 border border-slate-800 px-2.5 py-1.5 text-base sm:w-44 sm:flex-none sm:text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-500"
           />
           <button
             onClick={createCustom}
@@ -606,7 +733,7 @@ export function TerminalView({
         onKillSession={killSession}
       />
 
-      <div className="flex flex-1 min-h-0 gap-3">
+      <div className="flex flex-1 min-h-48 gap-3">
         {/* Grouped session list (wide screens) */}
         <SessionGroupsSidebar
           sessions={sessions}
@@ -622,14 +749,14 @@ export function TerminalView({
         <div
           className={
             isFullscreen
-              ? 'fixed inset-0 z-[58] bg-[#050507] flex flex-col overflow-hidden'
+              ? 'fixed inset-x-0 top-0 h-[var(--dashboard-height,100dvh)] z-[58] bg-[#050507] flex flex-col overflow-hidden'
               : 'flex-1 min-w-0 min-h-0 rounded-xl bg-[#050507] border border-slate-800/90 flex flex-col overflow-hidden'
           }
         >
-          <div className="flex items-center justify-between gap-2 px-3 py-1.5 bg-[#0d0d10] border-b border-[#1a1a20] text-[11px] text-[#9b9ba8]">
-            <div className="flex items-center gap-2 min-w-0">
+          <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 px-2 py-1 sm:px-3 sm:py-1.5 bg-[#0d0d10] border-b border-[#1a1a20] text-[11px] text-[#9b9ba8]">
+            <div className="flex min-w-0 flex-1 basis-32 items-center gap-2">
               {activeSession && renaming ? (
-                <div className="flex items-center gap-1">
+                <div className="flex min-w-0 items-center gap-1">
                   <span className="font-mono text-[#71717e]">tmux:</span>
                   <input
                     autoFocus
@@ -643,7 +770,7 @@ export function TerminalView({
                         setRenaming(false)
                       }
                     }}
-                    className="w-40 rounded bg-[#050507] border border-cyan-500/60 px-2 py-0.5 text-[11px] font-mono text-[#f4f4f6] focus:outline-none"
+                    className="w-40 min-w-0 rounded bg-[#050507] border border-cyan-500/60 px-2 py-0.5 text-base sm:text-[11px] font-mono text-[#f4f4f6] focus:outline-none"
                   />
                   <button
                     onClick={commitRename}
@@ -679,7 +806,7 @@ export function TerminalView({
               )}
             </div>
 
-            <div className="flex items-center gap-1.5 shrink-0">
+            <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-1.5">
               {copyToast && (
                 <span className="inline-flex items-center gap-1 rounded bg-emerald-500/15 border border-emerald-500/35 px-2 py-0.5 text-[10px] font-medium text-emerald-300">
                   <Check className="h-3 w-3" />
@@ -760,7 +887,7 @@ export function TerminalView({
 
           {activeSession ? (
             <div className="relative flex-1 min-h-0 w-full overflow-hidden">
-              <div ref={containerRef} className="h-full w-full overflow-hidden" />
+              <div ref={containerRef} className="relative h-full w-full overflow-hidden" />
 
               {/* Floating quick-copy pill whenever user selects text directly (e.g. Option+drag) */}
               {!selectModeOpen && selectionText && (
@@ -892,12 +1019,12 @@ export function TerminalView({
 
           {/* Touch / Mobile Modifier Bar */}
           {activeSession && (
-            <div className="flex items-center gap-1.5 overflow-x-auto px-2.5 py-2 bg-slate-900/90 border-t border-slate-800">
+            <div className="flex shrink-0 items-center gap-1.5 overflow-x-auto overscroll-x-contain px-2.5 py-1 sm:py-2 bg-slate-900/90 border-t border-slate-800">
               {MOBILE_KEYS.map((k) => (
                 <button
                   key={k.label}
                   onClick={() => sendRaw(k.seq)}
-                  className="rounded-md bg-slate-800 hover:bg-slate-700 active:bg-cyan-500/30 border border-slate-700 px-2.5 py-1 text-[11px] font-mono text-slate-200 shrink-0"
+                  className="min-h-10 rounded-md bg-slate-800 hover:bg-slate-700 active:bg-cyan-500/30 border border-slate-700 px-2.5 py-1 text-[11px] font-mono text-slate-200 shrink-0 sm:min-h-0"
                 >
                   {k.label}
                 </button>

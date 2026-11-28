@@ -305,7 +305,7 @@ export function BrainView({ onOpenChatThread, onRefreshThreads }: BrainViewProps
           </p>
         </div>
 
-        <div className="inline-flex items-center rounded-lg bg-slate-900 border border-slate-800 p-0.5 text-xs self-start">
+        <div className="inline-flex max-w-full flex-wrap items-center rounded-lg bg-slate-900 border border-slate-800 p-0.5 text-xs self-start">
           {(
             [
               { id: 'memory', label: 'Memory Pool', icon: BookOpen, badge: pendingCount > 0 ? pendingCount : null },
@@ -319,7 +319,8 @@ export function BrainView({ onOpenChatThread, onRefreshThreads }: BrainViewProps
               <button
                 key={tab.id}
                 onClick={() => setSubTab(tab.id)}
-                className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 font-medium transition-colors ${
+                aria-pressed={active}
+                className={`inline-flex min-h-10 items-center gap-1.5 rounded-md px-2 py-1.5 font-medium transition-colors sm:min-h-0 sm:px-3 ${
                   active
                     ? 'bg-cyan-500/15 text-cyan-300 border border-cyan-500/30'
                     : 'text-slate-400 hover:text-slate-100 border border-transparent'

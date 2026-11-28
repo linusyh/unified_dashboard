@@ -84,9 +84,12 @@ export interface SessionGroup extends GroupMeta {
   sessions: TmuxSession[]
 }
 
-export function groupSessions(sessions: TmuxSession[]): SessionGroup[] {
+export function groupSessions(
+  sessions: TmuxSession[],
+  sort: (sessions: TmuxSession[]) => TmuxSession[] = sortByLastUsed,
+): SessionGroup[] {
   const buckets = new Map<SessionGroupId, TmuxSession[]>()
-  for (const s of sortByLastUsed(sessions)) {
+  for (const s of sort(sessions)) {
     const g = sessionGroupOf(s)
     const list = buckets.get(g)
     if (list) list.push(s)
@@ -247,8 +250,21 @@ export function SessionGroupsSidebar({
 }: SessionGroupsProps) {
   const mode = useSessionOrderMode()
   const now = useNow()
-  const groups = useMemo(() => groupSessions(sessions), [sessions])
-  const recent = useMemo(() => sortByLastUsed(sessions), [sessions])
+  // While the pointer is over the list, freeze the order: the 15s refresh re-sorts
+  // by activity, and a row must never move out from under a click.
+  const [frozenRank, setFrozenRank] = useState<Map<string, number> | null>(null)
+  const sorter = useMemo(() => {
+    if (!frozenRank) return sortByLastUsed
+    return (list: TmuxSession[]) =>
+      sortByLastUsed(list).sort(
+        (a, b) => (frozenRank.get(a.name) ?? Infinity) - (frozenRank.get(b.name) ?? Infinity),
+      )
+  }, [frozenRank])
+  const groups = useMemo(() => groupSessions(sessions, sorter), [sessions, sorter])
+  const recent = useMemo(() => sorter(sessions), [sessions, sorter])
+  const freezeOrder = () => {
+    if (!frozenRank) setFrozenRank(new Map(sortByLastUsed(sessions).map((s, i) => [s.name, i])))
+  }
   const [collapsed, setCollapsed] = useState<Set<SessionGroupId>>(readCollapsed)
 
   useEffect(() => {
@@ -285,6 +301,13 @@ export function SessionGroupsSidebar({
       className="hidden lg:flex w-60 shrink-0 flex-col gap-2 overflow-y-auto pr-1"
       data-testid="session-groups"
       data-mode={mode}
+      data-order-frozen={frozenRank ? 'true' : undefined}
+      onPointerEnter={freezeOrder}
+      onPointerLeave={() => setFrozenRank(null)}
+      onFocus={freezeOrder}
+      onBlur={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setFrozenRank(null)
+      }}
     >
       <OrderToggle />
 

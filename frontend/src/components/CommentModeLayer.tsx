@@ -344,7 +344,7 @@ export function CommentModeLayer({
       {enabled && (
         <div
           data-comment-ui="true"
-          className="fixed top-3 left-1/2 -translate-x-1/2 z-[65] inline-flex items-center gap-2.5 rounded-full bg-cyan-500/95 text-slate-950 px-4 py-1.5 text-xs font-semibold shadow-xl shadow-cyan-950/50"
+          className="fixed top-3 left-1/2 -translate-x-1/2 z-[65] hidden md:inline-flex items-center gap-2.5 rounded-full bg-cyan-500/95 text-slate-950 px-4 py-1.5 text-xs font-semibold shadow-xl shadow-cyan-950/50"
         >
           <MessageSquareCode className="h-3.5 w-3.5" />
           <span>Comment Mode ON · Click any UI block</span>

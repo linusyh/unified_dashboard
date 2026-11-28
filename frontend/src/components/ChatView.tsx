@@ -1147,7 +1147,7 @@ export const ChatView = memo(function ChatView({
   )
 
   return (
-    <div className="flex h-[calc(100vh-5.5rem)] md:h-[calc(100vh-3rem)] rounded-xl bg-slate-900/40 border border-slate-800/80 overflow-hidden relative">
+    <div className="relative flex min-h-56 flex-1 overflow-hidden rounded-xl border border-slate-800/80 bg-slate-900/40">
       {showResumePicker && (
         <ResumeSessionPicker
           engines={engines}
@@ -1197,11 +1197,11 @@ export const ChatView = memo(function ChatView({
         )}
         {/* Header */}
         <div className="border-b border-slate-800/80 bg-slate-900/70">
-        <div className="flex flex-wrap items-center justify-between gap-2 px-3 sm:px-4 py-3">
+        <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 px-2 py-2 sm:px-4 sm:py-3">
           <div className="flex items-center gap-2 sm:gap-2.5 min-w-0 flex-1 basis-56">
             <button
               onClick={() => setShowMobileList(true)}
-              className={`lg:hidden shrink-0 inline-flex items-center gap-1 rounded-lg border border-slate-800 bg-slate-900 hover:bg-slate-800 px-2 py-1.5 text-xs text-slate-300 hover:text-slate-100 transition-colors ${FOCUS_RING}`}
+              className={`lg:hidden min-h-11 min-w-11 shrink-0 inline-flex items-center justify-center gap-1 rounded-lg border border-slate-800 bg-slate-900 hover:bg-slate-800 px-2 py-1.5 text-xs text-slate-300 hover:text-slate-100 transition-colors ${FOCUS_RING}`}
               aria-label="Back to thread list"
               title="Back to thread list"
             >
@@ -1234,7 +1234,7 @@ export const ChatView = memo(function ChatView({
                           if (e.key === 'Enter') commitRename(thread.id, headerRenameDraft)
                           if (e.key === 'Escape') setRenamingHeader(false)
                         }}
-                        className="w-full max-w-md rounded-md bg-slate-950 border border-cyan-500/70 px-2 py-0.5 text-sm font-semibold text-slate-100 focus:outline-none"
+                        className="w-full min-w-0 max-w-md rounded-md bg-slate-950 border border-cyan-500/70 px-2 py-0.5 text-base md:text-sm font-semibold text-slate-100 focus:outline-none"
                       />
                       <button
                         onClick={() => commitRename(thread.id, headerRenameDraft)}
@@ -1282,9 +1282,9 @@ export const ChatView = memo(function ChatView({
                   )}
                 </div>
                 <div className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-slate-400 font-mono">
-                  <span className="inline-flex items-center gap-1 truncate max-w-[260px]">
+                  <span className="inline-flex min-w-0 max-w-[260px] items-center gap-1">
                     <FolderOpen className="h-3 w-3 shrink-0" />
-                    {thread.workspace_path}
+                    <span className="truncate">{thread.workspace_path}</span>
                   </span>
                   {thread.provider_session_id && (
                     <span className="text-slate-500">sid: {thread.provider_session_id.slice(0, 12)}</span>
@@ -1453,7 +1453,7 @@ export const ChatView = memo(function ChatView({
         )}
 
         {/* Messages */}
-        <div className="flex-1 overflow-y-auto p-4 space-y-4">
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-2.5 sm:p-4 space-y-4">
           {!thread ? (
             <div className="h-full flex flex-col items-center justify-center text-center gap-3 p-6">
               <Bot className="h-10 w-10 text-cyan-400/70" />
@@ -1710,7 +1710,7 @@ export const ChatView = memo(function ChatView({
 
         {/* Composer */}
         {thread && (
-          <div className="p-3 border-t border-slate-800/80 bg-slate-900/70 space-y-2">
+          <div className="shrink-0 p-2 sm:p-3 border-t border-slate-800/80 bg-slate-900/70 space-y-2">
             {/* Composer toolbar: Attach Context + Model / Effort / Permission selectors */}
             <div className="flex flex-wrap items-center justify-between gap-2 relative">
               <div className="flex flex-wrap items-center gap-1.5">
@@ -1901,18 +1901,18 @@ export const ChatView = memo(function ChatView({
                 value={prompt}
                 onChange={(e) => setPrompt(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !e.shiftKey) {
+                  if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && !window.matchMedia('(pointer: coarse)').matches) {
                     e.preventDefault()
                     sendPrompt()
                   }
                 }}
                 placeholder={
                   wsReady
-                    ? `Message ${thread.harness_id}... (Enter to send, Shift+Enter for newline)`
+                    ? `Message ${thread.harness_id}…`
                     : 'Connecting to chat stream...'
                 }
                 disabled={!wsReady || running}
-                className="flex-1 resize-none rounded-xl bg-slate-950 border border-slate-800 px-3.5 py-2.5 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-500 disabled:opacity-60"
+                className="min-w-0 flex-1 resize-none rounded-xl bg-slate-950 border border-slate-800 px-3 py-2 text-base md:text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-500 disabled:opacity-60"
               />
               {running ? (
                 <button
