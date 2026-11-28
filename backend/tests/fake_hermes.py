@@ -51,7 +51,8 @@ def db() -> sqlite3.Connection:
     conn.execute("PRAGMA journal_mode=WAL")
     conn.executescript(
         """
-        CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, source TEXT NOT NULL, model TEXT,
+        CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, source TEXT NOT NULL, created_source TEXT,
+            model TEXT,
             cwd TEXT, title TEXT, started_at REAL NOT NULL, ended_at REAL, end_reason TEXT,
             parent_session_id TEXT, message_count INTEGER DEFAULT 0, input_tokens INTEGER DEFAULT 0,
             output_tokens INTEGER DEFAULT 0, last_activity_at REAL, hidden INTEGER NOT NULL DEFAULT 0,
@@ -83,7 +84,8 @@ class State:
             if self.sid is None or conn.execute("SELECT 1 FROM sessions WHERE id=?", (self.sid,)).fetchone() is None:
                 self.sid = self.sid or "local-" + uuid.uuid4().hex
                 conn.execute(
-                    "INSERT INTO sessions (id, source, model, cwd, started_at) VALUES (?, 'cli', ?, ?, ?)",
+                    "INSERT INTO sessions (id, source, created_source, model, cwd, started_at)"
+                    " VALUES (?, 'local', 'cli', ?, ?, ?)",
                     (self.sid, arg_value("-m") or "fake-model", CWD, time.time()),
                 )
         self.write_breadcrumb()

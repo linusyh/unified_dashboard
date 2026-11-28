@@ -344,6 +344,12 @@ def history_signature(session_id: str, home: Path | None = None) -> tuple[Any, .
     return (tuple(ids), int(row[0]), int(row[1]), int(row[2] or 0))
 
 
+def _src(cols: set[str]) -> str:
+    """The surface that created a session: gateway-owned sessions are re-labelled `source =
+    'local'`; `created_source` (v0.23+) keeps `cli` / `tui` / `cron` / `telegram` ..."""
+    return "COALESCE(created_source, source)" if "created_source" in cols else "source"
+
+
 def list_sessions(
     workspace: str | None = None,
     limit: int = 50,
@@ -358,12 +364,12 @@ def list_sessions(
         cols = columns(conn, "sessions")
         if not cols:
             return []
-        wanted = ["id", "source", "cwd", "title", "started_at", "message_count", "last_activity_at",
-                  "parent_session_id", "end_reason", "model"]  # fmt: skip
+        wanted = ["id", "source", "created_source", "cwd", "title", "started_at", "message_count",
+                  "last_activity_at", "parent_session_id", "end_reason", "model"]  # fmt: skip
         where = ["COALESCE(message_count, 0) > 0"]
         params: list[Any] = []
         if sources:
-            where.append(f"source IN ({','.join('?' for _ in sources)})")
+            where.append(f"{_src(cols)} IN ({','.join('?' for _ in sources)})")
             params += list(sources)
         for flag in ("hidden", "archived"):
             if flag in cols:
@@ -403,7 +409,7 @@ def list_sessions(
                     workspace=r["cwd"],
                     updated_at=float(last_ts or r["started_at"] or 0.0),
                     message_count=int(r["message_count"] or 0),
-                    extra={"source": r["source"], "model": r["model"]},
+                    extra={"source": r["created_source"] or r["source"], "model": r["model"]},
                 )
             )
         return out
@@ -419,7 +425,7 @@ def newest_session_since(
         cols = columns(conn, "sessions")
         if not cols:
             return None
-        sql = f"SELECT id FROM sessions WHERE started_at >= ? AND source IN ({','.join('?' for _ in sources)})"
+        sql = f"SELECT id FROM sessions WHERE started_at >= ? AND {_src(cols)} IN ({','.join('?' for _ in sources)})"
         params: list[Any] = [since, *sources]
         if cwd and "cwd" in cols:
             sql += " AND cwd = ?"
