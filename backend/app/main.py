@@ -8,7 +8,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.config import settings
-from app.routers import chat, docker_ops, harnesses, system, terminal
+from app.routers import chat, comments, docker_ops, harnesses, system, terminal
 from app.services.telemetry import warmup_telemetry
 
 
@@ -54,6 +54,7 @@ app.include_router(docker_ops.router)
 app.include_router(harnesses.router)
 app.include_router(terminal.router)
 app.include_router(chat.router)
+app.include_router(comments.router)
 
 
 if settings.frontend_dist.is_dir():

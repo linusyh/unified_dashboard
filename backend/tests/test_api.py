@@ -6,7 +6,9 @@ from fastapi.testclient import TestClient
 
 from app.main import app
 from app.routers import chat as chat_router
+from app.routers import comments as comments_router
 from app.services.chat_store import ChatStore
+from app.services.comments_svc import CommentsService
 
 
 client = TestClient(app)
@@ -141,3 +143,71 @@ def test_unified_chat_crud_streaming_and_terminal_handoff(tmp_path, monkeypatch)
     deleted = client.delete(f"/api/chat/threads/{thread_id}")
     assert deleted.status_code == 200
     assert client.get(f"/api/chat/threads/{thread_id}").status_code == 404
+
+
+def test_ui_comments_file_sets_and_threaded_replies(tmp_path, monkeypatch):
+    svc = CommentsService(base_dir=tmp_path / ".comments")
+    monkeypatch.setattr(comments_router, "comments_service", svc)
+
+    # Default set auto-created
+    listed = client.get("/api/comments/sets")
+    assert listed.status_code == 200
+    assert listed.json()["active_set"] == "default"
+
+    # Reject unsafe set names
+    assert client.post("/api/comments/sets", json={"name": "../evil"}).status_code == 400
+
+    # Create and activate a second comment set file
+    created_set = client.post(
+        "/api/comments/sets",
+        json={"name": "phase2-review", "description": "Chat UI polish", "activate": True},
+    )
+    assert created_set.status_code == 200
+    assert (tmp_path / ".comments" / "phase2-review.json").is_file()
+
+    # Add a DOM-anchored comment
+    added = client.post(
+        "/api/comments/sets/phase2-review/items",
+        json={
+            "tab": "chat",
+            "selector": "main > div > button",
+            "element_tag": "button",
+            "element_label": "Drop to Terminal",
+            "element_text": "Drop to Terminal",
+            "rect": {"x": 100, "y": 50, "width": 120, "height": 32},
+            "body": "Make this button more visible on mobile.",
+            "author": "You",
+        },
+    )
+    assert added.status_code == 200
+    cid = added.json()["comment"]["id"]
+
+    # Agent replies as Gemini 4 Neon Agent <Name>
+    reply = client.post(
+        f"/api/comments/sets/phase2-review/items/{cid}/replies",
+        json={
+            "body": "Agreed — I'll expose the label on compact viewports.",
+            "author": "Gemini 4 Neon Agent (Antigravity)",
+            "author_type": "agent",
+        },
+    )
+    assert reply.status_code == 200
+    assert reply.json()["reply"]["author"] == "Gemini 4 Neon Agent (Antigravity)"
+    assert reply.json()["reply"]["author_type"] == "agent"
+
+    # Resolve comment & verify active set file reflects it
+    patched = client.patch(
+        f"/api/comments/sets/phase2-review/items/{cid}",
+        json={"status": "resolved"},
+    )
+    assert patched.status_code == 200
+    active = client.get("/api/comments/active").json()
+    assert active["name"] == "phase2-review"
+    assert active["comments"][0]["status"] == "resolved"
+    assert len(active["comments"][0]["replies"]) == 1
+
+    # Switch back to default set
+    sw = client.post("/api/comments/sets/default/activate")
+    assert sw.status_code == 200
+    assert sw.json()["active_set"] == "default"
+

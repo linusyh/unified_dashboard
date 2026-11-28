@@ -2,6 +2,8 @@ import { Menu } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import { api, wsUrl } from './api/client'
 import { ChatView } from './components/ChatView'
+import { CommentModeLayer } from './components/CommentModeLayer'
+import { CommentsDrawer } from './components/CommentsDrawer'
 import { DockerView } from './components/DockerView'
 import { HarnessesView } from './components/HarnessesView'
 import { OverviewView } from './components/OverviewView'
@@ -10,13 +12,17 @@ import { SystemView } from './components/SystemView'
 import { TerminalView } from './components/TerminalView'
 import type {
   ChatThread,
+  CommentSetDetail,
+  CommentSetSummary,
   DockerListResponse,
   HarnessStatus,
   NavTab,
   SystemSnapshot,
   TailscaleStatus,
   TmuxSession,
+  UiComment,
 } from './types/api'
+import type { DomTargetInfo } from './utils/domCommentTarget'
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<NavTab>('overview')
@@ -35,6 +41,14 @@ export default function App() {
   const [threads, setThreads] = useState<ChatThread[]>([])
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null)
   const [bannerError, setBannerError] = useState<string | null>(null)
+
+  // UI Comment Mode & Review Sets state
+  const [commentMode, setCommentMode] = useState(false)
+  const [showPins, setShowPins] = useState(true)
+  const [commentsDrawerOpen, setCommentsDrawerOpen] = useState(false)
+  const [commentSets, setCommentSets] = useState<CommentSetSummary[]>([])
+  const [activeCommentSet, setActiveCommentSet] = useState<CommentSetDetail | null>(null)
+  const [focusedCommentId, setFocusedCommentId] = useState<string | null>(null)
 
   const refreshDocker = useCallback(async () => {
     try {
@@ -81,6 +95,16 @@ export default function App() {
     }
   }, [])
 
+  const refreshComments = useCallback(async () => {
+    try {
+      const [listRes, activeRes] = await Promise.all([api.commentSets(), api.activeCommentSet()])
+      setCommentSets(listRes.sets)
+      setActiveCommentSet(activeRes)
+    } catch {
+      // ignore
+    }
+  }, [])
+
   useEffect(() => {
     api.systemSnapshot().then(setSnapshot).catch(() => {})
     api.tailscaleStatus().then(setTailscale).catch(() => {})
@@ -88,14 +112,16 @@ export default function App() {
     refreshHarnesses()
     refreshSessions()
     refreshThreads()
+    refreshComments()
 
     const poll = setInterval(() => {
       refreshDocker()
       refreshSessions()
+      refreshComments()
       api.tailscaleStatus().then(setTailscale).catch(() => {})
     }, 15000)
     return () => clearInterval(poll)
-  }, [refreshDocker, refreshHarnesses, refreshSessions, refreshThreads])
+  }, [refreshDocker, refreshHarnesses, refreshSessions, refreshThreads, refreshComments])
 
   useEffect(() => {
     let ws: WebSocket | null = null
@@ -163,6 +189,74 @@ export default function App() {
     refreshSessions()
     setActiveSession(name)
     setActiveTab('terminal')
+  }
+
+  const handleCreateComment = async (target: DomTargetInfo, body: string) => {
+    const setName = activeCommentSet?.name ?? 'default'
+    const res = await api.addUiComment(setName, {
+      tab: activeTab,
+      selector: target.selector,
+      element_tag: target.tag,
+      element_label: target.label,
+      element_text: target.text,
+      rect: target.rect,
+      body,
+      author: 'You',
+    })
+    await refreshComments()
+    setFocusedCommentId(res.comment.id)
+    setCommentsDrawerOpen(true)
+  }
+
+  const handleFocusComment = (comment: UiComment) => {
+    if (comment.tab !== activeTab) {
+      setActiveTab(comment.tab)
+    }
+    setFocusedCommentId(null)
+    window.setTimeout(() => setFocusedCommentId(comment.id), 30)
+    setCommentsDrawerOpen(true)
+  }
+
+  const handleSwitchCommentSet = async (name: string) => {
+    await api.activateCommentSet(name)
+    setFocusedCommentId(null)
+    await refreshComments()
+  }
+
+  const handleCreateCommentSet = async (name: string, description: string) => {
+    await api.createCommentSet(name, description, true)
+    setFocusedCommentId(null)
+    await refreshComments()
+  }
+
+  const handleDeleteCommentSet = async (name: string) => {
+    await api.deleteCommentSet(name)
+    setFocusedCommentId(null)
+    await refreshComments()
+  }
+
+  const handleToggleCommentStatus = async (comment: UiComment) => {
+    const setName = activeCommentSet?.name ?? 'default'
+    await api.updateUiComment(setName, comment.id, {
+      status: comment.status === 'resolved' ? 'open' : 'resolved',
+    })
+    await refreshComments()
+  }
+
+  const handleDeleteComment = async (commentId: string) => {
+    const setName = activeCommentSet?.name ?? 'default'
+    await api.deleteUiComment(setName, commentId)
+    await refreshComments()
+  }
+
+  const handleReplyComment = async (commentId: string, body: string) => {
+    const setName = activeCommentSet?.name ?? 'default'
+    await api.addCommentReply(setName, commentId, {
+      body,
+      author: 'You',
+      author_type: 'user',
+    })
+    await refreshComments()
   }
 
   const runningContainers = docker?.containers.filter((c) => c.status === 'running').length ?? 0
@@ -251,6 +345,38 @@ export default function App() {
           </div>
         </main>
       </div>
+
+      <CommentModeLayer
+        enabled={commentMode}
+        onToggleMode={() => setCommentMode((v) => !v)}
+        showPins={showPins}
+        onTogglePins={() => setShowPins((v) => !v)}
+        drawerOpen={commentsDrawerOpen}
+        onToggleDrawer={() => setCommentsDrawerOpen((v) => !v)}
+        activeTab={activeTab}
+        activeSetName={activeCommentSet?.name ?? 'default'}
+        comments={activeCommentSet?.comments ?? []}
+        focusedCommentId={focusedCommentId}
+        onCreateComment={handleCreateComment}
+        onClickPin={handleFocusComment}
+      />
+
+      <CommentsDrawer
+        open={commentsDrawerOpen}
+        onClose={() => setCommentsDrawerOpen(false)}
+        activeTab={activeTab}
+        sets={commentSets}
+        activeSet={activeCommentSet}
+        focusedCommentId={focusedCommentId}
+        onSwitchSet={handleSwitchCommentSet}
+        onCreateSet={handleCreateCommentSet}
+        onDeleteSet={handleDeleteCommentSet}
+        onRefresh={refreshComments}
+        onFocusComment={handleFocusComment}
+        onToggleStatus={handleToggleCommentStatus}
+        onDeleteComment={handleDeleteComment}
+        onReply={handleReplyComment}
+      />
     </div>
   )
 }

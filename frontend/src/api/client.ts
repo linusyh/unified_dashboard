@@ -1,12 +1,17 @@
 import type {
   ChatThread,
+  CommentReply,
+  CommentSetDetail,
+  CommentSetsResponse,
   DockerListResponse,
   DockerStats,
   HarnessStatus,
   HealthInfo,
+  NavTab,
   SystemSnapshot,
   TailscaleStatus,
   TmuxSession,
+  UiComment,
 } from '../types/api'
 
 async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
@@ -93,6 +98,75 @@ export const api = {
     fetchJson<{ session: TmuxSession; command: string }>(
       `/api/chat/threads/${encodeURIComponent(threadId)}/terminal`,
       { method: 'POST' },
+    ),
+
+  commentSets: () => fetchJson<CommentSetsResponse>('/api/comments/sets'),
+  activeCommentSet: () => fetchJson<CommentSetDetail>('/api/comments/active'),
+  getCommentSet: (setName: string) =>
+    fetchJson<CommentSetDetail>(`/api/comments/sets/${encodeURIComponent(setName)}`),
+  createCommentSet: (name: string, description = '', activate = true) =>
+    fetchJson<{ set: CommentSetDetail }>('/api/comments/sets', {
+      method: 'POST',
+      body: JSON.stringify({ name, description, activate }),
+    }),
+  activateCommentSet: (setName: string) =>
+    fetchJson<{ active_set: string; set: CommentSetDetail }>(
+      `/api/comments/sets/${encodeURIComponent(setName)}/activate`,
+      { method: 'POST' },
+    ),
+  deleteCommentSet: (setName: string) =>
+    fetchJson<{ ok: boolean; deleted: string; active_set: string }>(
+      `/api/comments/sets/${encodeURIComponent(setName)}`,
+      { method: 'DELETE' },
+    ),
+  addUiComment: (
+    setName: string,
+    payload: {
+      tab: NavTab
+      selector: string
+      element_tag: string
+      element_label: string
+      element_text: string
+      rect: { x: number; y: number; width: number; height: number }
+      body: string
+      author?: string
+    },
+  ) =>
+    fetchJson<{ comment: UiComment }>(
+      `/api/comments/sets/${encodeURIComponent(setName)}/items`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    ),
+  updateUiComment: (
+    setName: string,
+    commentId: string,
+    payload: { status?: 'open' | 'resolved'; body?: string },
+  ) =>
+    fetchJson<{ comment: UiComment }>(
+      `/api/comments/sets/${encodeURIComponent(setName)}/items/${encodeURIComponent(commentId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      },
+    ),
+  deleteUiComment: (setName: string, commentId: string) =>
+    fetchJson<{ ok: boolean }>(
+      `/api/comments/sets/${encodeURIComponent(setName)}/items/${encodeURIComponent(commentId)}`,
+      { method: 'DELETE' },
+    ),
+  addCommentReply: (
+    setName: string,
+    commentId: string,
+    payload: { body: string; author?: string; author_type?: 'user' | 'agent' },
+  ) =>
+    fetchJson<{ reply: CommentReply }>(
+      `/api/comments/sets/${encodeURIComponent(setName)}/items/${encodeURIComponent(commentId)}/replies`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
     ),
 }
 

@@ -9,6 +9,7 @@ class Settings(BaseSettings):
     port: int = 8420
     default_cwd: str = str(Path.home())
     data_dir: Path = Path.home() / ".local" / "share" / "agent-ops-dashboard"
+    comments_dir: Path = Path(__file__).resolve().parents[2] / ".comments"
     frontend_dist: Path = Path(__file__).resolve().parents[2] / "frontend" / "dist"
     telemetry_interval_sec: float = 2.0
 

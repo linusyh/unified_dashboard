@@ -186,4 +186,52 @@ export interface ChatThread {
   messages?: ChatMessage[]
 }
 
+export interface CommentReply {
+  id: string
+  author: string
+  author_type: 'user' | 'agent'
+  body: string
+  created_at: number
+}
+
+export interface UiComment {
+  id: string
+  tab: NavTab
+  selector: string
+  element_tag: string
+  element_label: string
+  element_text: string
+  rect: { x?: number; y?: number; width?: number; height?: number }
+  author: string
+  body: string
+  status: 'open' | 'resolved'
+  created_at: number
+  updated_at: number
+  replies: CommentReply[]
+}
+
+export interface CommentSetSummary {
+  name: string
+  description: string
+  file_path: string
+  total_count: number
+  open_count: number
+  updated_at: number
+}
+
+export interface CommentSetsResponse {
+  active_set: string
+  comments_dir: string
+  sets: CommentSetSummary[]
+}
+
+export interface CommentSetDetail {
+  name: string
+  description: string
+  file_path: string
+  created_at: number
+  updated_at: number
+  comments: UiComment[]
+}
+
 export type NavTab = 'overview' | 'chat' | 'terminal' | 'harnesses' | 'docker' | 'system'

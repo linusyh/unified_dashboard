@@ -23,6 +23,7 @@ Do not commit directly to `master` for feature work or patches; develop on the a
 - **Loopback-only binding**: Keep backend (`127.0.0.1:8420`) and Vite dev (`127.0.0.1:5173`) bound to `127.0.0.1`; publish privately via `tailscale serve`.
 - **Delegated authentication**: Never store raw subscription passwords or scrape vendor auth tokens. Delegate login to each harness's native CLI/OAuth flow.
 - **Pluggable harnesses**: Extend `HarnessAdapter` in `backend/app/services/harness_svc.py` for new AI agent providers.
+- **UI Review Comments**: Comment sets are stored as JSON files under `.comments/<set_name>.json` (active set tracked in `.comments/_state.json`, exposed via `GET /api/comments/active`). When replying to UI comments as an agent, post via `POST /api/comments/sets/<set_name>/items/<comment_id>/replies` with `author_type: "agent"` and `author: "Gemini 4 Neon Agent (<Name>)"` (or your harness/model name).
 
 ## Build & Verification Commands
 
