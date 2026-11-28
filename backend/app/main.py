@@ -9,6 +9,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app.config import settings
 from app.routers import brain, chat, comments, docker_ops, harnesses, system, terminal
+from app.services.brain_svc import brain_service
 from app.services.chat_store import chat_store
 from app.services.telemetry import warmup_telemetry
 
@@ -17,6 +18,7 @@ from app.services.telemetry import warmup_telemetry
 async def lifespan(_app: FastAPI):
     warmup_telemetry()
     chat_store.recover_stale_runs()
+    brain_service.ensure_builtin_cli_and_skills()
     yield
 
 

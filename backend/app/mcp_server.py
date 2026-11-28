@@ -34,27 +34,58 @@ TOOLS = [
         },
     },
     {
+        "name": "get_thread_outline",
+        "description": "Get a compact index of every turn in a thread (turn index, message ID, role, char/line count, and first-line preview).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "thread_id": {"type": "string", "description": "Dashboard thread ID"},
+            },
+            "required": ["thread_id"],
+        },
+    },
+    {
+        "name": "search_messages",
+        "description": "Full-text/regex search across complete message bodies (either inside one specific thread_id or across all harnesses), returning matching message IDs and line numbers.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "Keyword or regex pattern to match inside messages"},
+                "thread_id": {"type": "string", "description": "Optional dashboard thread ID to restrict search to"},
+                "harness": {"type": "string", "description": "Optional harness filter: antigravity, claude, codex, opencode"},
+                "role": {"type": "string", "enum": ["user", "assistant"], "description": "Optional role filter"},
+                "limit": {"type": "integer", "description": "Max matching messages to return (default 25)"},
+            },
+            "required": ["query"],
+        },
+    },
+    {
         "name": "read_thread_turns",
-        "description": "Read specific full historical message turns from a thread on demand.",
+        "description": "Read complete, untruncated historical message turns from a thread on demand.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "thread_id": {"type": "string", "description": "Dashboard thread ID"},
                 "start": {"type": "integer", "description": "0-based starting message index (default 0)"},
                 "limit": {"type": "integer", "description": "Number of messages to return (default 10, max 40)"},
+                "max_chars": {"type": "integer", "description": "Optional per-message char cap (0 = untruncated, default 0)"},
             },
             "required": ["thread_id"],
         },
     },
     {
         "name": "get_message",
-        "description": "Resolve a specific copied message reference @ref(thread=..., msg=...) with or without surrounding thread context.",
+        "description": "Read a complete, untruncated message by thread_id + message_id (or slice by line_start/line_end/offset/limit), optionally with its thread Handoff Brief.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "thread_id": {"type": "string", "description": "Dashboard thread ID"},
                 "message_id": {"type": "string", "description": "Message ID inside that thread"},
                 "include_context": {"type": "boolean", "description": "Include thread Handoff Brief alongside the message (default false)"},
+                "line_start": {"type": "integer", "description": "Optional 1-based start line (inclusive)"},
+                "line_end": {"type": "integer", "description": "Optional 1-based end line (inclusive)"},
+                "offset": {"type": "integer", "description": "Optional 0-based char offset"},
+                "limit": {"type": "integer", "description": "Optional max chars (0 = complete, untruncated)"},
             },
             "required": ["thread_id", "message_id"],
         },
@@ -104,19 +135,46 @@ def _execute_tool(name: str, args: dict[str, Any]) -> str:
         brief = brain_service.compile_handoff_brief(str(args["thread_id"]))
         return brief["brief_markdown"]
 
+    if name == "get_thread_outline":
+        outline = brain_service.get_thread_outline(str(args["thread_id"]))
+        return json.dumps(outline, indent=2)
+
+    if name == "search_messages":
+        hits = brain_service.search_messages(
+            query=str(args["query"]),
+            thread_id=args.get("thread_id"),
+            harness_id=args.get("harness"),
+            role=args.get("role"),
+            limit=int(args.get("limit") or 25),
+        )
+        return json.dumps(hits, indent=2)
+
     if name == "read_thread_turns":
         data = brain_service.read_thread_turns(
             str(args["thread_id"]),
             start=int(args.get("start") or 0),
             limit=int(args.get("limit") or 10),
+            max_chars=int(args.get("max_chars") or 0),
         )
         return json.dumps(data, indent=2)
 
     if name == "get_message":
+        has_slice = any(args.get(k) is not None for k in ("line_start", "line_end", "offset", "limit"))
+        if has_slice and not args.get("include_context"):
+            sliced = brain_service.read_message_full(
+                str(args["thread_id"]),
+                str(args["message_id"]),
+                offset=int(args.get("offset") or 0),
+                limit=int(args.get("limit") or 0),
+                line_start=int(args["line_start"]) if args.get("line_start") is not None else None,
+                line_end=int(args["line_end"]) if args.get("line_end") is not None else None,
+            )
+            return json.dumps(sliced, indent=2)
         res = brain_service.resolve_message_reference(
             str(args["thread_id"]),
             str(args["message_id"]),
             include_context=bool(args.get("include_context", False)),
+            full=True,
         )
         return res["markdown"]
 

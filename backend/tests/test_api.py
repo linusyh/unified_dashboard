@@ -311,11 +311,37 @@ def test_shared_brain_memory_skills_context_and_mcp(tmp_path, monkeypatch):
     src = test_store.create_thread("antigravity", title="Maxwell Equations", workspace_path=str(tmp_path))
     test_store.add_message(src["id"], "user", "Write Maxwell equations in LaTeX")
     src_asst = test_store.add_message(src["id"], "assistant", "Gauss law and Faraday law written in SI units.")
+    # Also add a large 30-row table message to verify compact inline preview + untruncated deep inspection
+    big_rows = "\n".join(f"| {i} | Metal-{i} | Country-{i} | Detail-{i:02d} {'x' * 90} |" for i in range(1, 31))
+    big_msg = test_store.add_message(src["id"], "assistant", "| Rank | Metal | Country | Notes |\n|---|---|---|---|\n" + big_rows)
 
     brief = client.get(f"/api/brain/context/brief/{src['id']}")
     assert brief.status_code == 200
     assert "Maxwell Equations" in brief.json()["brief_markdown"]
+    assert "shared-brain read-message" in brief.json()["brief_markdown"]
     assert "read_thread_turns" in brief.json()["brief_markdown"]
+
+    # Outline, full-text message search, and untruncated message reading
+    outline = client.get(f"/api/brain/context/outline/{src['id']}").json()
+    assert outline["total_messages"] == 3
+    assert outline["turns"][2]["id"] == big_msg["id"]
+
+    msg_hits = client.get("/api/brain/context/messages/search", params={"q": "Metal-29", "thread_id": src["id"]}).json()["results"]
+    assert len(msg_hits) == 1
+    assert msg_hits[0]["message_id"] == big_msg["id"]
+    assert any("Metal-29" in m["text"] for m in msg_hits[0]["matches"])
+
+    full_msg = client.get(f"/api/brain/context/message/{src['id']}/{big_msg['id']}").json()
+    assert "Metal-1 |" in full_msg["content"] and "Metal-30 |" in full_msg["content"]
+    assert full_msg["sliced"] is False
+
+    sliced_msg = client.get(
+        f"/api/brain/context/message/{src['id']}/{big_msg['id']}",
+        params={"line_start": 3, "line_end": 5},
+    ).json()
+    assert sliced_msg["sliced"] is True
+    assert "Metal-1 |" in sliced_msg["content"] and "Metal-3 |" in sliced_msg["content"]
+    assert "Metal-4 |" not in sliced_msg["content"]
 
     captured_prompts = []
 
@@ -340,7 +366,7 @@ def test_shared_brain_memory_skills_context_and_mcp(tmp_path, monkeypatch):
             if evt["type"] == "turn_completed":
                 break
 
-        # Test pasted @ref(thread=..., msg=..., mode=message) and mode=context
+        # Test pasted @ref(thread=..., msg=..., mode=message) on short + large messages
         ws.send_text(
             json.dumps(
                 {
@@ -354,11 +380,39 @@ def test_shared_brain_memory_skills_context_and_mcp(tmp_path, monkeypatch):
             if evt["type"] == "turn_completed":
                 break
 
-    assert len(captured_prompts) == 2
+        ws.send_text(
+            json.dumps(
+                {
+                    "type": "send",
+                    "prompt": f"Analyze all 30 rows in @ref(thread={src['id']}, msg={big_msg['id']}, mode=message)",
+                }
+            )
+        )
+        while True:
+            evt = ws.receive_json()
+            if evt["type"] == "turn_completed":
+                break
+
+    assert len(captured_prompts) == 3
     assert "<shared_context_handoff>" in captured_prompts[0]
-    assert "Gauss law and Faraday law" in captured_prompts[0]
+    assert "shared-brain thread-outline" in captured_prompts[0]
     assert "Referenced Message" in captured_prompts[1]
     assert "Gauss law and Faraday law written in SI units." in captured_prompts[1]
+    # Large inline ref stays compact and points the agent to the skill/CLI for full untruncated content
+    assert "Inline Preview Truncated" in captured_prompts[2]
+    assert f"shared-brain read-message {src['id']} {big_msg['id']}" in captured_prompts[2]
+
+    # 3b. Built-in CLI wrapper + canonical `shared-brain-context` skill synced across all 4 harnesses
+    seeded = test_brain.ensure_builtin_cli_and_skills()
+    assert (fake_home / ".local" / "bin" / "shared-brain").is_file()
+    assert all(v == "synced" for v in seeded["sync_status"].values())
+    for skill_link in (
+        fake_home / ".gemini" / "config" / "skills" / "shared-brain-context",
+        fake_home / ".claude" / "skills" / "shared-brain-context",
+        fake_home / ".codex" / "skills" / "shared-brain-context",
+        fake_home / ".config" / "opencode" / "skills" / "shared-brain-context",
+    ):
+        assert skill_link.is_symlink()
 
     # 4. Local MCP JSON-RPC 2.0 Server + Safe Registration across all 4 harnesses
     init_res = mcp_server.handle_rpc_message({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
@@ -366,7 +420,46 @@ def test_shared_brain_memory_skills_context_and_mcp(tmp_path, monkeypatch):
 
     tools_res = mcp_server.handle_rpc_message({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
     tool_names = {t["name"] for t in tools_res["result"]["tools"]}
-    assert tool_names == {"search_threads", "get_thread_brief", "read_thread_turns", "get_message", "search_memory", "save_memory"}
+    assert tool_names == {
+        "search_threads",
+        "get_thread_brief",
+        "get_thread_outline",
+        "search_messages",
+        "read_thread_turns",
+        "get_message",
+        "search_memory",
+        "save_memory",
+    }
+
+    # MCP get_message returns the complete, untruncated 30-row message
+    mcp_msg_res = mcp_server.handle_rpc_message(
+        {
+            "jsonrpc": "2.0",
+            "id": 22,
+            "method": "tools/call",
+            "params": {
+                "name": "get_message",
+                "arguments": {"thread_id": src["id"], "message_id": big_msg["id"]},
+            },
+        }
+    )
+    assert mcp_msg_res["result"]["isError"] is False
+    assert "Metal-30 |" in mcp_msg_res["result"]["content"][0]["text"]
+
+    # MCP search_messages locates Metal-28 inside the thread
+    mcp_search_res = mcp_server.handle_rpc_message(
+        {
+            "jsonrpc": "2.0",
+            "id": 23,
+            "method": "tools/call",
+            "params": {
+                "name": "search_messages",
+                "arguments": {"query": "Metal-28", "thread_id": src["id"]},
+            },
+        }
+    )
+    assert mcp_search_res["result"]["isError"] is False
+    assert "Metal-28" in mcp_search_res["result"]["content"][0]["text"]
 
     save_res = mcp_server.handle_rpc_message(
         {

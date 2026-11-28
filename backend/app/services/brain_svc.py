@@ -563,7 +563,7 @@ class BrainService:
         results.sort(key=lambda r: (r["score"], r["updated_at"]), reverse=True)
         return results[:limit]
 
-    def compile_handoff_brief(self, thread_id: str, max_chars: int = 12000) -> dict[str, Any]:
+    def compile_handoff_brief(self, thread_id: str, max_chars: int = 2400) -> dict[str, Any]:
         thread = self.store.get_thread(thread_id)
         if thread is None:
             raise KeyError(f"Thread not found: {thread_id}")
@@ -572,17 +572,20 @@ class BrainService:
         user_msgs = [m for m in msgs if m["role"] == "user" and (m.get("content") or "").strip()]
         asst_msgs = [m for m in msgs if m["role"] == "assistant" and (m.get("content") or "").strip()]
 
-        goal = user_msgs[0]["content"].strip()[:600] if user_msgs else thread["title"]
-        latest_ask = user_msgs[-1]["content"].strip()[:600] if len(user_msgs) > 1 else ""
-        latest_answer = asst_msgs[-1]["content"].strip()[:8000] if asst_msgs else ""
-        prev_answer = asst_msgs[-2]["content"].strip()[:1200] if len(asst_msgs) > 1 else ""
+        goal = user_msgs[0]["content"].strip()[:360] if user_msgs else thread["title"]
+        latest_ask = user_msgs[-1]["content"].strip()[:320] if len(user_msgs) > 1 else ""
+        latest_msg = asst_msgs[-1] if asst_msgs else None
+        latest_full = (latest_msg.get("content") or "").strip() if latest_msg else ""
+        latest_preview_cap = 1000
+        latest_preview = latest_full[:latest_preview_cap]
+        latest_truncated = len(latest_full) > latest_preview_cap
 
         tools_seen: list[str] = []
         for m in msgs:
             for te in m.get("tool_events") or []:
                 label = f"{te.get('name', 'tool')}: {te.get('summary', '')}".strip(": ")
                 if label and label not in tools_seen:
-                    tools_seen.append(label[:140])
+                    tools_seen.append(label[:120])
 
         lines = [
             f"### Cross-Harness Context Brief (`{thread['harness_id']}` · `{thread['id']}`)",
@@ -594,22 +597,35 @@ class BrainService:
         if latest_ask:
             lines.append(f"- **Latest User Ask**: {latest_ask}")
         if tools_seen:
-            lines.append("- **Recent Tools / Commands**:")
-            for item in tools_seen[-6:]:
-                lines.append(f"  - `{item}`")
-        if prev_answer:
-            lines.append("\n#### Earlier Assistant Summary\n")
-            lines.append(prev_answer)
-        if latest_answer:
-            lines.append("\n#### Latest Assistant Response\n")
-            lines.append(latest_answer)
+            lines.append("- **Recent Tools / Commands**: " + ", ".join(f"`{t}`" for t in tools_seen[-4:]))
+        if latest_msg and latest_full:
+            total_lines = len(latest_full.splitlines())
+            lines.append(
+                f"\n#### Latest Assistant Response Preview (`msg={latest_msg['id']}` · {len(latest_full)} chars / {total_lines} lines)\n"
+            )
+            lines.append(latest_preview)
+            if latest_truncated:
+                lines.append(
+                    f"\n*(Preview truncated: showing {len(latest_preview)} of {len(latest_full)} chars. "
+                    f"DO NOT guess omitted rows/content — read the complete message with "
+                    f"`shared-brain read-message {thread['id']} {latest_msg['id']}` or MCP `get_message`.)*"
+                )
+
         lines.append(
-            f"\n*(Deep Pull: Use MCP tool `read_thread_turns(thread_id=\"{thread['id']}\")` if you need earlier full turns.)*"
+            "\n#### Inspect Complete Context & Search (via `shared-brain-context` skill)\n"
+            f"- Outline all turns: `shared-brain thread-outline {thread['id']}` (MCP: `get_thread_outline`)\n"
+            f"- Search inside this thread: `shared-brain search-messages \"<query>\" --thread {thread['id']}` (MCP: `search_messages`)\n"
+            f"- Read full turns (untruncated): `shared-brain read-turns {thread['id']} --start 0 --limit 10` (MCP: `read_thread_turns`)"
         )
 
         markdown = "\n".join(lines)
         if len(markdown) > max_chars:
-            markdown = markdown[: max_chars - 24].rstrip() + "\n...(truncated)"
+            footer = (
+                f"\n...(brief capped at {max_chars} chars; run "
+                f"`shared-brain thread-outline {thread['id']}` or "
+                f"`shared-brain read-turns {thread['id']}` for complete untruncated content)"
+            )
+            markdown = markdown[: max(200, max_chars - len(footer))].rstrip() + footer
 
         return {
             "thread_id": thread["id"],
@@ -620,38 +636,105 @@ class BrainService:
             "brief_markdown": markdown,
         }
 
-    def read_thread_turns(self, thread_id: str, start: int = 0, limit: int = 10) -> dict[str, Any]:
+    def get_thread_outline(self, thread_id: str) -> dict[str, Any]:
         thread = self.store.get_thread(thread_id)
         if thread is None:
             raise KeyError(f"Thread not found: {thread_id}")
         msgs = thread.get("messages") or []
-        safe_start = max(0, start)
-        safe_limit = max(1, min(limit, 40))
-        sliced = msgs[safe_start : safe_start + safe_limit]
+        turns: list[dict[str, Any]] = []
+        for idx, m in enumerate(msgs):
+            content = m.get("content") or ""
+            nonempty_lines = [ln.strip() for ln in content.splitlines() if ln.strip()]
+            preview = nonempty_lines[0][:140] if nonempty_lines else ""
+            turns.append(
+                {
+                    "index": idx,
+                    "id": m["id"],
+                    "role": m["role"],
+                    "chars": len(content),
+                    "lines": len(content.splitlines()),
+                    "tool_count": len(m.get("tool_events") or []),
+                    "preview": preview,
+                }
+            )
         return {
             "thread_id": thread["id"],
             "harness_id": thread["harness_id"],
             "title": thread["title"],
+            "workspace_path": thread["workspace_path"],
             "total_messages": len(msgs),
-            "start": safe_start,
-            "messages": [
-                {
-                    "index": safe_start + i,
-                    "id": m["id"],
-                    "role": m["role"],
-                    "content": m["content"][:12000],
-                    "tools": [f"{t.get('name')}: {t.get('summary')}" for t in (m.get("tool_events") or [])],
-                }
-                for i, m in enumerate(sliced)
-            ],
+            "turns": turns,
         }
 
-    def resolve_message_reference(
+    def search_messages(
+        self,
+        *,
+        query: str,
+        thread_id: str | None = None,
+        harness_id: str | None = None,
+        role: str | None = None,
+        limit: int = 25,
+    ) -> list[dict[str, Any]]:
+        clean_q = query.strip()
+        if not clean_q:
+            return []
+        try:
+            pattern = re.compile(clean_q, re.IGNORECASE)
+        except re.error:
+            pattern = re.compile(re.escape(clean_q), re.IGNORECASE)
+
+        if thread_id:
+            one = self.store.get_thread(thread_id)
+            threads = [one] if one else []
+        else:
+            meta_threads = self.store.list_threads(
+                harness_id=harness_id if harness_id and harness_id != "all" else None,
+                limit=200,
+            )
+            threads = [t for mt in meta_threads if (t := self.store.get_thread(mt["id"])) is not None]
+
+        hits: list[dict[str, Any]] = []
+        for t in threads:
+            msgs = t.get("messages") or []
+            for idx, m in enumerate(msgs):
+                if role and m.get("role") != role:
+                    continue
+                content = m.get("content") or ""
+                if not pattern.search(content):
+                    continue
+                matched_lines: list[dict[str, Any]] = []
+                for lno, line in enumerate(content.splitlines(), start=1):
+                    if pattern.search(line):
+                        matched_lines.append({"line": lno, "text": line[:300]})
+                        if len(matched_lines) >= 12:
+                            break
+                hits.append(
+                    {
+                        "thread_id": t["id"],
+                        "thread_title": t["title"],
+                        "harness_id": t["harness_id"],
+                        "message_id": m["id"],
+                        "turn_index": idx,
+                        "role": m["role"],
+                        "total_chars": len(content),
+                        "total_lines": len(content.splitlines()),
+                        "match_count": len(matched_lines),
+                        "matches": matched_lines,
+                    }
+                )
+                if len(hits) >= limit:
+                    return hits
+        return hits
+
+    def read_message_full(
         self,
         thread_id: str,
         message_id: str,
-        include_context: bool = False,
-        max_chars: int = 16000,
+        *,
+        offset: int = 0,
+        limit: int = 0,
+        line_start: int | None = None,
+        line_end: int | None = None,
     ) -> dict[str, Any]:
         thread = self.store.get_thread(thread_id)
         if thread is None:
@@ -667,37 +750,136 @@ class BrainService:
         if target_msg is None or target_idx is None:
             raise KeyError(f"Message '{message_id}' not found in thread '{thread_id}'.")
 
+        full_text = target_msg.get("content") or ""
+        all_lines = full_text.splitlines()
+        total_chars = len(full_text)
+        total_lines = len(all_lines)
+        content = full_text
+        sliced = False
+        slice_info = ""
+
+        if line_start is not None or line_end is not None:
+            s = max(1, line_start or 1)
+            e = min(total_lines, line_end or total_lines)
+            content = "\n".join(all_lines[s - 1 : e])
+            sliced = True
+            slice_info = f"lines {s}-{e} of {total_lines}"
+        elif offset > 0 or limit > 0:
+            s = max(0, offset)
+            e = (s + limit) if limit > 0 else total_chars
+            content = full_text[s:e]
+            sliced = True
+            slice_info = f"chars {s}-{min(e, total_chars)} of {total_chars}"
+
+        return {
+            "thread_id": thread["id"],
+            "harness_id": thread["harness_id"],
+            "title": thread["title"],
+            "workspace_path": thread["workspace_path"],
+            "message_id": message_id,
+            "turn_index": target_idx,
+            "total_messages": len(msgs),
+            "role": target_msg["role"],
+            "total_chars": total_chars,
+            "total_lines": total_lines,
+            "sliced": sliced,
+            "slice_info": slice_info,
+            "content": content,
+            "tools": [f"{t.get('name')}: {t.get('summary')}" for t in (target_msg.get("tool_events") or [])],
+        }
+
+    def read_thread_turns(
+        self,
+        thread_id: str,
+        start: int = 0,
+        limit: int = 10,
+        max_chars: int = 0,
+    ) -> dict[str, Any]:
+        thread = self.store.get_thread(thread_id)
+        if thread is None:
+            raise KeyError(f"Thread not found: {thread_id}")
+        msgs = thread.get("messages") or []
+        safe_start = max(0, start)
+        safe_limit = max(1, min(limit, 40))
+        sliced = msgs[safe_start : safe_start + safe_limit]
+        out_msgs = []
+        for i, m in enumerate(sliced):
+            raw = m.get("content") or ""
+            truncated = bool(max_chars > 0 and len(raw) > max_chars)
+            body = raw[:max_chars] if truncated else raw
+            out_msgs.append(
+                {
+                    "index": safe_start + i,
+                    "id": m["id"],
+                    "role": m["role"],
+                    "content": body,
+                    "total_chars": len(raw),
+                    "total_lines": len(raw.splitlines()),
+                    "truncated": truncated,
+                    "tools": [f"{t.get('name')}: {t.get('summary')}" for t in (m.get("tool_events") or [])],
+                }
+            )
+        return {
+            "thread_id": thread["id"],
+            "harness_id": thread["harness_id"],
+            "title": thread["title"],
+            "total_messages": len(msgs),
+            "start": safe_start,
+            "messages": out_msgs,
+        }
+
+    def resolve_message_reference(
+        self,
+        thread_id: str,
+        message_id: str,
+        include_context: bool = False,
+        max_chars: int = 1800,
+        full: bool = False,
+    ) -> dict[str, Any]:
+        msg_data = self.read_message_full(thread_id, message_id)
         sections: list[str] = []
         if include_context:
             brief = self.compile_handoff_brief(thread_id, max_chars=2000)
             sections.append(brief["brief_markdown"])
 
-        body = (target_msg.get("content") or "").strip()
-        if len(body) > max_chars:
-            body = body[:max_chars].rstrip() + "\n...(truncated)"
+        body = msg_data["content"].strip()
+        is_truncated = (not full) and max_chars > 0 and len(body) > max_chars
+        shown_body = body[:max_chars].rstrip() if is_truncated else body
 
         header = (
-            f"### Referenced Message (`{thread['harness_id']}` · thread `{thread['id']}` · "
-            f"msg `{message_id}` · turn #{target_idx + 1}/{len(msgs)} · role `{target_msg['role']}`)\n"
-            f"- **Thread**: {thread['title']}\n"
-            f"- **Workspace**: `{thread['workspace_path']}`\n\n"
-            f"{body}"
+            f"### Referenced Message (`{msg_data['harness_id']}` · thread `{msg_data['thread_id']}` · "
+            f"msg `{message_id}` · turn #{msg_data['turn_index'] + 1}/{msg_data['total_messages']} · "
+            f"role `{msg_data['role']}` · {msg_data['total_chars']} chars / {msg_data['total_lines']} lines)\n"
+            f"- **Thread**: {msg_data['title']}\n"
+            f"- **Workspace**: `{msg_data['workspace_path']}`\n\n"
+            f"{shown_body}"
         )
-        if not include_context:
+        if is_truncated:
             header += (
-                f"\n\n*(If you need surrounding conversation context, call MCP tool "
-                f"`get_thread_brief(thread_id=\"{thread['id']}\")` or "
-                f"`read_thread_turns(thread_id=\"{thread['id']}\", start={max(0, target_idx - 2)}, limit=6)`.)*"
+                f"\n\n> **[Inline Preview Truncated: showing {len(shown_body)} of {msg_data['total_chars']} chars "
+                f"({msg_data['total_lines']} lines)]**\n"
+                f"> To read the **complete, untruncated** message, run:\n"
+                f"> `shared-brain read-message {msg_data['thread_id']} {message_id}`\n"
+                f"> (or call MCP tool `get_message(thread_id=\"{msg_data['thread_id']}\", message_id=\"{message_id}\", full=true)`)."
             )
+        header += (
+            f"\n\n*(Complete context tools via `shared-brain-context` skill: "
+            f"`shared-brain thread-outline {msg_data['thread_id']}`, "
+            f"`shared-brain search-messages \"<query>\" --thread {msg_data['thread_id']}`, "
+            f"`shared-brain read-turns {msg_data['thread_id']} --start {max(0, msg_data['turn_index'] - 2)} --limit 6`.)*"
+        )
         sections.append(header)
 
         return {
-            "thread_id": thread["id"],
+            "thread_id": msg_data["thread_id"],
             "message_id": message_id,
-            "harness_id": thread["harness_id"],
-            "title": thread["title"],
+            "harness_id": msg_data["harness_id"],
+            "title": msg_data["title"],
             "include_context": include_context,
-            "index": target_idx,
+            "index": msg_data["turn_index"],
+            "total_chars": msg_data["total_chars"],
+            "total_lines": msg_data["total_lines"],
+            "truncated": is_truncated,
             "markdown": "\n\n---\n\n".join(sections),
         }
 
@@ -896,13 +1078,134 @@ class BrainService:
             "tools": [
                 {"name": "search_threads", "description": "Search cross-harness conversations by keyword or harness"},
                 {"name": "get_thread_brief", "description": "Fetch a compact Handoff Brief for any thread"},
-                {"name": "read_thread_turns", "description": "Pull specific full message turns on demand"},
-                {"name": "get_message", "description": "Resolve a copied @ref(thread=..., msg=...) message reference with optional context"},
+                {"name": "get_thread_outline", "description": "List every turn in a thread (IDs, sizes, line counts, previews)"},
+                {"name": "search_messages", "description": "Full-text/regex search across complete message bodies (one thread or all)"},
+                {"name": "read_thread_turns", "description": "Pull complete, untruncated message turns on demand"},
+                {"name": "get_message", "description": "Read a complete, untruncated message (or line/char slice) by thread_id + message_id"},
                 {"name": "search_memory", "description": "Search approved shared memories across global, machine, and project scopes"},
                 {"name": "save_memory", "description": "Save a new shared fact/decision into the dashboard review queue"},
             ],
             "harnesses": harnesses,
         }
+
+    # ------------------------------------------------------------------ #
+    # 5. BUILT-IN CLI WRAPPER & CANONICAL CONTEXT-INSPECTION SKILL
+    # ------------------------------------------------------------------ #
+
+    def install_cli_wrapper(self) -> Path:
+        """Install `~/.local/bin/shared-brain` so every harness can inspect full contexts via shell."""
+        spec = self.mcp_command_spec()
+        bin_dir = self.home / ".local" / "bin"
+        bin_dir.mkdir(parents=True, exist_ok=True)
+        wrapper = bin_dir / "shared-brain"
+        script = (
+            "#!/usr/bin/env bash\n"
+            "set -euo pipefail\n"
+            f"export PYTHONPATH={json.dumps(spec['env']['PYTHONPATH'])}\n"
+            f"export AOD_DATA_DIR={json.dumps(spec['env']['AOD_DATA_DIR'])}\n"
+            f"export AOD_BRAIN_DIR={json.dumps(spec['env']['AOD_BRAIN_DIR'])}\n"
+            f"exec {json.dumps(spec['command'])} -m app.brain_cli \"$@\"\n"
+        )
+        wrapper.write_text(script, encoding="utf-8")
+        wrapper.chmod(0o755)
+        return wrapper
+
+    def ensure_builtin_cli_and_skills(self) -> dict[str, Any]:
+        """Install the `shared-brain` CLI and seed/sync the canonical `shared-brain-context` skill."""
+        cli_path = self.install_cli_wrapper()
+        slug = "shared-brain-context"
+        folder = self._skill_dir(slug)
+        skill_md = folder / "SKILL.md"
+
+        # Seed or update only if missing or managed by dashboard (preserve user customizations)
+        should_write = True
+        if skill_md.is_file():
+            existing_meta, _ = _parse_frontmatter(skill_md.read_text(encoding="utf-8", errors="replace"))
+            if existing_meta.get("managed_by") != "agent-ops-dashboard":
+                should_write = False
+
+        if should_write:
+            folder.mkdir(parents=True, exist_ok=True)
+            meta = {
+                "name": "shared-brain-context",
+                "description": (
+                    "Read and search complete, untruncated cross-harness conversations, referenced messages "
+                    "(@ref), thread outlines, and shared memories across Antigravity, Claude Code, Codex CLI, and OpenCode."
+                ),
+                "enabled": True,
+                "targets": list(ALL_SKILL_TARGETS),
+                "managed_by": "agent-ops-dashboard",
+            }
+            body = """# Shared Brain Context & Message Inspection
+
+Use this skill whenever a prompt includes `<shared_context_handoff>`, `@ref(thread=..., msg=...)`, a thread ID, or asks about prior conversations or memories from another harness (Antigravity, Claude Code, Codex CLI, OpenCode).
+
+## Core Rule: Never Guess Truncated Content
+
+Inline handoff briefs and message previews are intentionally compact to keep prompts lean. Whenever a referenced message or thread preview is truncated — or whenever you need earlier turns, exact rows, code blocks, or specific facts — **pull the complete untruncated content on demand** instead of guessing or relying on partial snippets.
+
+## CLI Commands (`shared-brain`)
+
+The `shared-brain` CLI is installed at `~/.local/bin/shared-brain` and reads directly from the local Shared Brain database with **zero truncation by default**.
+
+### 1. Read a Complete Referenced Message (Untruncated)
+```bash
+shared-brain read-message <thread_id> <message_id>
+```
+For very large messages, slice by line or character range:
+```bash
+shared-brain read-message <thread_id> <message_id> --line-start 1 --line-end 120
+shared-brain read-message <thread_id> <message_id> --offset 0 --limit 8000
+```
+
+### 2. Inspect a Thread's Full Structure (Compact Outline)
+```bash
+shared-brain thread-outline <thread_id>
+```
+Shows every turn's 0-based index, `msg_id`, role, char/line count, tool count, and first-line preview so you can jump straight to the exact turn you need.
+
+### 3. Search Inside a Thread or Across All Harnesses
+```bash
+# Search inside one referenced thread (case-insensitive keyword or regex)
+shared-brain search-messages "<query>" --thread <thread_id>
+
+# Search across all conversations (optionally filter by harness or role)
+shared-brain search-messages "<query>" --harness codex --role assistant
+```
+Returns matching `thread_id`, `message_id`, turn index, and matched lines with line numbers.
+
+### 4. Read Complete Historical Turns
+```bash
+shared-brain read-turns <thread_id> --start 0 --limit 10
+```
+Returns complete, untruncated turns by default. Pass `--json` to any subcommand for machine-readable output.
+
+### 5. Search Threads & Shared Memory
+```bash
+shared-brain search-threads "<query>"
+shared-brain search-memory "<query>" --scope project
+shared-brain save-memory --title "<title>" --content "<fact>" --scope global --author "<your-harness>"
+```
+
+## Equivalent MCP Tools (when `shared-brain` MCP server is connected)
+
+If your harness has the `shared-brain` MCP tools loaded, you can call the exact same operations directly:
+- `get_message(thread_id, message_id, include_context?, line_start?, line_end?)` — complete untruncated message
+- `get_thread_outline(thread_id)` — compact index of all turns
+- `search_messages(query, thread_id?, harness?, role?, limit?)` — full-text/regex search across messages
+- `read_thread_turns(thread_id, start?, limit?, max_chars?)` — complete untruncated turns
+- `search_threads(query?, harness?, limit?)` / `get_thread_brief(thread_id)`
+- `search_memory(query?, scope?, project?)` / `save_memory(title, content, scope?, project?, tags?, author?)`
+
+## Recommended Workflow
+1. If you see a truncated `@ref` preview or need a specific message: immediately run `shared-brain read-message <thread_id> <msg_id>`.
+2. If you need to find a fact inside a long conversation: run `shared-brain search-messages "<term>" --thread <thread_id>` or `shared-brain thread-outline <thread_id>`, then read only the exact matching messages/turns.
+3. If the user asks about past work in another harness without giving an ID: run `shared-brain search-threads "<topic>"` or `shared-brain search-messages "<topic>"`.
+"""
+            skill_md.write_text(_dump_frontmatter(meta, body.strip()), encoding="utf-8")
+
+        sync_status = self.sync_skill(slug)
+        return {"cli_path": str(cli_path), "skill_slug": slug, "sync_status": sync_status}
 
     def register_mcp(self, harness_id: str) -> dict[str, Any]:
         spec = self.mcp_command_spec()

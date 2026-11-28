@@ -161,6 +161,55 @@ async def get_handoff_brief(thread_id: str) -> dict:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
+@router.get("/api/brain/context/outline/{thread_id}")
+async def get_thread_outline(thread_id: str) -> dict:
+    try:
+        return brain_service.get_thread_outline(thread_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.get("/api/brain/context/messages/search")
+async def search_context_messages(
+    q: str = "",
+    thread_id: str | None = None,
+    harness_id: str | None = None,
+    role: str | None = None,
+    limit: int = 25,
+) -> dict:
+    return {
+        "results": brain_service.search_messages(
+            query=q,
+            thread_id=thread_id,
+            harness_id=harness_id,
+            role=role,
+            limit=limit,
+        )
+    }
+
+
+@router.get("/api/brain/context/message/{thread_id}/{message_id}")
+async def get_full_message(
+    thread_id: str,
+    message_id: str,
+    offset: int = 0,
+    limit: int = 0,
+    line_start: int | None = None,
+    line_end: int | None = None,
+) -> dict:
+    try:
+        return brain_service.read_message_full(
+            thread_id,
+            message_id,
+            offset=offset,
+            limit=limit,
+            line_start=line_start,
+            line_end=line_end,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
 @router.get("/api/brain/context/discover")
 async def discover_sessions() -> dict:
     return {"sessions": brain_service.discover_external_sessions()}
