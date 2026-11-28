@@ -323,3 +323,13 @@ def test_engine_switch_rules(fake_engine, tmp_path):
     fork = client.post(f"/api/chat/threads/{legacy['id']}/fork", json={}).json()["thread"]
     assert fork["engine"] == "live"
     assert chat_store.get_thread(fork["id"])["engine"] == "live"
+
+
+def test_engines_endpoint_reports_capabilities(fake_engine):
+    engines = client.get("/api/chat/engines").json()["engines"]
+    assert engines["claude"] == {
+        "shared_terminal": False,
+        "permission_prompts": True,
+        "token_streaming": True,
+        "list_sessions": True,
+    }

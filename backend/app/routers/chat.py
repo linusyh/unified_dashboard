@@ -676,6 +676,23 @@ async def drop_to_terminal(thread_id: str) -> dict:
     return {"session": session, "command": cmd, "shared_terminal": shared}
 
 
+@router.get("/api/chat/engines")
+async def list_engines() -> dict:
+    """Which harnesses have a live single-writer engine, and what each supports."""
+    out: dict[str, Any] = {}
+    for hid in ("claude", "codex", "opencode", "antigravity"):
+        engine = get_engine(hid)
+        if engine is not None:
+            caps = engine.capabilities
+            out[hid] = {
+                "shared_terminal": caps.shared_terminal,
+                "permission_prompts": caps.permission_prompts,
+                "token_streaming": caps.token_streaming,
+                "list_sessions": caps.list_sessions,
+            }
+    return {"engines": out}
+
+
 @router.get("/api/chat/native-sessions")
 async def list_native_sessions(
     harness_id: str | None = None, workspace: str | None = None, limit: int = 50
