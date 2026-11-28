@@ -97,6 +97,10 @@ export const api = {
     fetchJson<{ ok: boolean }>(`/api/terminal/sessions/${encodeURIComponent(name)}`, {
       method: 'DELETE',
     }),
+  captureTerminalPane: (name: string, lines = 1000, joinWrapped = true) =>
+    fetchJson<{ session: string; lines: number; joined_wrapped: boolean; text: string; line_count: number }>(
+      `/api/terminal/sessions/${encodeURIComponent(name)}/capture?lines=${lines}&join_wrapped=${joinWrapped ? 'true' : 'false'}`,
+    ),
 
   chatModels: (refresh = false) =>
     fetchJson<ChatModelsResponse>(refresh ? '/api/chat/models?refresh=true' : '/api/chat/models'),

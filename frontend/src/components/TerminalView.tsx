@@ -1,7 +1,20 @@
 import { FitAddon } from '@xterm/addon-fit'
 import { WebLinksAddon } from '@xterm/addon-web-links'
 import { Terminal as XTerm } from '@xterm/xterm'
-import { Check, Maximize2, Minimize2, Pencil, Plus, RefreshCw, Terminal as TerminalIcon, Trash2, X } from 'lucide-react'
+import {
+  Check,
+  Copy,
+  FileText,
+  Maximize2,
+  Minimize2,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Search,
+  Terminal as TerminalIcon,
+  Trash2,
+  X,
+} from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { api, wsUrl } from '../api/client'
 import type { AccentColor, TmuxSession } from '../types/api'
@@ -70,6 +83,78 @@ export function TerminalView({
   const [isFullscreen, setIsFullscreen] = useState(false)
   const [renaming, setRenaming] = useState(false)
   const [renameDraft, setRenameDraft] = useState('')
+  const [selectionText, setSelectionText] = useState('')
+  const [copyToast, setCopyToast] = useState<string | null>(null)
+  const [selectModeOpen, setSelectModeOpen] = useState(false)
+  const [capturedText, setCapturedText] = useState('')
+  const [captureLoading, setCaptureLoading] = useState(false)
+  const [captureQuery, setCaptureQuery] = useState('')
+  const [joinWrapped, setJoinWrapped] = useState(true)
+  const capturePreRef = useRef<HTMLPreElement | null>(null)
+
+  const flashCopyToast = (msg: string) => {
+    setCopyToast(msg)
+    window.setTimeout(() => setCopyToast((cur) => (cur === msg ? null : cur)), 2000)
+  }
+
+  const copyToClipboard = async (text: string, label = 'Copied') => {
+    if (!text) return
+    try {
+      await navigator.clipboard.writeText(text)
+      flashCopyToast(label)
+    } catch {
+      // Fallback for restricted clipboard contexts
+      const ta = document.createElement('textarea')
+      ta.value = text
+      ta.style.position = 'fixed'
+      ta.style.opacity = '0'
+      document.body.appendChild(ta)
+      ta.select()
+      document.execCommand('copy')
+      document.body.removeChild(ta)
+      flashCopyToast(label)
+    }
+  }
+
+  const loadCaptureOverlay = async (join = joinWrapped) => {
+    if (!activeSession) return
+    setCaptureLoading(true)
+    setError(null)
+    try {
+      const res = await api.captureTerminalPane(activeSession, 1500, join)
+      setCapturedText(res.text)
+      requestAnimationFrame(() => {
+        if (capturePreRef.current) {
+          capturePreRef.current.scrollTop = capturePreRef.current.scrollHeight
+        }
+      })
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setCaptureLoading(false)
+    }
+  }
+
+  const openSelectMode = () => {
+    setSelectModeOpen(true)
+    setCaptureQuery('')
+    loadCaptureOverlay(joinWrapped)
+  }
+
+  const copySelectionOrScreen = async () => {
+    const sel = termRef.current?.getSelection() || ''
+    if (sel) {
+      await copyToClipboard(sel, `Copied ${sel.length} chars`)
+      return
+    }
+    if (!activeSession) return
+    try {
+      const res = await api.captureTerminalPane(activeSession, 200, true)
+      await copyToClipboard(res.text, 'Copied recent output')
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    }
+  }
 
   const createPreset = async (prefix: string, command?: string) => {
     setError(null)
@@ -158,6 +243,58 @@ export function TerminalView({
       fontFamily: 'JetBrains Mono, Fira Code, ui-monospace, SFMono-Regular, Menlo, monospace',
       theme: buildXtermTheme(accentColor),
       scrollback: 10000,
+      macOptionClickForcesSelection: true,
+      rightClickSelectsWord: true,
+    })
+
+    // Support native OSC 52 clipboard passthrough from tmux / TUIs (claude, codex, opencode, nvim)
+    const osc52Disp = term.parser.registerOscHandler(52, (data) => {
+      const idx = data.indexOf(';')
+      if (idx === -1) return false
+      const b64 = data.slice(idx + 1).trim()
+      if (!b64 || b64 === '?') return false
+      try {
+        const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))
+        const decoded = new TextDecoder().decode(bytes)
+        if (decoded) {
+          copyToClipboard(decoded, 'Copied via OSC 52')
+        }
+      } catch {
+        // ignore invalid base64
+      }
+      return true
+    })
+
+    // Allow Cmd+C / Ctrl+Shift+C to copy active selection instead of sending SIGINT;
+    // Cmd/Ctrl+Shift+S toggles clean Select/Copy text overlay.
+    term.attachCustomKeyEventHandler((ev) => {
+      if (ev.type !== 'keydown') return true
+      const key = ev.key.toLowerCase()
+      if ((ev.metaKey && !ev.ctrlKey && key === 'c') || (ev.ctrlKey && ev.shiftKey && key === 'c')) {
+        const sel = term.getSelection()
+        if (sel) {
+          ev.preventDefault()
+          copyToClipboard(sel, `Copied ${sel.length} chars`)
+          return false
+        }
+      }
+      if ((ev.metaKey || ev.ctrlKey) && ev.shiftKey && key === 's') {
+        ev.preventDefault()
+        setSelectModeOpen((open) => {
+          const next = !open
+          if (next) {
+            setCaptureQuery('')
+            loadCaptureOverlay(joinWrapped)
+          }
+          return next
+        })
+        return false
+      }
+      return true
+    })
+
+    const selDisp = term.onSelectionChange(() => {
+      setSelectionText(term.getSelection() || '')
     })
 
     const fitAddon = new FitAddon()
@@ -168,6 +305,8 @@ export function TerminalView({
     fitAddon.fit()
     term.focus()
     termRef.current = term
+    setSelectionText('')
+    setSelectModeOpen(false)
 
     setStatus('connecting')
     const socket = new WebSocket(
@@ -222,6 +361,8 @@ export function TerminalView({
     return () => {
       window.clearTimeout(fitTimer)
       resizeObs.disconnect()
+      osc52Disp.dispose()
+      selDisp.dispose()
       dataDisp.dispose()
       socket.close()
       term.dispose()
@@ -429,7 +570,41 @@ export function TerminalView({
             )}
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 shrink-0">
+            {copyToast && (
+              <span className="inline-flex items-center gap-1 rounded bg-emerald-500/15 border border-emerald-500/35 px-2 py-0.5 text-[10px] font-medium text-emerald-300">
+                <Check className="h-3 w-3" />
+                {copyToast}
+              </span>
+            )}
+            {activeSession && (
+              <>
+                <button
+                  onClick={() => (selectModeOpen ? setSelectModeOpen(false) : openSelectMode())}
+                  className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] transition-colors border ${
+                    selectModeOpen
+                      ? 'bg-cyan-500/20 border-cyan-500/40 text-cyan-200'
+                      : 'bg-[#1a1a20] hover:bg-[#292932] border-transparent text-[#e5e5ea]'
+                  }`}
+                  title="Open clean plain-text Select & Copy view (bypasses tmux/CLI mouse capture, joins wrapped lines; Cmd/Ctrl+Shift+S)"
+                >
+                  <FileText className="h-3 w-3 text-cyan-400" />
+                  <span>{selectModeOpen ? 'Back to Live' : 'Select / Copy'}</span>
+                </button>
+                <button
+                  onClick={copySelectionOrScreen}
+                  className="inline-flex items-center gap-1 rounded bg-[#1a1a20] hover:bg-[#292932] px-2 py-0.5 text-[11px] text-[#e5e5ea] transition-colors"
+                  title={
+                    selectionText
+                      ? 'Copy current terminal selection (Cmd+C / Ctrl+Shift+C)'
+                      : 'Copy recent terminal output (or hold Option/Shift + drag to select directly)'
+                  }
+                >
+                  <Copy className="h-3 w-3 text-cyan-400" />
+                  <span className="hidden md:inline">{selectionText ? 'Copy Selection' : 'Copy Output'}</span>
+                </button>
+              </>
+            )}
             {status === 'closed' && activeSession && (
               <button
                 onClick={() => setReconnectSeq((n) => n + 1)}
@@ -462,7 +637,126 @@ export function TerminalView({
         </div>
 
         {activeSession ? (
-          <div ref={containerRef} className="flex-1 min-h-0 w-full overflow-hidden" />
+          <div className="relative flex-1 min-h-0 w-full overflow-hidden">
+            <div ref={containerRef} className="h-full w-full overflow-hidden" />
+
+            {/* Floating quick-copy pill whenever user selects text directly (e.g. Option+drag) */}
+            {!selectModeOpen && selectionText && (
+              <button
+                onClick={() => {
+                  copyToClipboard(selectionText, `Copied ${selectionText.length} chars`)
+                  termRef.current?.clearSelection()
+                  termRef.current?.focus()
+                }}
+                className="absolute top-2.5 right-3 z-20 inline-flex items-center gap-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 px-3 py-1.5 text-xs font-semibold shadow-xl"
+              >
+                <Copy className="h-3.5 w-3.5" />
+                Copy Selection ({selectionText.length} chars)
+              </button>
+            )}
+
+            {/* Clean plain-text Select & Copy overlay (completely bypasses tmux & CLI mouse interception) */}
+            {selectModeOpen && (
+              <div
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    setSelectModeOpen(false)
+                    termRef.current?.focus()
+                  }
+                }}
+                className="absolute inset-0 z-30 flex flex-col bg-[#050507]/98 backdrop-blur-sm"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 bg-[#0d0d10] border-b border-[#1a1a20] text-xs">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-semibold text-cyan-300">Plain-Text Select &amp; Copy</span>
+                    <span className="text-[11px] text-[#9b9ba8] hidden sm:inline">
+                      Drag freely with mouse/trackpad · Cmd+C · no tmux/TUI mouse capture
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <div className="relative">
+                      <Search className="h-3 w-3 text-[#71717e] absolute left-2 top-1/2 -translate-y-1/2" />
+                      <input
+                        name="terminal-copy-filter"
+                        autoComplete="off"
+                        data-1p-ignore="true"
+                        data-lpignore="true"
+                        data-form-type="other"
+                        value={captureQuery}
+                        onChange={(e) => setCaptureQuery(e.target.value)}
+                        placeholder="Filter lines..."
+                        className="w-36 sm:w-44 rounded bg-[#050507] border border-[#27272f] pl-6 pr-2 py-1 text-[11px] text-[#f4f4f6] placeholder:text-[#71717e] focus:outline-none focus:border-cyan-500"
+                      />
+                    </div>
+                    <label className="inline-flex items-center gap-1 text-[11px] text-[#cbcbd4] cursor-pointer px-1.5">
+                      <input
+                        type="checkbox"
+                        checked={joinWrapped}
+                        onChange={(e) => {
+                          const next = e.target.checked
+                          setJoinWrapped(next)
+                          loadCaptureOverlay(next)
+                        }}
+                        className="accent-cyan-400"
+                      />
+                      Join wraps
+                    </label>
+                    <button
+                      onClick={() => loadCaptureOverlay(joinWrapped)}
+                      disabled={captureLoading}
+                      className="rounded bg-[#1a1a20] hover:bg-[#292932] px-2 py-1 text-[11px] text-[#e5e5ea]"
+                      title="Refresh captured scrollback"
+                    >
+                      <RefreshCw className={`h-3 w-3 ${captureLoading ? 'animate-spin text-cyan-400' : ''}`} />
+                    </button>
+                    <button
+                      onClick={() => {
+                        const sel = window.getSelection()?.toString()
+                        const textToCopy =
+                          sel ||
+                          (captureQuery.trim()
+                            ? capturedText
+                                .split('\n')
+                                .filter((ln) => ln.toLowerCase().includes(captureQuery.trim().toLowerCase()))
+                                .join('\n')
+                            : capturedText)
+                        copyToClipboard(textToCopy, sel ? 'Copied selection' : 'Copied buffer')
+                      }}
+                      className="inline-flex items-center gap-1 rounded bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-500/40 px-2.5 py-1 text-[11px] font-medium text-cyan-200"
+                    >
+                      <Copy className="h-3 w-3" />
+                      Copy
+                    </button>
+                    <button
+                      onClick={() => {
+                        setSelectModeOpen(false)
+                        termRef.current?.focus()
+                      }}
+                      className="inline-flex items-center gap-1 rounded bg-[#1a1a20] hover:bg-[#292932] px-2 py-1 text-[11px] text-[#e5e5ea]"
+                      title="Return to live terminal (Esc)"
+                    >
+                      <X className="h-3 w-3" />
+                      Close
+                    </button>
+                  </div>
+                </div>
+
+                <pre
+                  ref={capturePreRef}
+                  className="flex-1 overflow-auto p-3.5 font-mono text-[12.5px] leading-relaxed text-[#f4f4f6] select-text whitespace-pre-wrap break-words selection:bg-cyan-500/35 selection:text-white"
+                >
+                  {captureLoading && !capturedText
+                    ? 'Capturing tmux scrollback...'
+                    : captureQuery.trim()
+                      ? capturedText
+                          .split('\n')
+                          .filter((ln) => ln.toLowerCase().includes(captureQuery.trim().toLowerCase()))
+                          .join('\n') || '(No matching lines)'
+                      : capturedText || '(Terminal buffer is empty)'}
+                </pre>
+              </div>
+            )}
+          </div>
         ) : (
           <div className="flex-1 flex flex-col items-center justify-center gap-3 text-slate-400 p-6 text-center">
             <TerminalIcon className="h-8 w-8 text-slate-600" />

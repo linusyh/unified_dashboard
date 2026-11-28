@@ -8,6 +8,7 @@ from pydantic import BaseModel
 
 from app.services.tmux_pty import (
     TmuxPtyBridge,
+    capture_tmux_pane,
     ensure_tmux_session,
     kill_tmux_session,
     list_tmux_sessions,
@@ -56,6 +57,22 @@ async def rename_session(session_name: str, req: RenameSessionRequest) -> dict:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except FileExistsError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@router.get("/api/terminal/sessions/{session_name}/capture")
+async def capture_session_text(
+    session_name: str,
+    lines: int = 1000,
+    join_wrapped: bool = True,
+) -> dict:
+    try:
+        return await capture_tmux_pane(session_name, lines=lines, join_wrapped=join_wrapped)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 

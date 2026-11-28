@@ -76,6 +76,11 @@ def test_terminal_session_validation_and_lifecycle():
     assert listed.status_code == 200
     assert any(s["name"] == session_name for s in listed.json()["sessions"])
 
+    captured = client.get(f"/api/terminal/sessions/{session_name}/capture", params={"lines": 100})
+    assert captured.status_code == 200
+    assert captured.json()["session"] == session_name
+    assert isinstance(captured.json()["text"], str)
+
     renamed_name = "aod-pytest-renamed"
     renamed = client.patch(f"/api/terminal/sessions/{session_name}", json={"new_name": renamed_name})
     assert renamed.status_code == 200

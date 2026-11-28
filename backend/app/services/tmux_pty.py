@@ -151,6 +151,8 @@ async def ensure_tmux_session(
             raise RuntimeError(f"Failed to create tmux session '{name}' (exit {code}).")
         await _run_tmux(["set-option", "-t", name, "mouse", "on"], capture_output=False)
         await _run_tmux(["set-option", "-t", name, "history-limit", "50000"], capture_output=False)
+        await _run_tmux(["set-option", "-s", "set-clipboard", "on"], capture_output=False)
+        await _run_tmux(["set-option", "-t", name, "allow-passthrough", "on"], capture_output=False)
         created = True
 
     if command and created:
@@ -171,6 +173,34 @@ async def ensure_tmux_session(
         "created": 0,
         "current_command": command or "shell",
         "current_path": work_dir,
+    }
+
+
+async def capture_tmux_pane(
+    name: str,
+    *,
+    lines: int = 1000,
+    join_wrapped: bool = True,
+) -> dict[str, Any]:
+    """Capture plain-text pane content + scrollback from tmux (with wrapped lines joined cleanly)."""
+    validate_session_name(name)
+    safe_lines = max(50, min(lines, 10000))
+    args = ["capture-pane", "-p", "-t", name, "-S", f"-{safe_lines}"]
+    if join_wrapped:
+        args.insert(2, "-J")
+    code, out, err = await _run_tmux(args, timeout=5.0, capture_output=True)
+    if code != 0:
+        if "can't find" in err.lower() or "no server" in err.lower():
+            raise KeyError(f"Session not found: {name}")
+        raise RuntimeError(f"Failed to capture pane for '{name}': {err}")
+    # Preserve internal whitespace/blank lines, trim only trailing blank lines at bottom
+    cleaned = out.rstrip("\n")
+    return {
+        "session": name,
+        "lines": safe_lines,
+        "joined_wrapped": join_wrapped,
+        "text": cleaned,
+        "line_count": len(cleaned.splitlines()) if cleaned else 0,
     }
 
 
