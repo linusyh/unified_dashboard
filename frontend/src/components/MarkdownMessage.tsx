@@ -1,10 +1,25 @@
 import 'katex/dist/katex.min.css'
-import { Check, Copy } from 'lucide-react'
-import { memo, useMemo, useState } from 'react'
+import { Component, createContext, lazy, memo, Suspense, useContext, useMemo, type ReactNode } from 'react'
 import ReactMarkdown, { type Components } from 'react-markdown'
 import rehypeKatex from 'rehype-katex'
 import remarkGfm from 'remark-gfm'
 import remarkMath from 'remark-math'
+import { CodeBlock } from './CodeBlock'
+
+// The diagram UI (and, from it, the mermaid library) is code-split: nothing loads until a message
+// actually contains a mermaid fence.
+const MermaidDiagram = lazy(() => import('./mermaid/MermaidDiagram').then((m) => ({ default: m.MermaidDiagram })))
+
+/** Falls back to the plain code block if the diagram chunk fails to load (e.g. offline). */
+class MermaidLoadBoundary extends Component<{ fallback: ReactNode; children: ReactNode }, { failed: boolean }> {
+  state = { failed: false }
+  static getDerivedStateFromError() {
+    return { failed: true }
+  }
+  render() {
+    return this.state.failed ? this.props.fallback : this.props.children
+  }
+}
 
 /**
  * Convert \[...\] and \(...\) LaTeX delimiters to $$...$$ and $...$ outside code fences/spans
@@ -23,32 +38,33 @@ function normalizeMathDelimiters(input: string): string {
     .join('')
 }
 
-function CodeBlock({ language, code }: { language: string; code: string }) {
-  const [copied, setCopied] = useState(false)
+/** Per-message context so the hoisted `code` renderer can see the source text and streaming state. */
+const MarkdownSourceContext = createContext<{ source: string; streaming: boolean }>({ source: '', streaming: false })
 
-  const handleCopy = () => {
-    navigator.clipboard.writeText(code)
-    setCopied(true)
-    setTimeout(() => setCopied(false), 1600)
-  }
+/**
+ * True when the fenced block at [start, end) in `source` ends with a closing fence matching its opener.
+ * An unclosed fence (still streaming) runs to the end of the document without one.
+ */
+function isFenceClosed(source: string, start: number, end: number): boolean {
+  const lines = source.slice(start, end).replace(/\s+$/, '').split('\n')
+  if (lines.length < 2) return false
+  const strip = (l: string) => l.replace(/^(?:\s*>)*\s*/, '')
+  const open = /^(`{3,}|~{3,})/.exec(strip(lines[0]))
+  const close = /^(`{3,}|~{3,})\s*$/.exec(strip(lines[lines.length - 1]))
+  return Boolean(open && close && close[1][0] === open[1][0] && close[1].length >= open[1].length)
+}
 
+function MermaidFence({ code, start, end }: { code: string; start?: number; end?: number }) {
+  const { source, streaming } = useContext(MarkdownSourceContext)
+  const closed = start !== undefined && end !== undefined && isFenceClosed(source, start, end)
+  const plain = <CodeBlock language="mermaid" code={code} />
+  if (streaming && !closed) return plain
   return (
-    <div className="my-2.5 rounded-lg bg-[#050507] border border-slate-800 overflow-hidden">
-      <div className="flex items-center justify-between px-3 py-1.5 bg-[#0d0d10] border-b border-[#1a1a20] text-[10px] font-mono text-[#9b9ba8]">
-        <span className="uppercase tracking-wider">{language || 'code'}</span>
-        <button
-          onClick={handleCopy}
-          className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-[#1a1a20] text-[#cbcbd4]"
-          title="Copy code"
-        >
-          {copied ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
-          {copied ? 'Copied' : 'Copy'}
-        </button>
-      </div>
-      <pre className="p-3 font-mono text-xs text-[#f4f4f6] overflow-x-auto leading-relaxed">
-        <code>{code}</code>
-      </pre>
-    </div>
+    <MermaidLoadBoundary fallback={plain}>
+      <Suspense fallback={plain}>
+        <MermaidDiagram code={code} streaming={streaming} />
+      </Suspense>
+    </MermaidLoadBoundary>
   )
 }
 
@@ -98,12 +114,18 @@ const MD_COMPONENTS: Components = {
   ),
   td: ({ children }) => <td className="px-3 py-2 border-t border-slate-800/70 text-slate-200">{children}</td>,
   pre: ({ children }) => <>{children}</>,
-  code: ({ className, children }) => {
+  code: ({ className, children, node }) => {
     const raw = String(children ?? '')
     const match = /language-([^\s]+)/.exec(className || '')
     const isBlock = Boolean(match) || raw.includes('\n')
     if (isBlock) {
-      return <CodeBlock language={match?.[1] ?? ''} code={raw.replace(/\n$/, '')} />
+      const code = raw.replace(/\n$/, '')
+      if (match?.[1].toLowerCase() === 'mermaid') {
+        return (
+          <MermaidFence code={code} start={node?.position?.start.offset} end={node?.position?.end.offset} />
+        )
+      }
+      return <CodeBlock language={match?.[1] ?? ''} code={code} />
     }
     return (
       <code className="rounded bg-slate-800/80 border border-slate-700/60 px-1.5 py-0.5 font-mono text-[12px] text-cyan-300">
@@ -113,18 +135,28 @@ const MD_COMPONENTS: Components = {
   },
 }
 
-export const MarkdownMessage = memo(function MarkdownMessage({ content }: { content: string }) {
+export const MarkdownMessage = memo(function MarkdownMessage({
+  content,
+  streaming = false,
+}: {
+  content: string
+  /** True while the message is still streaming: unclosed mermaid fences stay as plain code. */
+  streaming?: boolean
+}) {
   const prepared = useMemo(() => normalizeMathDelimiters(content), [content])
+  const ctx = useMemo(() => ({ source: prepared, streaming }), [prepared, streaming])
 
   return (
-    <div className="md-body text-sm leading-relaxed text-slate-100 space-y-2.5 break-words">
-      <ReactMarkdown
-        remarkPlugins={REMARK_PLUGINS}
-        rehypePlugins={REHYPE_PLUGINS}
-        components={MD_COMPONENTS}
-      >
-        {prepared}
-      </ReactMarkdown>
+    <div className="md-body text-sm leading-relaxed text-slate-100 space-y-2.5 break-words min-w-0 max-w-full">
+      <MarkdownSourceContext.Provider value={ctx}>
+        <ReactMarkdown
+          remarkPlugins={REMARK_PLUGINS}
+          rehypePlugins={REHYPE_PLUGINS}
+          components={MD_COMPONENTS}
+        >
+          {prepared}
+        </ReactMarkdown>
+      </MarkdownSourceContext.Provider>
     </div>
   )
 })
