@@ -167,11 +167,19 @@ function ReasoningBlock({ text }: { text: string }) {
   )
 }
 
-function MessageContent({ content, role }: { content: string; role: 'user' | 'assistant' }) {
+function MessageContent({
+  content,
+  role,
+  streaming,
+}: {
+  content: string
+  role: 'user' | 'assistant'
+  streaming: boolean
+}) {
   if (role === 'user') {
     return <div className="text-sm leading-relaxed text-slate-100 whitespace-pre-wrap break-words">{content}</div>
   }
-  return <MarkdownMessage content={content} />
+  return <MarkdownMessage content={content} streaming={streaming} />
 }
 
 export const ChatView = memo(function ChatView({
@@ -1366,7 +1374,7 @@ export const ChatView = memo(function ChatView({
                             : ''
                         }
                       >
-                        <MessageContent content={m.content} role={m.role} />
+                        <MessageContent content={m.content} role={m.role} streaming={m.status === 'streaming'} />
                       </div>
                       {m.status !== 'streaming' && (
                         <div
