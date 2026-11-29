@@ -208,7 +208,9 @@ class ChatStore:
         forked_from_thread_id: str | None = None,
         forked_from_message_id: str | None = None,
         engine: str = "legacy",
+        accept_agent_messages: bool = True,
     ) -> dict[str, Any]:
+        """New threads accept agent messages (inbox on) unless created with it off."""
         now = time.time()
         thread_id = uuid.uuid4().hex[:12]
         clean_engine = engine if engine in VALID_ENGINES else "legacy"
@@ -227,8 +229,8 @@ class ChatStore:
                 INSERT INTO threads (
                     id, harness_id, title, workspace_path, model, effort, permission_mode,
                     archived, provider_session_id, forked_from_thread_id, forked_from_message_id,
-                    engine, status, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, 'idle', ?, ?)
+                    engine, accept_agent_messages, status, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, 'idle', ?, ?)
                 """,
                 (
                     thread_id,
@@ -242,6 +244,7 @@ class ChatStore:
                     forked_from_thread_id,
                     forked_from_message_id,
                     clean_engine,
+                    int(accept_agent_messages),
                     now,
                     now,
                 ),
