@@ -68,3 +68,41 @@ def test_sandbox_is_not_live_data() -> None:  # pragma: no cover - guard rail
     live = Path.home() / ".local" / "share" / "agent-ops-dashboard"
     assert settings.data_dir != live
     assert live not in chat_store.db_path.parents
+
+
+@pytest.fixture(autouse=True)
+def _never_start_real_tuis(monkeypatch):
+    """Unit tests must never launch a real agent TUI (a thread created without the fake engine
+    would otherwise start the user's real Claude Code / agy / Hermes in tmux). Test engines set
+    `session_prefix`; live tests opt in with AOD_LIVE_TESTS=1."""
+    if LIVE:
+        yield
+        return
+    from app.engines.tmux_host import HostError, TmuxHostedEngine
+
+    real_start = TmuxHostedEngine._start
+
+    async def guarded(self, session):
+        if not self.session_prefix:
+            raise HostError(f"test tried to start a real {self.harness_id} TUI")
+        return await real_start(self, session)
+
+    monkeypatch.setattr(TmuxHostedEngine, "_start", guarded)
+
+    # Same for the server-based engines: test instances always pass their own binary.
+    from app.engines.codex import CodexEngine
+    from app.engines.opencode import OpencodeEngine
+
+    for cls in (CodexEngine, OpencodeEngine):
+        real_ensure = cls._ensure_server
+
+        def make(real):
+            async def guarded_ensure(self):
+                if not self._binary:
+                    raise RuntimeError(f"test tried to start the real {type(self).__name__} server")
+                return await real(self)
+
+            return guarded_ensure
+
+        monkeypatch.setattr(cls, "_ensure_server", make(real_ensure))
+    yield

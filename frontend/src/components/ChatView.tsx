@@ -54,8 +54,8 @@ import type {
   PendingPermission,
 } from '../types/api'
 import {
-  EngineToggle,
-  LiveBadge,
+  LegacyBadge,
+  SwitchToLiveButton,
   PermissionCard,
   type PermissionCardState,
   ResumeSessionPicker,
@@ -324,7 +324,6 @@ const ChatPanel = memo(function ChatPanel({
   }, [])
   const [newModel, setNewModel] = useState<string>('')
   const [creating, setCreating] = useState(false)
-  const [newEngine, setNewEngine] = useState<ChatEngine>('legacy')
   const [engines, setEngines] = useState<Record<string, EngineCapabilities>>({})
   const [permCards, setPermCards] = useState<Record<string, PermissionCardState[]>>({})
   const [showResumePicker, setShowResumePicker] = useState(false)
@@ -410,11 +409,6 @@ const ChatPanel = memo(function ChatPanel({
       .then((res) => setEngines(res.engines ?? {}))
       .catch(() => {})
   }, [])
-
-  // New threads default to Live whenever the chosen harness has a live engine.
-  useEffect(() => {
-    setNewEngine(engines[newHarness] ? 'live' : 'legacy')
-  }, [newHarness, engines])
 
   useEffect(() => {
     setHandoffMode(activeThreadId ? terminalHandoffs.get(activeThreadId) ?? null : null)
@@ -948,7 +942,7 @@ const ChatPanel = memo(function ChatPanel({
         harness_id: newHarness,
         workspace_path: newWorkspace.trim() || undefined,
         model: newModel.trim() || undefined,
-        engine: newEngine,
+        engine: 'live',
       })
       await onRefreshThreads()
       onSelectThread(res.thread.id)
@@ -1303,15 +1297,6 @@ const ChatPanel = memo(function ChatPanel({
             </div>
 
             <div>
-              <div className="text-[11px] text-slate-400 mb-1">Engine</div>
-              <EngineToggle
-                value={newEngine}
-                liveAvailable={Boolean(engines[newHarness])}
-                onChange={setNewEngine}
-              />
-            </div>
-
-            <div>
               <label className="text-[11px] text-slate-400 block mb-1">Model override (optional)</label>
               <input
                 name="model-override"
@@ -1488,7 +1473,7 @@ const ChatPanel = memo(function ChatPanel({
                         <GitFork className="h-2.5 w-2.5" />
                       </span>
                     )}
-                    {t.engine === 'live' && <LiveBadge />}
+                    {t.engine === 'legacy' && <LegacyBadge />}
                     {t.status === 'running' && (
                       <span className="h-1.5 w-1.5 rounded-full bg-cyan-400 animate-pulse" />
                     )}
@@ -1643,14 +1628,12 @@ const ChatPanel = memo(function ChatPanel({
         <Pencil className="h-3.5 w-3.5" />
         Rename
       </button>
-      {(threadIsLive || threadEngineCaps) && (
-        <EngineToggle
-          value={threadIsLive ? 'live' : 'legacy'}
+      {!threadIsLive && (
+        <SwitchToLiveButton
           liveAvailable={Boolean(threadEngineCaps)}
           disabled={running || switchingEngine}
           disabledReason={running ? "Can't switch engine while a turn is running" : 'Switching...'}
-          onChange={handleSwitchEngine}
-          size="xs"
+          onSwitch={() => void handleSwitchEngine('live')}
         />
       )}
       <AgentInboxButton

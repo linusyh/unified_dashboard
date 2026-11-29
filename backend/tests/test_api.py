@@ -124,13 +124,14 @@ def test_unified_chat_crud_streaming_and_terminal_handoff(tmp_path, monkeypatch)
 
     monkeypatch.setattr(chat_router, "stream_harness_turn", fake_stream)
 
-    # Create thread
-    create = client.post(
+    # New threads can't use the deprecated legacy engine...
+    refused = client.post(
         "/api/chat/threads",
-        json={"harness_id": "claude", "workspace_path": str(tmp_path)},
+        json={"harness_id": "claude", "workspace_path": str(tmp_path), "engine": "legacy"},
     )
-    assert create.status_code == 200
-    thread_id = create.json()["thread"]["id"]
+    assert refused.status_code == 400 and "deprecated" in refused.json()["detail"]
+    # ...but existing legacy threads keep working (and can't be switched back to legacy once live).
+    thread_id = test_store.create_thread("claude", workspace_path=str(tmp_path), engine="legacy")["id"]
 
     # Stream turn over WebSocket
     events = []
@@ -202,6 +203,8 @@ def test_unified_chat_crud_streaming_and_terminal_handoff(tmp_path, monkeypatch)
     assert forked["forked_from_thread_id"] == thread_id
     assert forked["forked_from_message_id"] == first_user_msg_id
     assert forked["provider_session_id"] is None
+    assert forked["engine"] == "live"  # a fork never starts on the deprecated legacy engine
+    test_store.update_thread(forked["id"], engine="legacy")  # exercise seeding through the fake runner
     assert len(forked["messages"]) == 1
     assert forked["messages"][0]["content"] == "List project files"
 
@@ -224,10 +227,7 @@ def test_unified_chat_crud_streaming_and_terminal_handoff(tmp_path, monkeypatch)
     assert client.get(f"/api/chat/threads/{thread_id}").status_code == 404
 
     # Verify Antigravity also supports CLI terminal resume fallback (`agy --resume`)
-    agy_thread = client.post(
-        "/api/chat/threads",
-        json={"harness_id": "antigravity", "workspace_path": str(tmp_path)},
-    ).json()["thread"]
+    agy_thread = test_store.create_thread("antigravity", workspace_path=str(tmp_path), engine="legacy")
     test_store.update_thread(agy_thread["id"], provider_session_id="conv-abc-123")
     agy_term = client.post(f"/api/chat/threads/{agy_thread['id']}/terminal")
     assert agy_term.status_code == 200
@@ -236,10 +236,7 @@ def test_unified_chat_crud_streaming_and_terminal_handoff(tmp_path, monkeypatch)
     client.delete(f"/api/chat/threads/{agy_thread['id']}")
 
     # Verify OpenCode also supports CLI terminal resume fallback (`opencode -s`)
-    oc_thread = client.post(
-        "/api/chat/threads",
-        json={"harness_id": "opencode", "workspace_path": str(tmp_path)},
-    ).json()["thread"]
+    oc_thread = test_store.create_thread("opencode", workspace_path=str(tmp_path), engine="legacy")
     test_store.update_thread(oc_thread["id"], provider_session_id="ses_test123")
     oc_term = client.post(f"/api/chat/threads/{oc_thread['id']}/terminal")
     assert oc_term.status_code == 200
@@ -377,7 +374,7 @@ def test_shared_brain_memory_skills_context_and_mcp(tmp_path, monkeypatch):
     assert not (fake_home / ".claude" / "skills" / "git-conventions").exists()
 
     # 3. Cross-Harness Handoff Brief + Chat Context Injection + Pasted @ref(thread=..., msg=...)
-    src = test_store.create_thread("antigravity", title="Maxwell Equations", workspace_path=str(tmp_path))
+    src = test_store.create_thread("antigravity", title="Maxwell Equations", workspace_path=str(tmp_path), engine="legacy")
     test_store.add_message(src["id"], "user", "Write Maxwell equations in LaTeX")
     src_asst = test_store.add_message(src["id"], "assistant", "Gauss law and Faraday law written in SI units.")
     # Also add a large 30-row table message to verify compact inline preview + untruncated deep inspection
@@ -428,7 +425,7 @@ def test_shared_brain_memory_skills_context_and_mcp(tmp_path, monkeypatch):
         yield {"type": "text_delta", "text": "Received shared context!"}
 
     monkeypatch.setattr(chat_router, "stream_harness_turn", fake_stream)
-    dst = test_store.create_thread("opencode", title="Continue Physics", workspace_path=str(tmp_path))
+    dst = test_store.create_thread("opencode", title="Continue Physics", workspace_path=str(tmp_path), engine="legacy")
     with client.websocket_connect(f"/ws/chat/{dst['id']}") as ws:
         ws.send_text(
             json.dumps(
@@ -588,7 +585,7 @@ def test_chat_ws_sync_snapshot_and_multi_client_fanout(tmp_path, monkeypatch):
         yield {"type": "text_delta", "text": "second half"}
 
     monkeypatch.setattr(chat_router, "stream_harness_turn", fake_stream)
-    thread = test_store.create_thread("claude", title="Sync Test", workspace_path=str(tmp_path))
+    thread = test_store.create_thread("claude", title="Sync Test", workspace_path=str(tmp_path), engine="legacy")
     url = f"/ws/chat/{thread['id']}"
 
     def drain(ws):
