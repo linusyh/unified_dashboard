@@ -1,30 +1,41 @@
 import {
   Activity,
+  BookOpen,
   Bot,
   Box,
   Brain,
   Cpu,
+  Database,
   Eye,
   EyeOff,
   FolderOpen,
+  Globe,
+  KeyRound,
+  Layers,
   LayoutDashboard,
   MessageSquare,
   MessageSquarePlus,
   Monitor,
   Moon,
   PanelLeftClose,
+  Plug,
   ShieldCheck,
   Sun,
   Terminal,
+  Wrench,
   X,
 } from 'lucide-react'
 import { useEffect, useRef } from 'react'
 import { usePingLatency } from '../hooks/usePingLatency'
 import type { AccentColor, NavTab, TailscaleStatus, ThemeMode } from '../types/api'
+import type { SectionedTab } from '../utils/route'
 
 interface SidebarProps {
   activeTab: NavTab
   onSelect: (tab: NavTab) => void
+  activeSection: string | null
+  onSelectSection: (tab: NavTab, section: string) => void
+  sectionCounts: Partial<Record<string, number>>
   desktopHidden: boolean
   onHideDesktop: () => void
   mobileOpen: boolean
@@ -62,14 +73,36 @@ export const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: typeof LayoutDa
   { id: 'terminal', label: 'Terminal', icon: Terminal, badgeKey: 'sessions' },
   { id: 'files', label: 'Files', icon: FolderOpen },
   { id: 'desktop', label: 'Desktop', icon: Monitor },
-  { id: 'harnesses', label: 'Credentials', icon: Bot },
+  { id: 'harnesses', label: 'Credentials', icon: KeyRound },
   { id: 'docker', label: 'Docker', icon: Box, badgeKey: 'docker' },
   { id: 'system', label: 'System Health', icon: Cpu },
 ]
 
+// Page sections shown as an always-expanded tree under their nav item.
+// Ids and order must match PAGE_SECTIONS in utils/route.ts.
+export const NAV_SECTIONS: Record<SectionedTab, Array<{ id: string; label: string; icon: typeof LayoutDashboard }>> = {
+  brain: [
+    { id: 'memory', label: 'Memory Pool', icon: BookOpen },
+    { id: 'skills', label: 'Skills Registry', icon: Wrench },
+    { id: 'context', label: 'Context & MCP', icon: Plug },
+  ],
+  docker: [
+    { id: 'containers', label: 'Containers', icon: Box },
+    { id: 'images', label: 'Images', icon: Layers },
+    { id: 'volumes', label: 'Volumes', icon: Database },
+  ],
+  harnesses: [
+    { id: 'agents', label: 'Agents', icon: Bot },
+    { id: 'remote', label: 'Remote access', icon: Globe },
+  ],
+}
+
 export function Sidebar({
   activeTab,
   onSelect,
+  activeSection,
+  onSelectSection,
+  sectionCounts,
   desktopHidden,
   onHideDesktop,
   mobileOpen,
@@ -217,6 +250,66 @@ export function Sidebar({
                 : item.badgeKey === 'threads'
                   ? threadCount
                   : null
+
+          const children = (NAV_SECTIONS as Partial<Record<NavTab, (typeof NAV_SECTIONS)['brain']>>)[item.id] ?? null
+          if (children) {
+            return (
+              <div key={item.id}>
+                <button
+                  onClick={() => {
+                    onSelect(item.id)
+                    onCloseMobile()
+                  }}
+                  className={`w-full flex min-h-11 md:min-h-0 items-center justify-between rounded-lg px-3 py-2 text-sm font-medium transition-colors border border-transparent ${
+                    active ? 'text-cyan-300' : 'text-slate-300 hover:bg-slate-900 hover:text-slate-100'
+                  }`}
+                >
+                  <span className="flex items-center gap-2.5">
+                    <Icon className="h-4 w-4 shrink-0" />
+                    {item.label}
+                  </span>
+                  {badge !== null && badge > 0 && (
+                    <span className="rounded-full bg-slate-800 px-2 py-0.5 text-[11px] tabular-nums text-slate-300">
+                      {badge}
+                    </span>
+                  )}
+                </button>
+                <ul className="ml-5 mt-0.5 space-y-0.5 border-l border-slate-800 pl-2">
+                  {children.map((child) => {
+                    const ChildIcon = child.icon
+                    const childActive = active && activeSection === child.id
+                    const count = sectionCounts[child.id]
+                    return (
+                      <li key={child.id}>
+                        <button
+                          aria-current={childActive ? 'page' : undefined}
+                          onClick={() => {
+                            onSelectSection(item.id, child.id)
+                            onCloseMobile()
+                          }}
+                          className={`w-full flex min-h-11 md:min-h-0 items-center justify-between gap-2.5 rounded-lg px-3 py-1.5 text-sm font-medium transition-colors ${
+                            childActive
+                              ? 'bg-cyan-500/15 text-cyan-300 border border-cyan-500/30'
+                              : 'text-slate-300 hover:bg-slate-900 hover:text-slate-100 border border-transparent'
+                          }`}
+                        >
+                          <span className="flex items-center gap-2.5">
+                            <ChildIcon className="h-4 w-4 shrink-0" />
+                            {child.label}
+                          </span>
+                          {count !== undefined && (
+                            <span className="rounded-full bg-slate-800 px-2 py-0.5 text-[11px] tabular-nums text-slate-300">
+                              {count}
+                            </span>
+                          )}
+                        </button>
+                      </li>
+                    )
+                  })}
+                </ul>
+              </div>
+            )
+          }
 
           return (
             <button

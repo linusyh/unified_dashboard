@@ -28,7 +28,14 @@ import type {
   UiComment,
 } from './types/api'
 import type { DomTargetInfo } from './utils/domCommentTarget'
-import { buildPath, parseRoute } from './utils/route'
+import {
+  buildPath,
+  normalizeSection,
+  parseRoute,
+  type BrainSection,
+  type CredentialsSection,
+  type DockerSection,
+} from './utils/route'
 
 export default function App() {
   const viewportRef = useRef<HTMLDivElement>(null)
@@ -36,6 +43,8 @@ export default function App() {
   // deep links and Back/Forward restore the same view.
   const [initialRoute] = useState(() => parseRoute(window.location.pathname))
   const [activeTab, setActiveTab] = useState<NavTab>(initialRoute.tab)
+  // Section of a sectioned page (Brain, Docker, Credentials); null for other tabs.
+  const [section, setSection] = useState<string | null>(initialRoute.section)
   const [desktopSidebarHidden, setDesktopSidebarHidden] = useState<boolean>(() => {
     return localStorage.getItem('aod-sidebar-hidden') === 'true'
   })
@@ -114,13 +123,14 @@ export default function App() {
 
   useEffect(() => {
     // The list has its own history entry even when desktop has a selected thread.
-    replacePath(buildPath(activeTab, chatListOpen ? null : activeThreadId, activeSession))
-  }, [activeTab, activeThreadId, activeSession, chatListOpen])
+    replacePath(buildPath(activeTab, chatListOpen ? null : activeThreadId, activeSession, section))
+  }, [activeTab, activeThreadId, activeSession, chatListOpen, section])
 
   useEffect(() => {
     const onPopState = () => {
       const route = parseRoute(window.location.pathname)
       setActiveTab(route.tab)
+      setSection(route.section)
       if (route.tab === 'chat') {
         setChatListOpen(!route.threadId)
         if (route.threadId) setActiveThreadId(route.threadId)
@@ -140,6 +150,13 @@ export default function App() {
     const showChatList = tab === 'chat' && window.matchMedia('(width < 64rem)').matches
     if (tab === 'chat') setChatListOpen(showChatList)
     pushPath(tab === 'terminal' ? '/terminal' : buildPath(tab, showChatList ? null : activeThreadId, activeSession))
+    setSection(normalizeSection(tab, null))
+    setActiveTab(tab)
+  }
+
+  const navigateSection = (tab: NavTab, next: string) => {
+    pushPath(buildPath(tab, null, null, next))
+    setSection(normalizeSection(tab, next))
     setActiveTab(tab)
   }
 
@@ -429,6 +446,9 @@ export default function App() {
       <Sidebar
         activeTab={activeTab}
         onSelect={navigateTab}
+        activeSection={section}
+        onSelectSection={navigateSection}
+        sectionCounts={{ containers: docker?.containers.length }}
         desktopHidden={desktopSidebarHidden}
         onHideDesktop={() => setDesktopSidebarHidden(true)}
         mobileOpen={mobileOpen}
@@ -571,6 +591,7 @@ export default function App() {
             )}
             {activeTab === 'brain' && (
               <BrainView
+                section={normalizeSection('brain', section) as BrainSection}
                 onOpenChatThread={openChatThread}
                 onRefreshThreads={refreshThreads}
               />
@@ -592,6 +613,7 @@ export default function App() {
             )}
             {activeTab === 'harnesses' && (
               <HarnessesView
+                section={normalizeSection('harnesses', section) as CredentialsSection}
                 harnesses={harnesses}
                 loading={harnessesLoading}
                 onRefresh={refreshHarnesses}
@@ -603,7 +625,7 @@ export default function App() {
               <FilesView onOpenTerminal={attachSession} onStartAgent={startAgentInFolder} />
             )}
             {activeTab === 'desktop' && <DesktopView dnsName={tailscale?.dns_name} />}
-            {activeTab === 'docker' && <DockerView docker={docker} onRefresh={refreshDocker} />}
+            {activeTab === 'docker' && <DockerView docker={docker} onRefresh={refreshDocker} section={normalizeSection('docker', section) as DockerSection} />}
             {activeTab === 'system' && <SystemView snapshot={snapshot} tailscale={tailscale} />}
           </div>
         </main>

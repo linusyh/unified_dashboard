@@ -5,7 +5,6 @@ import {
   Download,
   Edit3,
   Link2,
-  Plug,
   Plus,
   RefreshCw,
   Search,
@@ -25,17 +24,17 @@ import type {
   McpStatusResponse,
 } from '../types/api'
 import { MarkdownMessage } from './MarkdownMessage'
+import type { BrainSection } from '../utils/route'
 
 interface BrainViewProps {
+  section: BrainSection
   onOpenChatThread: (threadId: string) => void
   onRefreshThreads: () => Promise<void>
 }
 
-type BrainTab = 'memory' | 'skills' | 'context'
 const ALL_TARGETS = ['antigravity', 'claude', 'codex', 'opencode', 'hermes'] as const
 
-export function BrainView({ onOpenChatThread, onRefreshThreads }: BrainViewProps) {
-  const [subTab, setSubTab] = useState<BrainTab>('memory')
+export function BrainView({ section: subTab, onOpenChatThread, onRefreshThreads }: BrainViewProps) {
   const [error, setError] = useState<string | null>(null)
 
   // Memory state
@@ -293,49 +292,26 @@ export function BrainView({ onOpenChatThread, onRefreshThreads }: BrainViewProps
 
   return (
     <div className="space-y-5">
-      {/* Header & Sub-tabs */}
+      {/* Header (sections are chosen in the sidebar tree) */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h1 className="flex items-center gap-2 text-xl font-semibold tracking-tight text-slate-100">
             <Brain className="h-5 w-5 text-cyan-400" />
-            Shared Brain
+            Shared Brain <span className="text-slate-500">/</span>{' '}
+            {subTab === 'memory' ? 'Memory Pool' : subTab === 'skills' ? 'Skills Registry' : 'Context & MCP'}
+            {subTab === 'memory' && pendingCount > 0 && (
+              <span className="rounded-full bg-amber-500/15 border border-amber-500/30 px-2 py-0.5 text-[11px] font-medium text-amber-300">
+                {pendingCount} pending review
+              </span>
+            )}
           </h1>
           <p className="text-xs text-slate-400">
-            Canonical Memory Pool, Synced SKILL.md Registry, Cross-Harness Context Briefs, and Local MCP Server.
+            {subTab === 'memory'
+              ? 'Canonical memories shared by every harness. New memories wait here for your review.'
+              : subTab === 'skills'
+                ? 'SKILL.md files synced across harnesses.'
+                : 'Cross-harness thread briefs and the local MCP server.'}
           </p>
-        </div>
-
-        <div className="inline-flex max-w-full flex-wrap items-center rounded-lg bg-slate-900 border border-slate-800 p-0.5 text-xs self-start">
-          {(
-            [
-              { id: 'memory', label: 'Memory Pool', icon: BookOpen, badge: pendingCount > 0 ? pendingCount : null },
-              { id: 'skills', label: 'Skills Registry', icon: Wrench, badge: skills.length || null },
-              { id: 'context', label: 'Context & MCP', icon: Plug, badge: null },
-            ] as const
-          ).map((tab) => {
-            const Icon = tab.icon
-            const active = subTab === tab.id
-            return (
-              <button
-                key={tab.id}
-                onClick={() => setSubTab(tab.id)}
-                aria-pressed={active}
-                className={`inline-flex min-h-10 items-center gap-1.5 rounded-md px-2 py-1.5 font-medium transition-colors sm:min-h-0 sm:px-3 ${
-                  active
-                    ? 'bg-cyan-500/15 text-cyan-300 border border-cyan-500/30'
-                    : 'text-slate-400 hover:text-slate-100 border border-transparent'
-                }`}
-              >
-                <Icon className="h-3.5 w-3.5" />
-                <span>{tab.label}</span>
-                {tab.badge !== null && (
-                  <span className="rounded-full bg-slate-800 px-1.5 text-[10px] tabular-nums text-slate-300">
-                    {tab.badge}
-                  </span>
-                )}
-              </button>
-            )
-          })}
         </div>
       </div>
 

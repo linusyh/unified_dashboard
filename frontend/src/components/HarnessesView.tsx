@@ -1,9 +1,10 @@
-import { useState } from 'react'
-import { Bot, CheckCircle2, Globe, KeyRound, MessageSquare, RefreshCw, Terminal, XCircle } from 'lucide-react'
+import { Bot, CheckCircle2, KeyRound, MessageSquare, RefreshCw, Terminal, XCircle } from 'lucide-react'
 import { RemoteMcpPanel } from './RemoteMcpPanel'
+import type { CredentialsSection } from '../utils/route'
 import type { HarnessStatus } from '../types/api'
 
 interface HarnessesViewProps {
+  section: CredentialsSection
   harnesses: HarnessStatus[]
   loading: boolean
   onRefresh: () => void
@@ -11,37 +12,21 @@ interface HarnessesViewProps {
   onOpenHarnessTerminal: (harnessId: string, mode: 'cli' | 'login') => void
 }
 
-type CredTab = 'agents' | 'remote'
-const TAB_KEY = 'aod.credentials.tab'
-
 export function HarnessesView({
+  section: tab,
   harnesses,
   loading,
   onRefresh,
   onStartHarnessChat,
   onOpenHarnessTerminal,
 }: HarnessesViewProps) {
-  const [tab, setTab] = useState<CredTab>(() => {
-    try {
-      return localStorage.getItem(TAB_KEY) === 'remote' ? 'remote' : 'agents'
-    } catch {
-      return 'agents'
-    }
-  })
-  const pick = (t: CredTab) => {
-    setTab(t)
-    try {
-      localStorage.setItem(TAB_KEY, t)
-    } catch {
-      /* ignore */
-    }
-  }
-
   return (
     <div className="space-y-6">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="min-w-0">
-          <h1 className="text-xl font-semibold tracking-tight text-slate-100">Credentials</h1>
+          <h1 className="text-xl font-semibold tracking-tight text-slate-100">
+            Credentials <span className="text-slate-500">/</span> {tab === 'agents' ? 'Agents' : 'Remote access'}
+          </h1>
           <p className="text-xs text-slate-400">
             {tab === 'agents'
               ? 'Delegated native authentication across your subscriptions. Launch or re-authenticate any CLI in a persistent tmux terminal.'
@@ -49,33 +34,6 @@ export function HarnessesView({
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
-          <div className="inline-flex items-center rounded-lg border border-slate-800 bg-slate-900 p-0.5 text-xs" role="tablist">
-            {(
-              [
-                { id: 'agents', label: 'Agents', icon: Bot },
-                { id: 'remote', label: 'Remote access', icon: Globe },
-              ] as const
-            ).map((t) => {
-              const Icon = t.icon
-              const active = tab === t.id
-              return (
-                <button
-                  key={t.id}
-                  role="tab"
-                  aria-selected={active}
-                  onClick={() => pick(t.id)}
-                  className={`inline-flex min-h-10 items-center gap-1.5 rounded-md border px-3 py-1.5 font-medium transition-colors sm:min-h-0 ${
-                    active
-                      ? 'border-cyan-500/30 bg-cyan-500/15 text-cyan-300'
-                      : 'border-transparent text-slate-400 hover:text-slate-100'
-                  }`}
-                >
-                  <Icon className="h-3.5 w-3.5" />
-                  {t.label}
-                </button>
-              )
-            })}
-          </div>
           {tab === 'agents' && (
         <button
           onClick={onRefresh}

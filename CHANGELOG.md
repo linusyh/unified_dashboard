@@ -10,7 +10,7 @@ All notable changes to the Agent Ops Dashboard. The format follows
 - **Remote shared-brain MCP.** Agents on your other tailnet machines can use the
   shared-brain tools over HTTP at `/mcp` (MCP Streamable HTTP, JSON responses).
   - Each remote agent needs its own bearer token, created and revoked under Credentials >
-    Remote access (Credentials now has Agents / Remote access tabs). Only a hash is stored, and the token is shown once.
+    Remote access. Only a hash is stored, and the token is shown once.
     A "Connect an agent" guide gives the exact commands for Claude Code, Codex and
     Antigravity (and a JSON config for other clients), with the tailnet address filled in.
   - `read` tokens can search and read threads, messages and memories.
@@ -31,6 +31,15 @@ All notable changes to the Agent Ops Dashboard. The format follows
     Credential locations (SSH/GPG keys, cloud and harness auth files, browser profiles,
     keyrings, the dashboard's own secrets, /proc) are always blocked, including through
     symlinks. Deletes go to the desktop Trash unless you choose permanent delete.
+
+### Changed
+- **The sidebar is a tree.** Page sections are listed under their page instead of as
+  tabs inside it, and each has its own address:
+  - Shared Brain: Memory Pool, Skills Registry, Context & MCP (`/brain/skills`, …)
+  - Credentials: Agents, Remote access (`/harnesses/remote`)
+  - Docker: Containers, Images, Volumes (`/docker/images`, …)
+- Shared Brain > Context & MCP: the Local MCP Server panel spans the full width under the
+  thread index.
 
 ## [0.3.7] - 2026-11-29
 

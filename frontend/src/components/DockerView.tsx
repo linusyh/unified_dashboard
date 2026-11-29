@@ -1,7 +1,6 @@
 import {
   AlertTriangle,
   Box,
-  Database,
   HardDrive,
   Layers,
   LayoutGrid,
@@ -16,6 +15,7 @@ import {
 } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, formatBytes, wsUrl } from '../api/client'
+import type { DockerSection } from '../utils/route'
 import type {
   DockerContainer,
   DockerImage,
@@ -25,15 +25,14 @@ import type {
 } from '../types/api'
 
 interface DockerViewProps {
+  section: DockerSection
   docker: DockerListResponse | null
   onRefresh: () => void
 }
 
-type DockerSubTab = 'containers' | 'images' | 'volumes'
 type ViewMode = 'table' | 'grid'
 
-export function DockerView({ docker, onRefresh }: DockerViewProps) {
-  const [subTab, setSubTab] = useState<DockerSubTab>('containers')
+export function DockerView({ docker, onRefresh, section: subTab }: DockerViewProps) {
   const [viewMode, setViewMode] = useState<ViewMode>(() => {
     const saved = localStorage.getItem('aod-docker-view')
     return saved === 'grid' || saved === 'table' ? saved : 'table'
@@ -42,6 +41,10 @@ export function DockerView({ docker, onRefresh }: DockerViewProps) {
   const [images, setImages] = useState<DockerImage[]>([])
   const [volumes, setVolumes] = useState<DockerVolume[]>([])
   const [selected, setSelected] = useState<DockerContainer | null>(null)
+  // The log panel belongs to the Containers section.
+  useEffect(() => {
+    if (subTab !== 'containers') setSelected(null)
+  }, [subTab])
   const [logs, setLogs] = useState<string[]>([])
   const [logFilter, setLogFilter] = useState('')
   const [busyId, setBusyId] = useState<string | null>(null)
@@ -161,47 +164,16 @@ export function DockerView({ docker, onRefresh }: DockerViewProps) {
     <div className="space-y-5">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h1 className="text-xl font-semibold tracking-tight text-slate-100">Docker</h1>
+          <h1 className="text-xl font-semibold tracking-tight text-slate-100">
+            Docker <span className="text-slate-500">/</span>{' '}
+            {subTab === 'containers' ? `Containers (${containers.length})` : subTab === 'images' ? `Images (${images.length})` : `Volumes (${volumes.length})`}
+          </h1>
           <p className="text-xs text-slate-400">
             Manage containers, images, volumes, and streaming logs via `/var/run/docker.sock`.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {/* Sub-tabs */}
-          <div className="inline-flex max-w-full flex-wrap items-center rounded-lg bg-slate-900 border border-slate-800 p-0.5 text-xs">
-            {(
-              [
-                { id: 'containers', label: 'Containers', count: containers.length, icon: Box },
-                { id: 'images', label: 'Images', count: images.length, icon: Layers },
-                { id: 'volumes', label: 'Volumes', count: volumes.length, icon: Database },
-              ] as const
-            ).map((tab) => {
-              const Icon = tab.icon
-              const active = subTab === tab.id
-              return (
-                <button
-                  key={tab.id}
-                  onClick={() => {
-                    setSubTab(tab.id)
-                    if (tab.id !== 'containers') setSelected(null)
-                  }}
-                  className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 font-medium transition-colors ${
-                    active
-                      ? 'bg-cyan-500/15 text-cyan-300 border border-cyan-500/30'
-                      : 'text-slate-400 hover:text-slate-100 border border-transparent'
-                  }`}
-                >
-                  <Icon className="h-3.5 w-3.5" />
-                  <span>{tab.label}</span>
-                  <span className="rounded-full bg-slate-800 px-1.5 text-[10px] tabular-nums text-slate-300">
-                    {tab.count}
-                  </span>
-                </button>
-              )
-            })}
-          </div>
-
           {/* Table / Grid toggle */}
           <div className="inline-flex items-center rounded-lg bg-slate-900 border border-slate-800 p-0.5">
             <button
