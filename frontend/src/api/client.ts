@@ -1,4 +1,4 @@
-import type { McpToken, McpTokenScope } from '../types/api'
+import type { FileContent, FileEntry, FileListing, McpToken, McpTokenScope } from '../types/api'
 import type {
   AgentMessage,
   BrainMemory,
@@ -62,6 +62,48 @@ export function wsUrl(path: string): string {
 
 export const api = {
   health: () => fetchJson<HealthInfo>('/api/health'),
+  // ---- File manager ----
+  listFiles: (path: string) => fetchJson<FileListing>(`/api/files/list?path=${encodeURIComponent(path)}`),
+  readFile: (path: string) => fetchJson<FileContent>(`/api/files/read?path=${encodeURIComponent(path)}`),
+  fileDownloadUrl: (path: string, inline = false) =>
+    `/api/files/download?path=${encodeURIComponent(path)}${inline ? '&inline=true' : ''}`,
+  mkdir: (path: string) =>
+    fetchJson<{ entry: FileEntry }>('/api/files/mkdir', { method: 'POST', body: JSON.stringify({ path }) }),
+  renameFile: (path: string, newName: string) =>
+    fetchJson<{ entry: FileEntry }>('/api/files/rename', {
+      method: 'POST',
+      body: JSON.stringify({ path, new_name: newName }),
+    }),
+  copyFiles: (sources: string[], destDir: string, overwrite = false) =>
+    fetchJson<{ done: string[] }>('/api/files/copy', {
+      method: 'POST',
+      body: JSON.stringify({ sources, dest_dir: destDir, overwrite }),
+    }),
+  moveFiles: (sources: string[], destDir: string, overwrite = false) =>
+    fetchJson<{ done: string[] }>('/api/files/move', {
+      method: 'POST',
+      body: JSON.stringify({ sources, dest_dir: destDir, overwrite }),
+    }),
+  deleteFiles: (paths: string[], permanent = false) =>
+    fetchJson<{ deleted: string[] }>('/api/files/delete', {
+      method: 'POST',
+      body: JSON.stringify({ paths, permanent }),
+    }),
+  writeFile: (path: string, content: string, opts: { expectedMtime?: number; create?: boolean } = {}) =>
+    fetchJson<{ entry: FileEntry; mtime: number }>('/api/files/write', {
+      method: 'PUT',
+      body: JSON.stringify({ path, content, expected_mtime: opts.expectedMtime ?? null, create: Boolean(opts.create) }),
+    }),
+  uploadFile: async (dir: string, file: File, overwrite = false) => {
+    const qs = new URLSearchParams({ dir, name: file.name, overwrite: String(overwrite) })
+    const resp = await fetch(`/api/files/upload?${qs}`, { method: 'PUT', body: file })
+    if (!resp.ok) {
+      const err = new Error((await resp.text()) || `HTTP ${resp.status}`) as Error & { status?: number }
+      err.status = resp.status
+      throw err
+    }
+    return (await resp.json()) as { entry: FileEntry }
+  },
   mcpTokens: () => fetchJson<{ tokens: McpToken[] }>('/api/mcp/tokens'),
   createMcpToken: (name: string, scope: McpTokenScope) =>
     fetchJson<{ token: string; record: McpToken }>('/api/mcp/tokens', {

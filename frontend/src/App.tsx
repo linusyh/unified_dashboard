@@ -6,6 +6,7 @@ import { ChatView } from './components/ChatView'
 import { CommentModeLayer } from './components/CommentModeLayer'
 import { CommentsDrawer } from './components/CommentsDrawer'
 import { DesktopView } from './components/DesktopView'
+import { FilesView } from './components/FilesView'
 import { DockerView } from './components/DockerView'
 import { HarnessesView } from './components/HarnessesView'
 import { OverviewView } from './components/OverviewView'
@@ -338,6 +339,13 @@ export default function App() {
     }
   }
 
+  /** Files tab: a new agent chat whose workspace is the chosen folder. */
+  const startAgentInFolder = async (harnessId: string, dir: string) => {
+    const res = await api.createChatThread({ harness_id: harnessId, workspace_path: dir })
+    await refreshThreads()
+    openChatThread(res.thread.id)
+  }
+
   const attachSession = (name: string) => {
     refreshSessions()
     openTerminalSession(name)
@@ -590,6 +598,9 @@ export default function App() {
                 onStartHarnessChat={startHarnessChat}
                 onOpenHarnessTerminal={openHarnessTerminal}
               />
+            )}
+            {activeTab === 'files' && (
+              <FilesView onOpenTerminal={attachSession} onStartAgent={startAgentInFolder} />
             )}
             {activeTab === 'desktop' && <DesktopView dnsName={tailscale?.dns_name} />}
             {activeTab === 'docker' && <DockerView docker={docker} onRefresh={refreshDocker} />}

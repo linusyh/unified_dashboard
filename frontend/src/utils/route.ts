@@ -2,12 +2,12 @@ import type { NavTab } from '../types/api'
 
 /**
  * URL scheme (History API, no router dependency):
- *   /overview, /brain, /desktop, /harnesses, /docker, /system
+ *   /overview, /brain, /files, /desktop, /harnesses, /docker, /system
  *   /chat               /chat/<threadId>
  *   /terminal           /terminal/<sessionName>
  * Anything else (including "/") resolves to /overview.
  */
-export const NAV_TABS: readonly NavTab[] = ['overview', 'chat', 'brain', 'terminal', 'desktop', 'harnesses', 'docker', 'system']
+export const NAV_TABS: readonly NavTab[] = ['overview', 'chat', 'brain', 'terminal', 'files', 'desktop', 'harnesses', 'docker', 'system']
 
 export interface AppRoute {
   tab: NavTab

@@ -415,7 +415,7 @@ export interface McpStatusResponse {
 export type ThemeMode = 'dark' | 'light'
 export type AccentColor = 'green' | 'orange' | 'purple' | 'cyan'
 
-export type NavTab = 'overview' | 'chat' | 'brain' | 'terminal' | 'desktop' | 'harnesses' | 'docker' | 'system'
+export type NavTab = 'overview' | 'chat' | 'brain' | 'terminal' | 'files' | 'desktop' | 'harnesses' | 'docker' | 'system'
 /** A message between agent threads (`shared-brain send` / MCP send_agent_message). */
 export interface AgentMessage {
   id: string
@@ -447,4 +447,33 @@ export interface McpToken {
   last_used_at: number | null
   /** Last 4 characters of the token, to tell tokens apart. */
   hint: string
+}
+
+/** File manager (Files tab). */
+export interface FileEntry {
+  name: string
+  path: string
+  type: 'dir' | 'file' | 'symlink' | 'symlink-dir' | 'other'
+  size: number
+  mtime: number
+  mode: string
+  target?: string | null
+  /** Why the file manager refuses this entry (credential location), or null. */
+  blocked: string | null
+}
+export interface FileListing {
+  path: string
+  parent: string | null
+  writable: boolean
+  home: string
+  entries: FileEntry[]
+}
+export interface FileContent {
+  path: string
+  size: number
+  mtime: number
+  binary: boolean
+  truncated: boolean
+  content: string | null
+  writable: boolean
 }

@@ -17,6 +17,19 @@ All notable changes to the Agent Ops Dashboard. The format follows
     labelled "remote · <name>", rate-limited per token, and can only be followed by the
     token that sent them.
   - Cross-origin browser requests are refused.
+- **Files tab: a commander-style file manager.**
+  - Two panels with keyboard control: arrows, Enter, Backspace, Tab switches panel,
+    Space/Insert select, and F2 rename, F3 view, F4 edit, F5 copy, F6 move,
+    F7 new folder, F8 Trash, Shift+F8 permanent delete.
+  - Copy a file's name or full path with one click (Ctrl+Shift+N / Ctrl+Shift+C).
+  - "Shell here" opens a terminal in the folder; "Agent here" starts an agent chat with
+    the folder as its workspace.
+  - Text viewer and editor that refuses to overwrite a file changed on disk since you
+    opened it; image preview; download; upload by button or drag and drop.
+  - Browses the whole filesystem but only changes files inside your home folder.
+    Credential locations (SSH/GPG keys, cloud and harness auth files, browser profiles,
+    keyrings, the dashboard's own secrets, /proc) are always blocked, including through
+    symlinks. Deletes go to the desktop Trash unless you choose permanent delete.
 
 ## [0.3.7] - 2026-11-29
 
