@@ -26,6 +26,7 @@ from app.services.tmux_pty import (
     release_interactive_cli_in_tmux,
 )
 from app.services.transcript_sync import load_native_transcript
+from app.services.ws_origin import reject_foreign_origin
 
 
 router = APIRouter(tags=["chat"])
@@ -1080,6 +1081,8 @@ async def adopt_native_session(req: AdoptSessionRequest) -> dict:
 
 @router.websocket("/ws/chat/{thread_id}")
 async def chat_ws(websocket: WebSocket, thread_id: str) -> None:
+    if await reject_foreign_origin(websocket):
+        return
     await websocket.accept()
     if chat_store.get_thread(thread_id) is None:
         await websocket.send_json({"type": "error", "message": "Thread not found"})

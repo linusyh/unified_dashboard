@@ -6,6 +6,7 @@ import shutil
 from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
 
 from app.services.docker_svc import docker_service
+from app.services.ws_origin import reject_foreign_origin
 
 
 router = APIRouter(tags=["docker"])
@@ -68,6 +69,8 @@ async def container_action(container_id: str, action: str) -> dict:
 
 @router.websocket("/ws/docker/{container_id}/logs")
 async def docker_logs_ws(websocket: WebSocket, container_id: str, tail: int = 200) -> None:
+    if await reject_foreign_origin(websocket):
+        return
     await websocket.accept()
     docker_bin = shutil.which("docker")
     if not docker_bin:

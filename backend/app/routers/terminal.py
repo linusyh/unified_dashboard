@@ -17,6 +17,7 @@ from app.services.tmux_pty import (
     kill_tmux_session,
     rename_tmux_session,
 )
+from app.services.ws_origin import reject_foreign_origin
 
 
 router = APIRouter(tags=["terminal"])
@@ -144,6 +145,8 @@ async def delete_session(session_name: str) -> dict:
 
 @router.websocket("/ws/terminal/{session_name}")
 async def terminal_ws(websocket: WebSocket, session_name: str, rows: int = 30, cols: int = 120) -> None:
+    if await reject_foreign_origin(websocket):
+        return
     await websocket.accept()
     bridge: TmuxPtyBridge | None = None
     try:

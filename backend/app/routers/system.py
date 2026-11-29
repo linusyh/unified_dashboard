@@ -6,6 +6,7 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 from app.config import settings
 from app.services.telemetry import get_system_snapshot, get_tailscale_status
+from app.services.ws_origin import reject_foreign_origin
 
 
 router = APIRouter(tags=["system"])
@@ -23,6 +24,8 @@ async def tailscale_status() -> dict:
 
 @router.websocket("/ws/system")
 async def system_telemetry_ws(websocket: WebSocket) -> None:
+    if await reject_foreign_origin(websocket):
+        return
     await websocket.accept()
     try:
         while True:

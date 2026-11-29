@@ -70,6 +70,12 @@ All notable changes to the Agent Ops Dashboard. The format follows
   top: the one-time jump to the bottom ran before late content (Markdown, code, diagrams)
   had laid out, or while the conversation was still hidden behind the phone thread list.
 
+### Security
+- WebSocket endpoints (terminal, chat, Docker logs, telemetry) refuse connections from other
+  origins. Browsers do not apply CORS to WebSockets, so before this a page from another site,
+  or a sandboxed iframe, could open a terminal socket and type into a shell. Allowed: the
+  dashboard's own host, loopback, this machine's exact tailnet name, and non-browser clients.
+
 ## [0.3.7] - 2026-11-29
 
 ### Added
