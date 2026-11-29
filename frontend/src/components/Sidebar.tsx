@@ -21,6 +21,7 @@ import {
   PanelLeftClose,
   Plug,
   ShieldCheck,
+  Sparkles,
   Sun,
   Terminal,
   Wrench,
@@ -70,6 +71,7 @@ const ACCENT_SWATCHES: Array<{ id: AccentColor; label: string; dot: string }> = 
 export const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: typeof LayoutDashboard; badgeKey?: 'sessions' | 'docker' | 'threads' }> = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
   { id: 'chat', label: 'Unified Chat', icon: MessageSquare, badgeKey: 'threads' },
+  { id: 'artifacts', label: 'Artifacts', icon: Sparkles },
   { id: 'brain', label: 'Shared Brain', icon: Brain },
   { id: 'terminal', label: 'Terminal', icon: Terminal, badgeKey: 'sessions' },
   { id: 'files', label: 'Files', icon: FolderOpen },

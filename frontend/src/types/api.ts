@@ -415,7 +415,52 @@ export interface McpStatusResponse {
 export type ThemeMode = 'dark' | 'light'
 export type AccentColor = 'green' | 'orange' | 'purple' | 'cyan'
 
-export type NavTab = 'overview' | 'chat' | 'brain' | 'terminal' | 'files' | 'desktop' | 'harnesses' | 'docker' | 'system'
+export type NavTab = 'overview' | 'chat' | 'artifacts' | 'brain' | 'terminal' | 'files' | 'desktop' | 'harnesses' | 'docker' | 'system'
+
+export type ArtifactKind = 'html' | 'svg'
+
+export interface ArtifactFileManifest {
+  path: string
+  sha256: string
+  size: number
+}
+
+export interface ArtifactVersion {
+  id: string
+  artifact_id: string
+  version: number
+  parent_version: number | null
+  entrypoint: string
+  manifest: ArtifactFileManifest[]
+  content_hash: string
+  summary: string
+  author: string
+  thread_id: string | null
+  message_id: string | null
+  created_at: number
+  files?: Record<string, string>
+}
+
+export interface ArtifactSummary {
+  id: string
+  slug: string
+  title: string
+  description: string
+  kind: ArtifactKind
+  latest_version: number
+  thread_id: string | null
+  author_harness: string
+  pinned: boolean
+  archived: boolean
+  tags: string[]
+  created_at: number
+  updated_at: number
+}
+
+export interface ArtifactDetail extends ArtifactSummary {
+  versions: ArtifactVersion[]
+  current_version: ArtifactVersion | null
+}
 /** A message between agent threads (`shared-brain send` / MCP send_agent_message). */
 export interface AgentMessage {
   id: string

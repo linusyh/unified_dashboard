@@ -9,7 +9,7 @@ import type { NavTab } from '../types/api'
  *   /terminal           /terminal/<sessionName>
  * Anything else (including "/") resolves to /overview.
  */
-export const NAV_TABS: readonly NavTab[] = ['overview', 'chat', 'brain', 'terminal', 'files', 'desktop', 'harnesses', 'docker', 'system']
+export const NAV_TABS: readonly NavTab[] = ['overview', 'chat', 'artifacts', 'brain', 'terminal', 'files', 'desktop', 'harnesses', 'docker', 'system']
 
 /** Sections of a page, in sidebar order; the first one is the default. */
 export const PAGE_SECTIONS = {
@@ -39,6 +39,7 @@ export function normalizeSection(tab: NavTab, section: string | null | undefined
 export interface AppRoute {
   tab: NavTab
   threadId: string | null
+  artifactId: string | null
   session: string | null
   section: string | null
 }
@@ -59,12 +60,13 @@ function safeDecode(segment: string): string | null {
 export function parseRoute(pathname: string): AppRoute {
   const parts = pathname.split('/').filter(Boolean)
   const head = parts[0] ?? ''
-  if (!isNavTab(head)) return { tab: 'overview', threadId: null, session: null, section: null }
+  if (!isNavTab(head)) return { tab: 'overview', threadId: null, artifactId: null, session: null, section: null }
   // Rejoin the rest so a value containing an encoded or literal "/" survives.
   const rest = parts.length > 1 ? safeDecode(parts.slice(1).join('/')) : null
   return {
     tab: head,
     threadId: head === 'chat' ? rest : null,
+    artifactId: head === 'artifacts' ? rest : null,
     session: head === 'terminal' ? rest : null,
     section: normalizeSection(head, rest),
   }
@@ -75,6 +77,7 @@ export function buildPath(
   threadId: string | null,
   session: string | null,
   section: string | null = null,
+  artifactId: string | null = null,
 ): string {
   const list = sectionsOf(tab)
   if (list) {
@@ -82,6 +85,7 @@ export function buildPath(
     return s === list[0] ? `/${tab}` : `/${tab}/${s}`
   }
   if (tab === 'chat' && threadId) return `/chat/${encodeURIComponent(threadId)}`
+  if (tab === 'artifacts' && artifactId) return `/artifacts/${encodeURIComponent(artifactId)}`
   if (tab === 'terminal' && session) return `/terminal/${encodeURIComponent(session)}`
   return `/${tab}`
 }

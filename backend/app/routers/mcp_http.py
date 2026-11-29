@@ -33,7 +33,7 @@ from app.services.mcp_tokens import mcp_token_store
 router = APIRouter(tags=["mcp"])
 
 SUPPORTED_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
-WRITE_TOOLS = frozenset({"save_memory", "send_agent_message", "get_agent_reply"})
+WRITE_TOOLS = frozenset({"save_memory", "send_agent_message", "get_agent_reply", "create_artifact", "update_artifact"})
 REMOTE_SEND_LIMIT = (12, 600.0)  # messages per token per window (seconds), like a local sender
 _sent: dict[str, list[float]] = {}
 
