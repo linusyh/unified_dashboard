@@ -1,7 +1,8 @@
-import { ArrowDownLeft, ArrowUpRight, ChevronDown, Inbox, MailX, Network } from 'lucide-react'
+import { ArrowDownLeft, ArrowUpRight, Check, ChevronDown, Copy, Inbox, MailX, Network } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { api } from '../api/client'
 import type { AgentMessage, ChatThread } from '../types/api'
+import { copyText } from './CodeBlock'
 import { HarnessIcon } from './HarnessIcon'
 import { MarkdownMessage } from './MarkdownMessage'
 
@@ -114,6 +115,27 @@ function ago(ts: number): string {
   return `${Math.floor(s / 86400)} d ago`
 }
 
+/** A small button that copies `text` and briefly shows a check mark. */
+function CopyButton({ text, label, title }: { text: string; label: string; title: string }) {
+  const [copied, setCopied] = useState(false)
+  return (
+    <button
+      type="button"
+      title={title}
+      onClick={async () => {
+        if (await copyText(text)) {
+          setCopied(true)
+          window.setTimeout(() => setCopied(false), 1500)
+        }
+      }}
+      className="inline-flex items-center gap-1 rounded-md border border-slate-700 px-2 py-1 text-[11px] text-slate-300 hover:border-slate-500 hover:text-white"
+    >
+      {copied ? <Check className="h-3 w-3 text-emerald-300" /> : <Copy className="h-3 w-3" />}
+      {copied ? 'Copied' : label}
+    </button>
+  )
+}
+
 export function AgentInboxButton({
   thread,
   refreshKey,
@@ -220,6 +242,16 @@ export function AgentInboxButton({
               this agent is idle, never mid-turn.
             </span>
           </label>
+          <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+            <span className="text-[11px] text-slate-500">Thread ID</span>
+            <code className="select-all rounded bg-slate-950 px-1.5 py-0.5 font-mono text-[11px] text-slate-200">{thread.id}</code>
+            <CopyButton text={thread.id} label="Copy ID" title="Copy this thread's ID" />
+            <CopyButton
+              text={`shared-brain send ${thread.id} ""`}
+              label="Copy send command"
+              title="Copy a shared-brain command that messages this thread"
+            />
+          </div>
           {error && <p className="mt-2 text-xs text-rose-300">{error}</p>}
           <div className="mt-3 border-t border-slate-800 pt-2">
             <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-slate-500">Recent agent messages</p>
