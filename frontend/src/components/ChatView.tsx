@@ -465,8 +465,10 @@ export const ChatView = memo(function ChatView({
     const max = transcript.scrollHeight - transcript.clientHeight
     const stops = myMessageStops(transcript)
     const prev = stops.filter((y) => y < top - 2).pop() ?? null
-    const next = top < max - 1 ? stops.find((y) => y > top + 2) ?? null : null
-    return { prev, next: next === null ? null : Math.min(next, max) }
+    const mine = stops.find((y) => y > top + 2)
+    // Past the user's last message, "next" is the end of the transcript.
+    const next = top < max - 1 ? Math.min(mine ?? max, max) : null
+    return { prev, next, nextIsEnd: next !== null && (mine === undefined || mine >= max) }
   }
   const updateTranscriptPosition = () => {
     const transcript = transcriptRef.current
@@ -500,7 +502,12 @@ export const ChatView = memo(function ChatView({
     if (!transcript) return
     // Repeated taps step on from where the running jump is heading, not from mid-flight.
     const from = transcriptAnim.current?.target ?? transcript.scrollTop
-    const target = myMessageTargets(transcript, from)[dir]
+    const targets = myMessageTargets(transcript, from)
+    if (dir === 'next' && targets.nextIsEnd) {
+      jumpTranscript('bottom', true) // the same as the end button: follows new output from there
+      return
+    }
+    const target = targets[dir]
     holdTranscriptJumps(MY_MESSAGE_HOLD_MS)
     if (target === null) return
     followTranscript.current = transcript.scrollHeight - transcript.clientHeight - target <= 24
@@ -2248,7 +2255,7 @@ export const ChatView = memo(function ChatView({
             <button
               type="button"
               aria-label="Next message from you"
-              title="Next message from you"
+              title="Next message from you (the end after your last one)"
               onClick={() => jumpMyMessage('next')}
               disabled={!transcriptPosition.hasNextMine}
               className={`grid size-11 place-items-center rounded-lg text-slate-100 enabled:hover:bg-slate-800/35 disabled:opacity-35 sm:text-slate-300 sm:enabled:hover:bg-slate-800 ${FOCUS_RING}`}
