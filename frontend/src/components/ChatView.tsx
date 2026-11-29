@@ -133,7 +133,7 @@ const HEADER_BTN = `${HEADER_BTN_BASE} hover:bg-slate-800 border-slate-800 text-
 /** The assistant message a sync snapshot's pending permissions belong to (the streaming one). */
 function pendingPermissionTarget(msgs: ChatMessage[]): string | null {
   for (let i = msgs.length - 1; i >= 0; i -= 1) {
-    if (msgs[i].role === 'assistant' && msgs[i].status === 'streaming') return msgs[i].id
+    if (msgs[i].role === 'assistant' && msgs[i].status === 'streaming' && !msgs[i].queued) return msgs[i].id
   }
   const last = msgs[msgs.length - 1]
   return last && last.role === 'assistant' ? last.id : null
@@ -801,11 +801,17 @@ const ChatPanel = memo(function ChatPanel({
             if (prev.some((m) => m.id === data.assistant_message.id)) return prev
             return [...prev, data.user_message, data.assistant_message]
           })
+        } else if (data.type === 'queued' || data.type === 'dequeued') {
+          const queued = data.type === 'queued'
+          setMessages((prev) => prev.map((m) => (m.id === data.message_id ? { ...m, queued } : m)))
+        } else if (data.type === 'message_removed') {
+          // Answered together with the next message: no reply of its own.
+          setMessages((prev) => prev.filter((m) => m.id !== data.message_id))
         } else if (data.type === 'session_bound') {
           setThread((prev) => (prev ? { ...prev, provider_session_id: data.provider_session_id } : prev))
         } else if (data.type === 'text_delta') {
           setMessages((prev) =>
-            prev.map((m) => (m.id === data.message_id ? { ...m, content: m.content + data.text } : m)),
+            prev.map((m) => (m.id === data.message_id ? { ...m, content: m.content + data.text, queued: false } : m)),
           )
         } else if (data.type === 'reasoning_delta') {
           setMessages((prev) =>
@@ -878,9 +884,10 @@ const ChatPanel = memo(function ChatPanel({
             setError(data.message)
           }
         } else if (data.type === 'turn_completed') {
-          setRunning(false)
+          // Messages sent mid-turn may still be on their way: the thread says whether it's idle.
+          setRunning(data.thread ? data.thread.status === 'running' : false)
           setMessages((prev) =>
-            prev.map((m) => (m.id === data.message_id ? { ...m, status: data.status } : m)),
+            prev.map((m) => (m.id === data.message_id ? { ...m, status: data.status, queued: false } : m)),
           )
           setPermCards((prev) => {
             const cards = prev[data.message_id]
@@ -1069,10 +1076,11 @@ const ChatPanel = memo(function ChatPanel({
     return true
   }
 
-  /** Send the composer. While a turn runs the draft stays put: queue in the harness's own CLI instead. */
+  /** Send the composer. Mid-turn sends never interrupt: the harness queues them (or the
+   * backend holds them until the current turn ends, for harnesses without a queue). */
   const sendPrompt = () => {
     const trimmed = prompt.trim()
-    if (!trimmed || !wsReady || !activeThreadId || running) return
+    if (!trimmed || !wsReady || !activeThreadId) return
     if (!sendNow(trimmed, attachedContextIds)) return
     setPrompt('')
     setAttachedContextIds([])
@@ -2242,6 +2250,14 @@ const ChatPanel = memo(function ChatPanel({
                         </div>
                       )}
                     </div>
+                  ) : m.status === 'streaming' && m.queued ? (
+                    <div
+                      data-queued-reply
+                      className="inline-flex items-center gap-2 rounded-xl border border-dashed border-slate-700 px-3.5 py-2 text-xs text-slate-400"
+                    >
+                      <Hourglass className="h-3.5 w-3.5 text-slate-500" />
+                      Queued: the agent picks this up after its current turn
+                    </div>
                   ) : m.status === 'streaming' ? (
                     <div className="inline-flex items-center gap-2 rounded-xl bg-slate-900/80 border border-slate-800 px-3.5 py-2 text-xs text-slate-400">
                       <Loader2 className="h-3.5 w-3.5 animate-spin text-cyan-400" />
@@ -2501,13 +2517,6 @@ const ChatPanel = memo(function ChatPanel({
                 onOpenTerminal={() => void openTerminalView()}
               />
             )}
-            {running && prompt.trim() && (
-              <p id={`${uid}-chat-busy-hint`} role="status" className="px-1 text-[11px] text-slate-400">
-                {terminalMidTurnOk
-                  ? "The agent is busy. Your draft stays here: send it when this turn ends, or queue it in the harness's own CLI from the Terminal view."
-                  : 'The agent is busy. Your draft stays here: send it when this turn ends.'}
-              </p>
-            )}
             <div className="relative flex items-end gap-2">
               {mention && (
                 <div
@@ -2638,18 +2647,21 @@ const ChatPanel = memo(function ChatPanel({
                 disabled={!wsReady}
                 className="min-w-0 flex-1 resize-none rounded-xl bg-slate-950 border border-slate-800 px-3 py-2 text-base md:text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-500 disabled:opacity-60"
               />
-              {running ? (
+              {running && (
                 <button
                   onClick={cancelTurn}
+                  title="Stop the current turn (messages you sent after it still go through)"
                   className="inline-flex items-center gap-1.5 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 px-4 py-2.5 text-xs font-semibold text-rose-200 h-[44px]"
                 >
                   <Square className="h-3.5 w-3.5" />
                   Stop
                 </button>
-              ) : (
+              )}
+              {(!running || prompt.trim()) && (
                 <button
                   disabled={!prompt.trim() || !wsReady}
                   onClick={sendPrompt}
+                  title={running ? 'Send now: the agent picks it up after its current turn' : undefined}
                   className="inline-flex items-center gap-1.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 px-4 py-2.5 text-xs font-semibold h-[44px] disabled:opacity-40 transition-colors"
                 >
                   <Send className="h-3.5 w-3.5" />

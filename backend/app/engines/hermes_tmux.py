@@ -180,6 +180,8 @@ class HermesTurnTracker(TurnTracker):
         self.emitted_text = False
 
     def feed(self, rec: dict[str, Any]) -> list[dict[str, Any]]:
+        if self.superseded:
+            return []
         role = rec.get("role")
         if role == "_totals":
             if self.landed:
@@ -194,6 +196,8 @@ class HermesTurnTracker(TurnTracker):
         out: list[dict[str, Any]] = []
         if role == "user":
             text = str(rec.get("content") or "")
+            if self.check_superseded(text):
+                return out
             if not self.landed and (prompt_matches(self.prompt, text) or not self.queued):
                 self.landed = True
             return out
@@ -425,7 +429,7 @@ class HermesTmuxEngine(TmuxHostedEngine):
             await send_keys(host.pane_id, "Enter")
 
     async def interrupt(self, session: EngineSession) -> None:
-        self._interrupts[session.thread_id] = True
+        self._mark_interrupted(session.thread_id)
         try:
             host = await self._locate(session)
         except Exception:

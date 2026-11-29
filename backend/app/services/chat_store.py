@@ -431,6 +431,12 @@ class ChatStore:
             assert row is not None
             return self._row_to_message(row)
 
+    def delete_message(self, msg_id: str) -> bool:
+        with self._connect() as conn:
+            cur = conn.execute("DELETE FROM messages WHERE id = ?", (msg_id,))
+            conn.commit()
+            return cur.rowcount > 0
+
     def update_message(
         self,
         msg_id: str,

@@ -165,3 +165,36 @@ def test_sender_detected_from_native_session_id(c, tmp_path):
         json={"to_thread_id": "", "body": "", "from_harness": "claude", "from_session_id": "native-abc"},
     ).json()
     assert data["thread"]["thread_id"] == a["id"]
+
+
+def test_message_sent_mid_turn_waits_for_engines_that_cannot_queue(c, fake_engine, tmp_path):
+    """No taking turns, and no refusal: a message sent while a turn runs is accepted at once
+    and, for an engine without its own queue, sent when the current turn ends. Stop ends only
+    the current turn."""
+    t = _thread(c, tmp_path, accept=False)
+    with c.websocket_connect(f"/ws/chat/{t['id']}") as ws:
+        ws.receive_json()
+        ws.send_json({"type": "send", "prompt": "SLOW job"})
+        first = _until(ws, "turn_started")[-1]["assistant_message"]["id"]
+        _until(ws, "text_delta")[-1]
+        ws.send_json({"type": "send", "prompt": "follow-up question"})
+        second = _until(ws, "turn_started")[-1]["assistant_message"]["id"]
+        queued = _until(ws, "queued")[-1]
+        assert queued["message_id"] == second
+        assert sum("follow-up" in p for _, p in fake_engine.prompts) == 0  # held, not sent mid-turn
+        snap = c.get(f"/api/chat/threads/{t['id']}").json()["thread"]
+        assert snap["status"] == "running"
+        assert [m.get("queued") for m in snap["messages"] if m["id"] in (first, second)] == [False, True]
+        fake_engine.histories.setdefault("fake-sess-1", [])
+        ws.send_json({"type": "cancel"})  # Stop: only the current turn
+        done = _until(ws, "turn_completed")[-1]
+        assert done["message_id"] == first and done["status"] == "cancelled"
+        assert done["thread"]["status"] == "running"  # the follow-up is still to come
+        assert _until(ws, "dequeued")[-1]["message_id"] == second
+        done2 = _until(ws, "turn_completed")[-1]
+        assert done2["message_id"] == second and done2["status"] == "complete"
+        assert done2["thread"]["status"] == "idle"
+    msgs = c.get(f"/api/chat/threads/{t['id']}").json()["thread"]["messages"]
+    assert [m["role"] for m in msgs][-4:] == ["user", "assistant", "user", "assistant"]
+    assert msgs[-1]["content"] == "Hello from the live engine"
+    assert fake_engine.prompts[-1][1] == "follow-up question"

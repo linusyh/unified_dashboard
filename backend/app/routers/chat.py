@@ -45,12 +45,42 @@ class ActiveThreadRun:
     engine: SessionEngine | None = None
     engine_session: EngineSession | None = None
     pending_permissions: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # Sent while another turn was running: shown as queued until the harness picks it up.
+    queued: bool = False
+    # Set when this run becomes the thread's current run (follow-ups that the harness can't
+    # queue itself wait for it before sending).
+    promoted: asyncio.Event = field(default_factory=asyncio.Event)
 
     def broadcast(self, event: dict[str, Any]) -> None:
         _broadcast_to_thread(self.thread_id, event)
 
 
+# The thread's current turn. Messages sent while it runs become follow-up runs, oldest first:
+# hosted TUIs get them straight away and queue them natively; other engines get each one
+# when it becomes the current run.
 _active_runs: dict[str, ActiveThreadRun] = {}
+_queued_runs: dict[str, list[ActiveThreadRun]] = {}
+
+
+def _thread_runs(thread_id: str) -> list[ActiveThreadRun]:
+    head = _active_runs.get(thread_id)
+    return ([head] if head else []) + list(_queued_runs.get(thread_id, ()))
+
+
+def _retire_run(run: ActiveThreadRun) -> None:
+    """Drop a finished run; if it was the current one, the oldest follow-up takes over."""
+    tid = run.thread_id
+    queued = _queued_runs.get(tid, [])
+    if _active_runs.get(tid) is run:
+        _active_runs.pop(tid, None)
+        if queued:
+            nxt = queued.pop(0)
+            _active_runs[tid] = nxt
+            nxt.promoted.set()
+    elif run in queued:
+        queued.remove(run)
+    if not queued:
+        _queued_runs.pop(tid, None)
 
 # WebSocket subscribers are tracked per thread (not per run) so every open client of a
 # thread — other tabs/devices included — sees turns started elsewhere. Queues are unbounded:
@@ -147,16 +177,19 @@ class ForkThreadRequest(BaseModel):
 def _overlay_active_run(thread: dict[str, Any]) -> dict[str, Any]:
     """Overlay live in-memory streaming state without any disk/subprocess I/O."""
     thread_id = thread["id"]
-    run = _active_runs.get(thread_id)
-    if run is not None:
+    runs = _thread_runs(thread_id)
+    if runs:
+        by_id = {r.assistant_msg_id: r for r in runs}
         for m in thread.get("messages") or []:
-            if m["id"] == run.assistant_msg_id:
-                m["content"] = "".join(run.content_parts)
-                m["reasoning"] = "".join(run.reasoning_parts)
-                m["tool_events"] = list(run.tool_events)
+            r = by_id.get(m["id"])
+            if r is not None:
+                m["content"] = "".join(r.content_parts)
+                m["reasoning"] = "".join(r.reasoning_parts)
+                m["tool_events"] = list(r.tool_events)
                 m["status"] = "streaming"
+                m["queued"] = r.queued
         thread["status"] = "running"
-        thread["pending_permissions"] = list(run.pending_permissions.values())
+        thread["pending_permissions"] = [p for r in runs for p in r.pending_permissions.values()]
     thread["awaiting_terminal"] = _awaiting.get(thread_id)
     return thread
 
@@ -339,7 +372,12 @@ def _start_background_turn(
     # + `shared-brain` CLI pull pointers for any long turns.
     fork_preamble = ""
     prior_msgs = current.get("messages") or []
-    if current.get("forked_from_thread_id") and not current.get("provider_session_id") and prior_msgs:
+    if (
+        current.get("forked_from_thread_id")
+        and not current.get("provider_session_id")
+        and prior_msgs
+        and thread_id not in _active_runs  # a follow-up goes to the session the first turn seeded
+    ):
         per_msg_cap = 1500
         total_cap = 8000
         used = 0
@@ -410,13 +448,32 @@ def _start_background_turn(
     if live_engine is not None:
         run.engine = live_engine
         run.engine_session = _engine_session(current)
-    _active_runs[thread_id] = run
+    if thread_id in _active_runs:
+        run.queued = True
+        _queued_runs.setdefault(thread_id, []).append(run)
+    else:
+        _active_runs[thread_id] = run
+        run.promoted.set()
 
     async def _worker() -> None:
         err_msg: str | None = None
         was_cancelled = False
+        superseded = False
         last_flush_len = 0
         bound_sid = current.get("provider_session_id")
+
+        if not run.promoted.is_set() and not _hosted(run.engine):
+            # This harness can't queue a message itself: hold it until the current turn ends.
+            run.broadcast({"type": "queued", "message_id": asst_msg["id"], "message": "Sends when the current turn ends."})
+            await run.promoted.wait()
+            run.queued = False
+            run.broadcast({"type": "dequeued", "message_id": asst_msg["id"]})
+            fresh = chat_store.get_thread(thread_id)
+            if fresh is not None:  # the turn before may have bound the session
+                current.update({k: v for k, v in fresh.items() if k != "messages"})
+                bound_sid = fresh.get("provider_session_id")
+                if run.engine_session is not None:
+                    run.engine_session.provider_session_id = bound_sid
 
         def _flush() -> None:
             chat_store.update_message(
@@ -542,6 +599,13 @@ def _start_background_turn(
                         }
                     )
 
+                elif etype == "dequeued":
+                    run.queued = False
+                    run.broadcast({"type": "dequeued", "message_id": asst_msg["id"]})
+
+                elif etype == "superseded":
+                    superseded = True
+
                 elif etype in ("awaiting_terminal", "pane_preview", "queued"):
                     # Hosted-TUI engines: the agent waits on the terminal, shows live pane
                     # output, or queued the message behind a running turn.
@@ -562,16 +626,24 @@ def _start_background_turn(
             run.broadcast({"type": "error", "message_id": asst_msg["id"], "message": err_msg})
         finally:
             final_status = "cancelled" if was_cancelled else ("error" if err_msg else "complete")
-            chat_store.update_message(
-                asst_msg["id"],
-                content="".join(run.content_parts),
-                reasoning="".join(run.reasoning_parts),
-                tool_events=run.tool_events,
-                status=final_status,
-                error=err_msg,
-            )
-            updated_thread = chat_store.update_thread(thread_id, status="idle")
-            _active_runs.pop(thread_id, None)
+            empty = not (run.content_parts or run.reasoning_parts or run.tool_events)
+            _retire_run(run)
+            if superseded and empty and not err_msg and not was_cancelled:
+                # The harness answered this message together with the next one (Claude Code
+                # merges queued messages into one turn): no reply bubble of its own.
+                chat_store.delete_message(asst_msg["id"])
+                run.broadcast({"type": "message_removed", "message_id": asst_msg["id"]})
+            else:
+                chat_store.update_message(
+                    asst_msg["id"],
+                    content="".join(run.content_parts),
+                    reasoning="".join(run.reasoning_parts),
+                    tool_events=run.tool_events,
+                    status=final_status,
+                    error=err_msg,
+                )
+            still_running = bool(_thread_runs(thread_id))
+            updated_thread = chat_store.update_thread(thread_id, status="running" if still_running else "idle")
             run.broadcast(
                 {
                     "type": "turn_completed",
@@ -697,6 +769,9 @@ async def patch_thread(thread_id: str, req: UpdateThreadRequest) -> dict:
 
 @router.delete("/api/chat/threads/{thread_id}")
 async def delete_thread(thread_id: str) -> dict:
+    for queued_run in _queued_runs.pop(thread_id, []):
+        if queued_run.task is not None:
+            queued_run.task.cancel()
     run = _active_runs.pop(thread_id, None)
     if run:
         if _hosted(run.engine):
@@ -1044,11 +1119,17 @@ async def chat_ws(websocket: WebSocket, thread_id: str) -> None:
                 prompt = str(payload.get("prompt") or "").strip()
                 if not prompt:
                     continue
-                if thread_id in _active_runs or thread_id in _preparing_turns:
-                    queue.put_nowait({"type": "error", "message": "A turn is already running on this thread."})
-                    continue
                 ctx_ids = payload.get("context_thread_ids")
                 clean_ctx = [str(x) for x in ctx_ids] if isinstance(ctx_ids, list) else None
+                for _ in range(600):  # another send is handing the session back from the terminal
+                    if thread_id not in _preparing_turns:
+                        break
+                    await asyncio.sleep(0.05)
+                if thread_id in _active_runs:
+                    # Busy: send it on anyway. A hosted TUI queues it itself; other engines get
+                    # it as soon as the current turn ends. Never interrupts the running turn.
+                    _start_background_turn(thread_id, prompt, context_thread_ids=clean_ctx)
+                    continue
                 _preparing_turns.add(thread_id)
                 try:
                     try:
