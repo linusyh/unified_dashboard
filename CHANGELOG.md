@@ -31,6 +31,11 @@ All notable changes to the Agent Ops Dashboard. The format follows
   - Previews cannot make network requests or reach the dashboard: no same-origin access,
     and a Content-Security-Policy blocks fetch, WebSockets, frames and form posts. Artifacts
     inline their scripts and styles (https images and fonts still load).
+- **Typeface: Google Sans Flex** for the interface and **Google Sans Code** for code, IDs and
+  paths (both SIL Open Font License). Self-hosted Latin / Latin Extended / Symbols subsets
+  (about 85 KB for a typical page), so every device looks the same and nothing is fetched
+  from Google. Terminals keep their monospace fonts: Google Sans Code has no box-drawing
+  characters, which agent TUIs use for their borders.
 - **Text size on phones and tablets:** Compact (as before: chat 14px), Comfortable (16px)
   and Large (18px), picked with the "A A A" control in the sidebar's theme area. Only text
   grows (labels, tool rows, inputs and the terminal too), so the layout keeps its width.
