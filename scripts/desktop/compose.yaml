@@ -1,0 +1,26 @@
+name: agent-ops-desktop
+
+services:
+  guacd:
+    image: agent-ops-guacd:1.6.0-wave2
+    pull_policy: never
+    network_mode: host
+    command: ["-b", "127.0.0.1"]
+    restart: unless-stopped
+
+  guacamole:
+    image: guacamole/guacamole:1.6.0
+    network_mode: host
+    environment:
+      GUACD_HOSTNAME: 127.0.0.1
+    depends_on:
+      - guacd
+    volumes:
+      - type: bind
+        source: ${HOME}/.config/agent-ops/desktop/user-mapping.xml
+        target: /etc/guacamole/user-mapping.xml
+        read_only: true
+        bind:
+          create_host_path: false
+      - ./tomcat-loopback.sh:/opt/guacamole/entrypoint.d/510-tomcat-loopback.sh:ro
+    restart: unless-stopped

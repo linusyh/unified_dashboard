@@ -735,3 +735,31 @@ def test_skill_sync_links_into_hermes_skills(tmp_path: Path, monkeypatch) -> Non
     assert link.is_symlink() and (link / "SKILL.md").read_text().startswith("---")
     svc.delete_skill("hermes-check")
     assert not link.exists()
+
+
+def test_settings_change_uses_hermes_slash_commands(sandbox) -> None:
+    """Hermes's resume refuses changed creation flags, so changes go in as its own slash
+    commands on the idle REPL (no restart), and are never sent as a prompt."""
+    engine = _engine(sandbox)
+    sess = _session(sandbox)
+    log = sandbox["home"] / "slash_commands.log"
+
+    async def go():
+        await _collect(engine.send_turn(sess, "first"))
+        pid1 = (await engine.hosted_status(sess)).pid
+        sess.model, sess.effort, sess.permission_mode = "openrouter:google/gemini-flash", "high", "bypass"
+        ev = await _collect(engine.send_turn(sess, "second"))
+        assert _text(ev) == "ECHO: second"
+        assert (await engine.hosted_status(sess)).pid == pid1  # switched in place
+        assert log.read_text().splitlines() == [
+            "/model google/gemini-flash --provider openrouter --session",
+            "/reasoning high",
+            "/yolo",
+        ]
+        hist = await engine.load_history(sess.provider_session_id)
+        assert [m["content"] for m in hist if m["role"] == "user"] == ["first", "second"]
+        sess.model = None
+        await _collect(engine.send_turn(sess, "third"))
+        assert log.read_text().splitlines()[-1] == "/model reset"
+
+    asyncio.run(go())

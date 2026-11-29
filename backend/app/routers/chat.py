@@ -148,7 +148,7 @@ class CreateThreadRequest(BaseModel):
     model: str | None = None
     effort: str | None = None
     permission_mode: str = "auto"
-    engine: str = "legacy"
+    engine: str = "live"  # 'legacy' (per-turn CLI runs) is deprecated: existing threads only
     accept_agent_messages: bool = True  # inbox on by default
 
 
@@ -689,6 +689,13 @@ async def list_threads(harness_id: str | None = None, include_archived: bool = T
 async def create_thread(req: CreateThreadRequest) -> dict:
     if harness_registry.get(req.harness_id) is None:
         raise HTTPException(status_code=400, detail=f"Unknown harness: {req.harness_id}")
+    if req.engine != "live":
+        raise HTTPException(
+            status_code=400,
+            detail="The legacy engine is deprecated: new threads always use the live engine.",
+        )
+    if get_engine(req.harness_id) is None:
+        raise HTTPException(status_code=400, detail=f"No live engine for harness: {req.harness_id}")
     thread = chat_store.create_thread(
         harness_id=req.harness_id,
         title=req.title,
@@ -727,6 +734,9 @@ async def sync_thread(thread_id: str) -> dict:
 async def fork_thread(thread_id: str, req: ForkThreadRequest) -> dict:
     if req.harness_id and harness_registry.get(req.harness_id) is None:
         raise HTTPException(status_code=400, detail=f"Unknown harness: {req.harness_id}")
+    source = chat_store.get_thread(thread_id)
+    if source is not None and get_engine(req.harness_id or source["harness_id"]) is None:
+        raise HTTPException(status_code=400, detail="No live engine for the fork's harness.")
     try:
         forked = chat_store.fork_thread(
             thread_id,
@@ -757,6 +767,10 @@ async def patch_thread(thread_id: str, req: UpdateThreadRequest) -> dict:
     if "engine" in req.model_fields_set and req.engine is not None:
         if req.engine not in ("legacy", "live"):
             raise HTTPException(status_code=400, detail="engine must be 'legacy' or 'live'")
+        current_thread = chat_store.get_thread(thread_id)
+        if req.engine == "legacy" and current_thread is not None and current_thread.get("engine") != "legacy":
+            # Deprecated: legacy threads may move to live, never the other way.
+            raise HTTPException(status_code=400, detail="The legacy engine is deprecated: switch threads to live only.")
         if thread_id in _active_runs:
             raise HTTPException(status_code=409, detail="Can't switch engine while a turn is running.")
         kwargs["engine"] = req.engine

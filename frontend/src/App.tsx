@@ -5,6 +5,7 @@ import { BrainView } from './components/BrainView'
 import { ChatView } from './components/ChatView'
 import { CommentModeLayer } from './components/CommentModeLayer'
 import { CommentsDrawer } from './components/CommentsDrawer'
+import { DesktopView } from './components/DesktopView'
 import { DockerView } from './components/DockerView'
 import { HarnessesView } from './components/HarnessesView'
 import { OverviewView } from './components/OverviewView'
@@ -590,6 +591,7 @@ export default function App() {
                 onOpenHarnessTerminal={openHarnessTerminal}
               />
             )}
+            {activeTab === 'desktop' && <DesktopView dnsName={tailscale?.dns_name} />}
             {activeTab === 'docker' && <DockerView docker={docker} onRefresh={refreshDocker} />}
             {activeTab === 'system' && <SystemView snapshot={snapshot} tailscale={tailscale} />}
           </div>

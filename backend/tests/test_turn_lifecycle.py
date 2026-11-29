@@ -109,7 +109,7 @@ sleep 30
 def test_drop_to_terminal_refused_while_turn_running(tmp_path, monkeypatch):
     store = ChatStore(db_path=tmp_path / "drop.db")
     monkeypatch.setattr(chat_router, "chat_store", store)
-    thread = store.create_thread("codex", title="Busy", workspace_path=str(tmp_path))
+    thread = store.create_thread("codex", title="Busy", workspace_path=str(tmp_path), engine="legacy")
     monkeypatch.setitem(
         chat_router._active_runs,
         thread["id"],

@@ -320,13 +320,17 @@ def test_list_and_adopt_outside_session(fake_engine, tmp_path):
 
 
 def test_engine_switch_rules(fake_engine, tmp_path):
-    legacy = client.post("/api/chat/threads", json={"harness_id": "claude", "workspace_path": str(tmp_path)}).json()[
-        "thread"
-    ]
-    assert legacy["engine"] == "legacy"
+    # Legacy is deprecated: no new legacy threads; existing ones can move to live, not back.
+    assert client.post(
+        "/api/chat/threads", json={"harness_id": "claude", "workspace_path": str(tmp_path), "engine": "legacy"}
+    ).status_code == 400
+    new = client.post("/api/chat/threads", json={"harness_id": "claude", "workspace_path": str(tmp_path)}).json()
+    assert new["thread"]["engine"] == "live"
+    legacy = chat_store.create_thread("claude", workspace_path=str(tmp_path), engine="legacy")
     assert client.patch(f"/api/chat/threads/{legacy['id']}", json={"engine": "bogus"}).status_code == 400
     switched = client.patch(f"/api/chat/threads/{legacy['id']}", json={"engine": "live"}).json()["thread"]
     assert switched["engine"] == "live"
+    assert client.patch(f"/api/chat/threads/{legacy['id']}", json={"engine": "legacy"}).status_code == 400
     fork = client.post(f"/api/chat/threads/{legacy['id']}/fork", json={}).json()["thread"]
     assert fork["engine"] == "live"
     assert chat_store.get_thread(fork["id"])["engine"] == "live"

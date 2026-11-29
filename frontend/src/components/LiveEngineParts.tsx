@@ -13,7 +13,7 @@ import {
 } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { api, errorText } from '../api/client'
-import type { ChatEngine, EngineCapabilities, NativeSessionInfo, PendingPermission } from '../types/api'
+import type { EngineCapabilities, NativeSessionInfo, PendingPermission } from '../types/api'
 
 /** A permission prompt as the chat UI tracks it: pending, being answered, or resolved. */
 export interface PermissionCardState extends PendingPermission {
@@ -141,83 +141,50 @@ export function PermissionCard({
   )
 }
 
-/** Compact Legacy / Live segmented control. Switching to Live needs an engine for the harness. */
-export function EngineToggle({
-  value,
-  liveAvailable,
-  disabled,
-  disabledReason,
-  onChange,
-  size = 'sm',
-}: {
-  value: ChatEngine
-  liveAvailable: boolean
-  disabled?: boolean
-  disabledReason?: string
-  onChange: (next: ChatEngine) => void
-  size?: 'sm' | 'xs'
-}) {
-  const pad = size === 'xs' ? 'px-1.5 py-0.5 text-[10px]' : 'px-2 py-1 text-[11px]'
-  const opts: { id: ChatEngine; label: string; enabled: boolean; title: string }[] = [
-    {
-      id: 'legacy',
-      label: 'Legacy',
-      enabled: !disabled,
-      title: 'Legacy runner: one headless CLI process per turn',
-    },
-    {
-      id: 'live',
-      label: 'Live',
-      enabled: !disabled && liveAvailable,
-      title: liveAvailable
-        ? 'Live engine: the harness CLI is the single writer for this session (permission prompts, resumable)'
-        : 'No live engine for this harness yet',
-    },
-  ]
+/** The legacy engine (one headless CLI run per turn) is deprecated: existing legacy threads
+ * keep working and can move to Live; new threads are always Live. */
+export function LegacyBadge() {
   return (
-    <div
-      role="radiogroup"
-      aria-label="Chat engine"
-      title={disabled ? disabledReason : undefined}
-      className="inline-flex items-center rounded-md bg-slate-950 border border-slate-800 p-0.5"
+    <span
+      title="Legacy engine (deprecated): one headless CLI run per turn"
+      className="inline-flex items-center rounded border border-amber-500/30 bg-amber-500/10 px-1 py-0.5 text-[9px] font-semibold uppercase text-amber-300"
     >
-      {opts.map((o) => {
-        const selected = value === o.id
-        return (
-          <button
-            key={o.id}
-            type="button"
-            role="radio"
-            aria-checked={selected}
-            disabled={!o.enabled && !selected}
-            onClick={() => !selected && o.enabled && onChange(o.id)}
-            title={disabled && disabledReason ? disabledReason : o.title}
-            className={`inline-flex items-center gap-1 rounded ${pad} font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 disabled:cursor-not-allowed ${
-              selected
-                ? o.id === 'live'
-                  ? 'bg-emerald-500/20 text-emerald-200'
-                  : 'bg-slate-800 text-slate-100'
-                : 'text-slate-400 hover:text-slate-200 disabled:opacity-40 disabled:hover:text-slate-400'
-            }`}
-          >
-            {o.id === 'live' && <Zap className="h-2.5 w-2.5" />}
-            {o.label}
-          </button>
-        )
-      })}
-    </div>
+      Legacy
+    </span>
   )
 }
 
-export function LiveBadge({ title = 'Live engine thread' }: { title?: string }) {
+export function SwitchToLiveButton({
+  liveAvailable,
+  disabled,
+  disabledReason,
+  onSwitch,
+}: {
+  liveAvailable: boolean
+  disabled?: boolean
+  disabledReason?: string
+  onSwitch: () => void
+}) {
+  const blocked = disabled || !liveAvailable
   return (
-    <span
-      title={title}
-      className="inline-flex items-center gap-0.5 rounded bg-emerald-500/10 border border-emerald-500/30 px-1 py-0.5 text-[9px] font-semibold uppercase text-emerald-300"
+    <button
+      type="button"
+      onClick={() => !blocked && onSwitch()}
+      disabled={blocked}
+      title={
+        !liveAvailable
+          ? 'No live engine for this harness'
+          : disabled
+            ? disabledReason
+            : 'This thread uses the deprecated legacy engine. Switch it to Live: the same session continues in the harness CLI.'
+      }
+      className="inline-flex items-center gap-1 rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-[11px] font-medium text-amber-200 hover:bg-amber-500/20 disabled:cursor-not-allowed disabled:opacity-50"
     >
+      Legacy
+      <span className="text-amber-400/70">·</span>
       <Zap className="h-2.5 w-2.5" />
-      Live
-    </span>
+      Switch to Live
+    </button>
   )
 }
 

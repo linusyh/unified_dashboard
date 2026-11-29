@@ -207,7 +207,7 @@ class ChatStore:
         provider_session_id: str | None = None,
         forked_from_thread_id: str | None = None,
         forked_from_message_id: str | None = None,
-        engine: str = "legacy",
+        engine: str = "live",
         accept_agent_messages: bool = True,
     ) -> dict[str, Any]:
         """New threads accept agent messages (inbox on) unless created with it off."""
@@ -297,7 +297,7 @@ class ChatStore:
             provider_session_id=None,
             forked_from_thread_id=source_thread_id,
             forked_from_message_id=last_src_msg_id,
-            engine=source.get("engine") or "legacy",
+            engine="live",  # a fork starts a new session: never on the deprecated legacy engine
         )
         copied = self.replace_messages(new_thread["id"], sliced) if sliced else []
         new_thread["messages"] = copied

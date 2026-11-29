@@ -299,7 +299,7 @@ def handle_rpc_message(msg: dict[str, Any]) -> dict[str, Any] | None:
             "result": {
                 "protocolVersion": PROTOCOL_VERSION,
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name": "shared-brain", "version": "0.3.0"},
+                "serverInfo": {"name": "shared-brain", "version": "0.3.7"},
             },
         }
 

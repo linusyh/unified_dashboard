@@ -1,0 +1,111 @@
+# Changelog
+
+All notable changes to the Agent Ops Dashboard. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow
+[Semantic Versioning](https://semver.org/).
+
+## [Unreleased]
+
+## [0.3.7] - 2026-11-29
+
+### Added
+- **Send while the agent works.** The composer never locks during a turn. A message
+  sent mid-turn is shown as "Queued" and never interrupts the running turn:
+  - Claude Code, Hermes and Antigravity receive it immediately and queue it in their own CLI.
+  - Codex and OpenCode receive it from the backend when the current turn ends.
+  - Each reply lands in its own bubble. When Claude Code answers several queued
+    messages in one turn, the empty bubbles are removed.
+- **Split panes:** show several threads side by side or stacked.
+- **Chat | Terminal switch** inside each thread. Agent terminal dialogs (trust prompts,
+  permissions) show in the chat with a button to answer them in the terminal.
+- **Transcript navigation:** jump to your previous / next message, animated jumps,
+  and jump buttons that fade in and out.
+- **Desktop tab:** opens a separate GNOME session through a loopback-only Guacamole
+  gateway published by Tailscale Serve (`scripts/desktop/`).
+- New threads accept agent messages by default.
+- This changelog.
+
+### Changed
+- **Legacy engine deprecated.** New and forked threads always use the live engine, and
+  the API refuses to create legacy threads or switch a thread back to legacy. Existing
+  legacy threads keep working; their header has a "Switch to Live" button.
+- **Stop ends only the current turn.** Queued messages still run, as in the CLIs. A
+  stopped turn is marked cancelled.
+- The nav item "Agents & Auth" is now "Credentials".
+- Thread cards are more compact (title and workspace, with a coloured harness chip).
+- The harness filter pills use each harness's colour.
+- Messages no longer have robot / person avatars and use the full width.
+
+### Fixed
+- **Model, effort and permission changes reach running sessions.** Before, they never
+  reached a running Claude Code, Antigravity or Hermes TUI. They are now applied before the next turn, while the agent is idle:
+  - Claude Code and Antigravity restart on the same session with the new flags.
+  - Hermes switches in place with `/model`, `/reasoning` and `/yolo`.
+- Antigravity: Stop no longer leaves a queued message unsent in its input box.
+- A busy TUI redrawing its input box no longer makes a mid-turn send fail as
+  "showing a dialog".
+- Forked threads keep syncing from their native transcript.
+
+### Removed
+- The web-UI-only message queue, which held one message at a time.
+- The Legacy / Live engine choice when creating a thread.
+
+### Security
+- Removed hardcoded personal paths from the repository before publishing.
+
+## [0.3.6] - 2026-11-29
+
+### Added
+- Hermes Agent as a fifth harness: tmux-hosted live engine, headless turns, resume,
+  model discovery, Agents & Auth, shared-brain MCP and skills, agent messaging.
+- Mobile-friendly chat: hamburger header, folded composer options, swipe thread
+  actions, transcript jump controls, recognizable harness marks.
+- Click the thread ID in the chat header to copy it. The inbox popover shows thread IDs
+  and copies them.
+- Type `@` in the composer to attach another thread as context (replaces the Attach
+  Context button). Harnesses are colour-coded in the picker.
+
+## [0.3.5] - 2026-11-29
+
+### Added
+- Cross-harness agent-to-agent messaging: `shared-brain send` / `wait-reply` / `agents`,
+  MCP tools, an opt-in inbox per thread, hop and rate limits, inbox toggle and
+  agent-message badges in Unified Chat.
+- Codex MCP tool approvals shown as permission cards.
+- Mobile usability pass: full-width chat and terminal, terminal keep-alive pool, stable
+  session ordering, comment pins off by default, ping latency.
+
+### Changed
+- Relaxed Codex / Antigravity defaults for agent work.
+- Python 3.13 pin; `dev.sh` hot-reloads only on `backend/app` changes.
+
+## [0.3.0] - 2026-11-28
+
+### Added
+- Shared Brain: memory (FTS5), skills sync, handoff briefs, drag-and-drop context, a
+  local MCP server and the `shared-brain` CLI. Copy Ref and Copy Ref + Context on messages.
+- Live single-writer engines for every harness: Claude Code, Codex (app-server),
+  OpenCode (`opencode serve`) and Antigravity, with permission prompts, session resume and
+  terminal handoff.
+- Persistent sessions hosted in tmux: agent TUIs and servers outlive backend reloads and
+  restarts.
+- Thread archive and inline rename; composer model, effort and permission selectors;
+  message-level Fork.
+- Mermaid diagrams in chat, terminal sessions grouped by harness, plain-text
+  select/copy in the terminal, AMD GPU telemetry, URL routing.
+
+## [0.2.0] - 2026-11-28
+
+### Added
+- Unified Chat with a SQLite thread store and four pluggable harnesses: Antigravity,
+  Claude Code, Codex and OpenCode.
+- GitHub-flavoured Markdown and KaTeX math in chat.
+- UI Comment Mode with file-backed comment sets and threaded user / agent replies.
+- Docker images and volumes, live tmux session renaming, fullscreen terminal.
+- Near-black dark / light themes with green, orange, purple and cyan accents.
+
+## [0.1.0] - 2026-11-28 (initial commit, not tagged)
+
+### Added
+- Phase 1 dashboard: FastAPI backend and React frontend, Docker management, system
+  telemetry and a tmux-backed web terminal, served privately over Tailscale.

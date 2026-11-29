@@ -415,8 +415,7 @@ export interface McpStatusResponse {
 export type ThemeMode = 'dark' | 'light'
 export type AccentColor = 'green' | 'orange' | 'purple' | 'cyan'
 
-export type NavTab = 'overview' | 'chat' | 'brain' | 'terminal' | 'harnesses' | 'docker' | 'system'
-
+export type NavTab = 'overview' | 'chat' | 'brain' | 'terminal' | 'desktop' | 'harnesses' | 'docker' | 'system'
 /** A message between agent threads (`shared-brain send` / MCP send_agent_message). */
 export interface AgentMessage {
   id: string
