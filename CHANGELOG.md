@@ -83,6 +83,14 @@ All notable changes to the Agent Ops Dashboard. The format follows
   seen with Antigravity, which got only the first line, and the rest stayed in its input
   box. The engine now waits for bracketed paste, then falls back to typing the message
   with Ctrl-J between lines (Hermes, where Ctrl-J submits, gets a clear error instead).
+- **The chat no longer jumps to the very top while you read** (Safari, so every iPhone
+  browser). When an agent works in its terminal, the dashboard refreshes the thread from
+  the agent's transcript, and each refresh gave every message a new id. The chat then
+  rebuilt all of them and Safari, which has no scroll anchoring, reset the scroll to 0.
+  Message ids are now kept across refreshes, which also keeps message references
+  (`@ref(thread=…, msg=…)`) valid. The chat also restores your place after a refresh
+  re-render. If a jump still happens, the chat sends a diagnostic trail to
+  `client-debug.log` in the data folder.
 - Opening a thread always shows its latest message. Before, a long thread could open at the
   top: the one-time jump to the bottom ran before late content (Markdown, code, diagrams)
   had laid out, or while the conversation was still hidden behind the phone thread list.

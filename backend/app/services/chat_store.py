@@ -581,12 +581,40 @@ class ChatStore:
             return cur.rowcount
 
     def replace_messages(self, thread_id: str, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """Replace stored messages with authoritative synced transcript messages."""
+        """Replace stored messages with authoritative synced transcript messages.
+
+        Message ids are kept wherever the new history still has the message, so references
+        (`@ref(thread=…, msg=…)`, the UI's per-message state) survive a resync and the chat does
+        not re-render every message. Matching, per incoming message: an unused stored message
+        with the same role and content (in order), else the stored message at the same position
+        if it has the same role (e.g. a reply that grew), else a new id.
+        """
         with self._connect() as conn:
+            old = conn.execute(
+                "SELECT id, role, content FROM messages WHERE thread_id = ? ORDER BY created_at ASC",
+                (thread_id,),
+            ).fetchall()
+            by_content: dict[tuple[str, str], list[str]] = {}
+            for r in old:
+                by_content.setdefault((r["role"], r["content"] or ""), []).append(r["id"])
+            used: set[str] = set()
+
+            def _keep_id(idx: int, m: dict[str, Any]) -> str:
+                for cand in by_content.get((m["role"], m.get("content") or ""), []):
+                    if cand not in used:
+                        return cand
+                if idx < len(old) and old[idx]["role"] == m["role"] and old[idx]["id"] not in used:
+                    # Not if a later incoming message is an exact match for it (that one keeps it).
+                    key = (old[idx]["role"], old[idx]["content"] or "")
+                    if not any((x["role"], x.get("content") or "") == key for x in messages[idx + 1 :]):
+                        return old[idx]["id"]
+                return uuid.uuid4().hex[:12]
+
             conn.execute("DELETE FROM messages WHERE thread_id = ?", (thread_id,))
             now = time.time()
             for idx, m in enumerate(messages):
-                msg_id = uuid.uuid4().hex[:12]
+                msg_id = _keep_id(idx, m)
+                used.add(msg_id)
                 created_at = float(m.get("created_at") or (now + idx * 0.001))
                 conn.execute(
                     """

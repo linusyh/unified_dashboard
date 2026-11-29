@@ -661,3 +661,27 @@ def test_claude_transcript_sync_skips_cli_meta_records(tmp_path, monkeypatch):
         ("user", "Real question"),
         ("assistant", "Part one\n\nPart two"),
     ]
+
+
+def test_replace_messages_keeps_ids(tmp_path):
+    """A resync from the native transcript keeps message ids (refs and the UI depend on them)."""
+    from app.services.chat_store import ChatStore
+
+    store = ChatStore(tmp_path / "t.db")
+    t = store.create_thread(harness_id="claude", title="t", workspace_path=str(tmp_path))
+    first = store.replace_messages(
+        t["id"],
+        [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "hel"}],
+    )
+    ids = [m["id"] for m in first]
+    again = store.replace_messages(
+        t["id"],
+        [
+            {"role": "user", "content": "hi"},
+            {"role": "assistant", "content": "hello there"},  # grew: same position keeps its id
+            {"role": "user", "content": "next"},
+        ],
+    )
+    assert [m["id"] for m in again][:2] == ids
+    assert again[2]["id"] not in ids
+    assert len({m["id"] for m in again}) == 3

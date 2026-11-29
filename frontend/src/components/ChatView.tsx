@@ -40,7 +40,7 @@ import {
   X,
   XCircle,
 } from 'lucide-react'
-import { memo, useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { memo, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { api, errorText, wsUrl } from '../api/client'
 import type {
   ChatEngine,
@@ -563,9 +563,53 @@ const ChatPanel = memo(function ChatPanel({
     transcriptIdleTimer.current = null
     setShowTranscriptJumps(false)
   }
+  // ---- Diagnostics: the chat jumping to the top on phones (not reproduced in emulation).
+  // A short trail of what happened recently; when the scroll position drops from far down to
+  // the very top, the trail is sent to <data_dir>/client-debug.log.
+  const scrollTrail = useRef<string[]>([])
+  const syncScrollRestore = useRef<{ top: number; follow: boolean } | null>(null)
+  const lastTranscriptTop = useRef(0)
+  const lastUserScrollInput = useRef(0)
+  const lastTopReport = useRef(0)
+  const trail = (what: string) => {
+    const t = scrollTrail.current
+    t.push(`${Math.round(performance.now())} ${what}`)
+    if (t.length > 80) t.shift()
+    ;(window as unknown as { __aodScrollTrail?: string[] }).__aodScrollTrail = t
+  }
+  const checkTopJump = (where: string) => {
+    const tr = transcriptRef.current
+    if (!tr) return
+    const top = tr.scrollTop
+    const prev = lastTranscriptTop.current
+    if (tr.clientHeight > 0) lastTranscriptTop.current = top
+    if (top > 4 || prev < 1500 || tr.clientHeight === 0) return
+    trail(`TOP-JUMP via ${where}: ${Math.round(prev)} -> ${Math.round(top)}`)
+    if (performance.now() - lastTopReport.current < 15000) return
+    lastTopReport.current = performance.now()
+    void fetch('/api/debug/client-log', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        kind: 'chat-scroll-top',
+        where,
+        thread: activeThreadId,
+        since_user_input_ms: Math.round(performance.now() - lastUserScrollInput.current),
+        follow: followTranscript.current,
+        pinned_ms_left: Math.round(pinTranscriptUntil.current - performance.now()),
+        transcript: { scrollHeight: tr.scrollHeight, clientHeight: tr.clientHeight },
+        viewport: { w: window.innerWidth, h: window.innerHeight, vv: window.visualViewport?.height },
+        visibility: document.visibilityState,
+        ua: navigator.userAgent,
+        trail: scrollTrail.current,
+      }),
+    }).catch(() => {})
+  }
+
   const handleTranscriptScroll = () => {
     const transcript = transcriptRef.current
     if (!transcript) return
+    checkTopJump('scroll')
     updateTranscriptPosition()
     // During a glide every scroll event is ours or leftover momentum; a new touch or press
     // (see the effect below) is what hands the scroll back to the user.
@@ -584,6 +628,7 @@ const ChatPanel = memo(function ChatPanel({
     transcriptIdleTimer.current = window.setTimeout(hideTranscriptJumps, 850)
   }
   const jumpTranscript = (edge: 'top' | 'bottom', interruptMomentum = false) => {
+    trail(`jump ${edge}${interruptMomentum ? ' (button)' : ''}`)
     const transcript = transcriptRef.current
     if (!transcript) return
     followTranscript.current = edge === 'bottom'
@@ -652,6 +697,8 @@ const ChatPanel = memo(function ChatPanel({
       // A conversation that was hidden (phone list view, collapsed pane) and is now shown
       // opens at its latest message, like a freshly opened thread.
       const hidden = transcript.clientHeight === 0
+      trail(`resize ch=${transcript.clientHeight} sh=${transcript.scrollHeight} top=${Math.round(transcript.scrollTop)}`)
+      checkTopJump('resize')
       if (wasHidden && !hidden && followTranscript.current) pinTranscript()
       wasHidden = hidden
       if (!hidden && performance.now() < pinTranscriptUntil.current && followTranscript.current) jumpTranscript('bottom')
@@ -667,7 +714,15 @@ const ChatPanel = memo(function ChatPanel({
     // Any scrolling input from the user ends the open-thread pin.
     const unpin = () => {
       pinTranscriptUntil.current = 0
+      lastUserScrollInput.current = performance.now()
     }
+    const onTouch = () => {
+      lastUserScrollInput.current = performance.now()
+      trail('touch')
+    }
+    const onVisibility = () => trail(`visibility ${document.visibilityState}`)
+    transcript.addEventListener('touchstart', onTouch, { passive: true })
+    document.addEventListener('visibilitychange', onVisibility)
     transcript.addEventListener('pointerdown', grab, { passive: true })
     transcript.addEventListener('touchstart', grab, { passive: true })
     transcript.addEventListener('wheel', unpin, { passive: true })
@@ -677,6 +732,8 @@ const ChatPanel = memo(function ChatPanel({
       transcript.removeEventListener('pointerdown', grab)
       transcript.removeEventListener('touchstart', grab)
       transcript.removeEventListener('wheel', unpin)
+      transcript.removeEventListener('touchstart', onTouch)
+      document.removeEventListener('visibilitychange', onVisibility)
       transcript.removeEventListener('keydown', unpin)
       if (transcriptIdleTimer.current !== null) window.clearTimeout(transcriptIdleTimer.current)
       if (transcriptAnim.current !== null) {
@@ -702,6 +759,7 @@ const ChatPanel = memo(function ChatPanel({
   }, [thread, messages, activeThreadId])
 
   useEffect(() => {
+    trail(`thread effect ${activeThreadId ?? 'none'} mode=${mode} cached=${activeThreadId ? threadCacheRef.current.has(activeThreadId) : '-'}`)
     followTranscript.current = true
     pinTranscript()
     if (mode === 'list') return // the list beside split panes shows no conversation
@@ -773,11 +831,13 @@ const ChatPanel = memo(function ChatPanel({
       socket = sock
       wsRef.current = sock
       sock.onopen = () => {
+        trail('ws open')
         if (cancelled) return
         retryDelay = 500
         setWsReady(true)
       }
       sock.onclose = () => {
+        trail('ws close')
         if (cancelled || socket !== sock) return
         setWsReady(false)
         retryTimer = window.setTimeout(connect, retryDelay)
@@ -791,7 +851,14 @@ const ChatPanel = memo(function ChatPanel({
       try {
         const data = JSON.parse(String(evt.data))
         if (data.type === 'sync') {
+          trail(`ws sync (${(data.thread.messages ?? []).length} msgs)`)
           const firstSync = !gotSync
+          // A later snapshot replaces every message: keep the reader's place (Safari has no
+          // scroll anchoring and drops to the top when the content is swapped).
+          const tr = transcriptRef.current
+          if (!firstSync && tr && tr.clientHeight > 0) {
+            syncScrollRestore.current = { top: tr.scrollTop, follow: followTranscript.current }
+          }
           gotSync = true
           threadCacheRef.current.set(activeThreadId, data.thread)
           setThread(data.thread)
@@ -962,6 +1029,33 @@ const ChatPanel = memo(function ChatPanel({
   useEffect(() => {
     if (running && followTranscript.current) jumpTranscript('bottom')
   }, [messages, running])
+
+  // After a resync re-render: put the reader back where they were (see the sync handler).
+  useLayoutEffect(() => {
+    const saved = syncScrollRestore.current
+    const tr = transcriptRef.current
+    if (!saved || !tr) return
+    syncScrollRestore.current = null
+    if (saved.follow) {
+      jumpTranscript('bottom')
+    } else if (Math.abs(tr.scrollTop - saved.top) > 2) {
+      trail(`sync restore ${Math.round(tr.scrollTop)} -> ${Math.round(saved.top)}`)
+      tr.scrollTop = saved.top
+      transcriptScrollTarget.current = tr.scrollTop
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [messages])
+
+  useEffect(() => {
+    trail(`messages ${messages.length}${loadingThread ? ' (loading)' : ''}`)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [messages.length, loadingThread])
+
+  useEffect(() => {
+    trail('ChatView mount')
+    return () => trail('ChatView unmount')
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   const handleCreateThread = async () => {
     setCreating(true)
