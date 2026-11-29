@@ -11,6 +11,7 @@ import { DockerView } from './components/DockerView'
 import { HarnessesView } from './components/HarnessesView'
 import { OverviewView } from './components/OverviewView'
 import { NAV_ITEMS, Sidebar } from './components/Sidebar'
+import { SessionCleanupView } from './components/SessionCleanupView'
 import { SystemView } from './components/SystemView'
 import { TerminalView } from './components/TerminalView'
 import type {
@@ -626,7 +627,12 @@ export default function App() {
             )}
             {activeTab === 'desktop' && <DesktopView dnsName={tailscale?.dns_name} />}
             {activeTab === 'docker' && <DockerView docker={docker} onRefresh={refreshDocker} section={normalizeSection('docker', section) as DockerSection} />}
-            {activeTab === 'system' && <SystemView snapshot={snapshot} tailscale={tailscale} />}
+            {activeTab === 'system' &&
+              (normalizeSection('system', section) === 'sessions' ? (
+                <SessionCleanupView onOpenThread={openChatThread} />
+              ) : (
+                <SystemView snapshot={snapshot} tailscale={tailscale} />
+              ))}
           </div>
         </main>
       </div>

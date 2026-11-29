@@ -13,6 +13,7 @@ import {
   KeyRound,
   Layers,
   LayoutDashboard,
+  MemoryStick,
   MessageSquare,
   MessageSquarePlus,
   Monitor,
@@ -94,6 +95,10 @@ export const NAV_SECTIONS: Record<SectionedTab, Array<{ id: string; label: strin
   harnesses: [
     { id: 'agents', label: 'Agents', icon: Bot },
     { id: 'remote', label: 'Remote access', icon: Globe },
+  ],
+  system: [
+    { id: 'health', label: 'Health', icon: Activity },
+    { id: 'sessions', label: 'Session cleanup', icon: MemoryStick },
   ],
 }
 

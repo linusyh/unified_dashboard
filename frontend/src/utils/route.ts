@@ -2,8 +2,8 @@ import type { NavTab } from '../types/api'
 
 /**
  * URL scheme (History API, no router dependency):
- *   /overview, /files, /desktop, /system
- *   /brain[/<section>], /docker[/<section>], /harnesses[/<section>]: pages with sections
+ *   /overview, /files, /desktop
+ *   /brain[/<section>], /docker[/<section>], /harnesses[/<section>], /system[/<section>]: pages with sections
  *     (shown as a tree in the sidebar; the first section is the bare path)
  *   /chat               /chat/<threadId>
  *   /terminal           /terminal/<sessionName>
@@ -16,12 +16,14 @@ export const PAGE_SECTIONS = {
   brain: ['memory', 'skills', 'context'],
   docker: ['containers', 'images', 'volumes'],
   harnesses: ['agents', 'remote'],
+  system: ['health', 'sessions'],
 } as const satisfies Partial<Record<NavTab, readonly string[]>>
 
 export type SectionedTab = keyof typeof PAGE_SECTIONS
 export type BrainSection = (typeof PAGE_SECTIONS.brain)[number]
 export type DockerSection = (typeof PAGE_SECTIONS.docker)[number]
 export type CredentialsSection = (typeof PAGE_SECTIONS.harnesses)[number]
+export type SystemSection = (typeof PAGE_SECTIONS.system)[number]
 
 export function sectionsOf(tab: NavTab): readonly string[] | null {
   return (PAGE_SECTIONS as Partial<Record<NavTab, readonly string[]>>)[tab] ?? null

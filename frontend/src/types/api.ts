@@ -477,3 +477,40 @@ export interface FileContent {
   content: string | null
   writable: boolean
 }
+
+export interface CleanupSession {
+  name: string
+  harness: string | null
+  created: number | null
+  last_activity: number | null
+  last_attached: number | null
+  idle_seconds: number
+  attached: boolean
+  current_command: string | null
+  current_path: string | null
+  programs: string[]
+  process_count: number
+  memory_resident: number
+  memory_swap: number
+  memory_total: number
+  created_by_dashboard: boolean
+  thread_id: string | null
+  thread_title: string | null
+  thread_status: string | null
+  /** Reasons the session is left alone unless selected explicitly. */
+  protected: string[]
+  /** Set when the session can never be ended here (e.g. it runs the dashboard backend). */
+  blocked: string | null
+}
+
+export interface CleanupInventory {
+  sessions: CleanupSession[]
+  total_memory: number
+  measured_at: number
+}
+
+export interface CleanupResult {
+  ended: Array<{ name: string; memory_total: number }>
+  refused: Array<{ name: string; reason: string }>
+  freed_estimate: number
+}

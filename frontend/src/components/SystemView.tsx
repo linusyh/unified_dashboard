@@ -25,7 +25,9 @@ export function SystemView({ snapshot, tailscale }: SystemViewProps) {
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-xl font-semibold tracking-tight text-slate-100">System Health</h1>
+        <h1 className="text-xl font-semibold tracking-tight text-slate-100">
+          System Health <span className="text-slate-500">/</span> Health
+        </h1>
         <p className="text-xs text-slate-400">
           {snapshot.host.hostname} ({snapshot.host.system} {snapshot.host.release}, {snapshot.host.machine}) · Uptime{' '}
           {formatUptime(snapshot.host.uptime_seconds)}

@@ -1,4 +1,4 @@
-import type { FileContent, FileEntry, FileListing, McpToken, McpTokenScope } from '../types/api'
+import type { CleanupInventory, CleanupResult, FileContent, FileEntry, FileListing, McpToken, McpTokenScope } from '../types/api'
 import type {
   AgentMessage,
   BrainMemory,
@@ -163,6 +163,12 @@ export const api = {
         body: JSON.stringify({ new_name: newName }),
       },
     ),
+  cleanupInventory: () => fetchJson<CleanupInventory>('/api/terminal/cleanup'),
+  endSessions: (names: string[], includeProtected: string[]) =>
+    fetchJson<CleanupResult>('/api/terminal/cleanup/end', {
+      method: 'POST',
+      body: JSON.stringify({ names, include_protected: includeProtected }),
+    }),
   killTerminalSession: (name: string) =>
     fetchJson<{ ok: boolean }>(`/api/terminal/sessions/${encodeURIComponent(name)}`, {
       method: 'DELETE',

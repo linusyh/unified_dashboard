@@ -6,6 +6,7 @@ import json
 from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel
 
+from app.services import session_cleanup
 from app.services.chat_store import chat_store
 from app.services.tmux_pty import (
     TmuxPtyBridge,
@@ -31,6 +32,25 @@ class CreateSessionRequest(BaseModel):
 
 class RenameSessionRequest(BaseModel):
     new_name: str
+
+
+class EndSessionsRequest(BaseModel):
+    names: list[str]
+    # Protected sessions (attached, user-created, mid-turn) are only ended when named here too.
+    include_protected: list[str] = []
+
+
+@router.get("/api/terminal/cleanup")
+async def cleanup_inventory() -> dict:
+    """Every tmux session with idle time, memory of its process tree, and protection."""
+    return await session_cleanup.inventory()
+
+
+@router.post("/api/terminal/cleanup/end")
+async def cleanup_end(req: EndSessionsRequest) -> dict:
+    if not req.names:
+        raise HTTPException(status_code=400, detail="No sessions named.")
+    return await session_cleanup.end_sessions(req.names, req.include_protected)
 
 
 @router.get("/api/terminal/sessions")

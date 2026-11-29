@@ -18,6 +18,16 @@ All notable changes to the Agent Ops Dashboard. The format follows
     labelled "remote · <name>", rate-limited per token, and can only be followed by the
     token that sent them.
   - Cross-origin browser requests are refused.
+- **Session cleanup** (System Health > Session cleanup): every tmux session with its idle
+  time, creation time, what runs in it, whether it is attached, its chat thread, and the
+  memory its whole process tree holds (RAM + swap, proportional so shared libraries are
+  not counted twice).
+  - Sort by memory, idle time or name. "End all idle > N hours" or "End selected", with a
+    confirmation that lists each session and the memory it frees.
+  - Attached sessions, sessions you named yourself (including renamed dashboard sessions)
+    and agents mid-turn are protected: never picked automatically, ended only when you
+    select them. A session running the dashboard backend can never be ended here.
+  - Ending an agent's session keeps its chat thread; the agent resumes on its next message.
 - **Files tab: a commander-style file manager.**
   - Two panels with keyboard control: arrows, Enter, Backspace, Tab switches panel,
     Space/Insert select, and F2 rename, F3 view, F4 edit, F5 copy, F6 move,
