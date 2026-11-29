@@ -443,7 +443,8 @@ export const ChatView = memo(function ChatView({
   const followTranscript = useRef(true)
   const transcriptScrollTarget = useRef<number | null>(null)
   const transcriptIdleTimer = useRef<number | null>(null)
-  const transcriptMomentumFrame = useRef<number | null>(null)
+  /** A running jump animation: its frame, destination, and the last scrollTop it set. */
+  const transcriptAnim = useRef<{ frame: number; target: number; last: number } | null>(null)
   const [showTranscriptJumps, setShowTranscriptJumps] = useState(false)
   const [transcriptPosition, setTranscriptPosition] = useState({
     hasEarlier: false,
@@ -459,8 +460,8 @@ export const ChatView = memo(function ChatView({
     )
   }
   /** Where the previous / next of the user's messages is (null: none in that direction). */
-  const myMessageTargets = (transcript: HTMLDivElement) => {
-    const top = transcript.scrollTop
+  const myMessageTargets = (transcript: HTMLDivElement, from: number = transcript.scrollTop) => {
+    const top = from
     const max = transcript.scrollHeight - transcript.clientHeight
     const stops = myMessageStops(transcript)
     const prev = stops.filter((y) => y < top - 2).pop() ?? null
@@ -497,13 +498,13 @@ export const ChatView = memo(function ChatView({
   const jumpMyMessage = (dir: 'prev' | 'next') => {
     const transcript = transcriptRef.current
     if (!transcript) return
-    const target = myMessageTargets(transcript)[dir]
+    // Repeated taps step on from where the running jump is heading, not from mid-flight.
+    const from = transcriptAnim.current?.target ?? transcript.scrollTop
+    const target = myMessageTargets(transcript, from)[dir]
     holdTranscriptJumps(MY_MESSAGE_HOLD_MS)
     if (target === null) return
     followTranscript.current = transcript.scrollHeight - transcript.clientHeight - target <= 24
-    transcriptScrollTarget.current = target
-    transcript.scrollTop = target
-    updateTranscriptPosition()
+    animateTranscriptTo(() => target)
   }
   const hideTranscriptJumps = () => {
     jumpsHovered.current = false
@@ -515,9 +516,12 @@ export const ChatView = memo(function ChatView({
     const transcript = transcriptRef.current
     if (!transcript) return
     updateTranscriptPosition()
+    // During a glide every scroll event is ours or leftover momentum; a new touch or press
+    // (see the effect below) is what hands the scroll back to the user.
+    if (transcriptAnim.current !== null) return
     if (
-      transcriptMomentumFrame.current !== null ||
-      (transcriptScrollTarget.current !== null && Math.abs(transcript.scrollTop - transcriptScrollTarget.current) <= 1)
+      transcriptScrollTarget.current !== null &&
+      Math.abs(transcript.scrollTop - transcriptScrollTarget.current) <= 1
     ) return
 
     transcriptScrollTarget.current = null
@@ -536,23 +540,54 @@ export const ChatView = memo(function ChatView({
       transcript.scrollTop = target
     }
     if (!interruptMomentum) {
-      align()
+      if (transcriptAnim.current === null) align() // a running glide already tracks its target
       return
     }
 
     hideTranscriptJumps()
     transcript.focus({ preventScroll: true })
-    // Let the disabled scroll layer paint once to interrupt native momentum.
+    // Re-read the bottom every frame: streamed content may grow while we glide there.
+    animateTranscriptTo(() => (edge === 'top' ? 0 : Math.max(0, transcript.scrollHeight - transcript.clientHeight)))
+  }
+  const stopTranscriptAnimation = () => {
+    const anim = transcriptAnim.current
+    if (anim === null) return
+    window.cancelAnimationFrame(anim.frame)
+    transcriptAnim.current = null
+    transcriptRef.current?.style.removeProperty('overflow-y')
+  }
+  /**
+   * Glide the transcript to a position (ease-out). Native scrolling is frozen (overflow hidden)
+   * for the whole glide, which ends any momentum and keeps leftover inertia from fighting it.
+   */
+  const animateTranscriptTo = (getTarget: () => number) => {
+    const transcript = transcriptRef.current
+    if (!transcript) return
+    stopTranscriptAnimation()
     transcript.style.overflowY = 'hidden'
-    align()
-    transcriptMomentumFrame.current = window.requestAnimationFrame(() => {
-      transcriptMomentumFrame.current = window.requestAnimationFrame(() => {
+    const from = transcript.scrollTop
+    const firstTarget = getTarget()
+    const duration = Math.min(450, 200 + Math.abs(firstTarget - from) * 0.05)
+    const start = performance.now()
+    const step = (now: number) => {
+      const anim = transcriptAnim.current
+      if (anim === null) return
+      const p = Math.min(1, (now - start) / duration)
+      const eased = 1 - Math.pow(1 - p, 3)
+      const target = getTarget()
+      anim.target = target
+      transcript.scrollTop = Math.round(from + (target - from) * eased)
+      anim.last = transcript.scrollTop
+      transcriptScrollTarget.current = anim.last
+      if (p < 1) {
+        anim.frame = window.requestAnimationFrame(step)
+      } else {
+        transcriptAnim.current = null
         transcript.style.removeProperty('overflow-y')
-        align()
-        transcriptMomentumFrame.current = null
         updateTranscriptPosition()
-      })
-    })
+      }
+    }
+    transcriptAnim.current = { frame: window.requestAnimationFrame(step), target: firstTarget, last: from }
   }
 
   useEffect(() => {
@@ -562,11 +597,18 @@ export const ChatView = memo(function ChatView({
     const observer = new ResizeObserver(() => updateTranscriptPosition())
     observer.observe(transcript)
     observer.observe(content)
+    // A new touch or press on the transcript takes over from a running glide.
+    const grab = () => stopTranscriptAnimation()
+    transcript.addEventListener('pointerdown', grab, { passive: true })
+    transcript.addEventListener('touchstart', grab, { passive: true })
     return () => {
       observer.disconnect()
+      transcript.removeEventListener('pointerdown', grab)
+      transcript.removeEventListener('touchstart', grab)
       if (transcriptIdleTimer.current !== null) window.clearTimeout(transcriptIdleTimer.current)
-      if (transcriptMomentumFrame.current !== null) {
-        window.cancelAnimationFrame(transcriptMomentumFrame.current)
+      if (transcriptAnim.current !== null) {
+        window.cancelAnimationFrame(transcriptAnim.current.frame)
+        transcriptAnim.current = null
         transcript.style.removeProperty('overflow-y')
       }
     }
@@ -2171,7 +2213,7 @@ export const ChatView = memo(function ChatView({
               jumpsHovered.current = false
               holdTranscriptJumps(850)
             }}
-            className="absolute top-1/2 left-1/2 z-10 flex -translate-1/2 flex-col gap-1 rounded-xl border border-slate-700/35 bg-slate-950/45 p-0.5 shadow-sm [@media(max-height:375px)]:flex-row sm:inset-auto sm:right-3 sm:bottom-2 sm:translate-0 sm:flex-row sm:border-slate-700 sm:bg-slate-950 sm:shadow-lg"
+            className="absolute top-1/2 left-1/2 z-10 grid -translate-1/2 grid-cols-2 gap-1 rounded-xl border border-slate-700/35 bg-slate-950/45 p-0.5 shadow-sm sm:inset-auto sm:right-3 sm:bottom-2 sm:translate-0 sm:border-slate-700 sm:bg-slate-950 sm:shadow-lg"
           >
             <button
               type="button"
@@ -2195,16 +2237,6 @@ export const ChatView = memo(function ChatView({
             </button>
             <button
               type="button"
-              aria-label="Next message from you"
-              title="Next message from you"
-              onClick={() => jumpMyMessage('next')}
-              disabled={!transcriptPosition.hasNextMine}
-              className={`grid size-11 place-items-center rounded-lg text-slate-100 enabled:hover:bg-slate-800/35 disabled:opacity-35 sm:text-slate-300 sm:enabled:hover:bg-slate-800 ${FOCUS_RING}`}
-            >
-              <ChevronDown className="size-5" />
-            </button>
-            <button
-              type="button"
               aria-label="Jump to bottom"
               title="Jump to bottom"
               onClick={() => jumpTranscript('bottom', true)}
@@ -2212,6 +2244,16 @@ export const ChatView = memo(function ChatView({
               className={`grid size-11 place-items-center rounded-lg text-slate-100 enabled:hover:bg-slate-800/35 disabled:opacity-35 sm:text-slate-300 sm:enabled:hover:bg-slate-800 ${FOCUS_RING}`}
             >
               <ArrowDownToLine className="size-5" />
+            </button>
+            <button
+              type="button"
+              aria-label="Next message from you"
+              title="Next message from you"
+              onClick={() => jumpMyMessage('next')}
+              disabled={!transcriptPosition.hasNextMine}
+              className={`grid size-11 place-items-center rounded-lg text-slate-100 enabled:hover:bg-slate-800/35 disabled:opacity-35 sm:text-slate-300 sm:enabled:hover:bg-slate-800 ${FOCUS_RING}`}
+            >
+              <ChevronDown className="size-5" />
             </button>
           </div>
         )}
