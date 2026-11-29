@@ -86,6 +86,10 @@ def _is_top_rule(plain: str, min_len: int) -> bool:
     return len(s) >= min_len and s.startswith("─") and s.endswith("─") and s.count("─") >= 0.4 * len(s)
 
 
+# Hermes's status bar under the input box: " ☤ <model> · <ctx> · [██░░] ..."
+_STATUS_BAR = re.compile(r"^\s*☤ \S+ · .*\[[█▓▒░]+\]")
+
+
 def parse_hermes_box(ansi_text: str) -> HermesBox | None:
     """Hermes's input box near the bottom of a `capture-pane -e` dump."""
     lines = ansi_text.split("\n")
@@ -117,7 +121,18 @@ def parse_hermes_box(ansi_text: str) -> HermesBox | None:
     first = plain[top + 1].lstrip()
     idx = first.find(PROMPT)
     if idx < 0 or idx > 4:
-        return None
+        # A long multi-line draft scrolls inside Hermes's capped-height input area, pushing the
+        # `❯` prompt row out of view. Rules plus a footer but no prompt row still mean "the
+        # box holds a draft"; a dialog never draws this frame (it erases the box instead).
+        body = [plain[i].strip() for i in range(top + 1, bottom)]
+        status = next((p for p in plain[bottom + 1 :] if p.strip()), "")
+        if not any(body) or any(b.startswith(PROMPT) for b in body) or not _STATUS_BAR.match(status):
+            return None
+        text = "\n".join(b.replace("\xa0", " ") for b in body if b)
+        return HermesBox(
+            top=top, bottom=bottom, prompt_char=PROMPT, text=text, has_draft=True,
+            glyph="", top_text=plain[top].strip(),
+        )  # fmt: skip
     glyph = first[:idx].strip()
     draft = False
     seen_prompt = False

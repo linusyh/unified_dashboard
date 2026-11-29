@@ -73,6 +73,17 @@ def test_parse_hermes_box_real_captures(name: str, state: str, glyph: str, draft
     assert HermesTmuxEngine().submit_keys(ansi, box) == [keys]
 
 
+def test_scrolled_multiline_draft_is_still_a_draft() -> None:
+    """A long pasted message (agent_message envelope) scrolls the prompt row out of Hermes's
+    capped input area; it must still read as a draft so the paste check succeeds."""
+    ansi = (FIXTURES / "hermes_draft_scrolled.ansi").read_text()
+    box = parse_hermes_box(ansi)
+    assert box is not None and box.has_draft
+    assert "</agent_message>" in box.text
+    assert hermes_pane_state(ansi, box) == "idle"
+    assert HermesTmuxEngine().submit_keys(ansi, box) == ["Enter"]
+
+
 def test_parse_hermes_box_dialog_and_other_tuis() -> None:
     consent = "\n".join(
         ["Help improve Hermes?", "Shared metrics are bounded counters", "  ↑↓ navigate  ENTER/SPACE select  ESC cancel",

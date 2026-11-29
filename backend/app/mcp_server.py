@@ -248,8 +248,17 @@ def _execute_tool(name: str, args: dict[str, Any]) -> str:
     if name == "list_agents":
         from app.agent_client import request
 
-        q = "" if args.get("include_closed") else "?accepting_only=true"
-        return json.dumps(request("GET", "/api/agents" + q)["agents"], indent=2)
+        rows = request("GET", "/api/agents")["agents"]
+        if args.get("include_closed"):
+            return json.dumps(rows, indent=2)
+        open_rows = [a for a in rows if a["accept_agent_messages"]]
+        hidden = len(rows) - len(open_rows)
+        note = (
+            f"{hidden} more threads have their inbox off and can't be messaged (pass include_closed to list them)."
+            if hidden
+            else ""
+        )
+        return json.dumps({"agents": open_rows, "note": note} if note else open_rows, indent=2)
 
     if name == "send_agent_message":
         from app.agent_client import request, sender_hints

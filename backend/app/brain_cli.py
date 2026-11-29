@@ -204,7 +204,10 @@ def _print_agent_msg(m: dict[str, Any]) -> None:
 def _cmd_agents(args: argparse.Namespace) -> int:
     from app.agent_client import request
 
-    data = request("GET", "/api/agents" + ("?accepting_only=true" if not args.all else ""))
+    data = request("GET", "/api/agents")
+    closed = [a for a in data["agents"] if not a["accept_agent_messages"]]
+    if not args.all:
+        data = {**data, "agents": [a for a in data["agents"] if a["accept_agent_messages"]]}
     if args.json:
         _print_json(data)
         return 0
@@ -218,6 +221,12 @@ def _cmd_agents(args: argparse.Namespace) -> int:
         if args.all:
             flags.append("accepts" if a["accept_agent_messages"] else "closed")
         print(f"- {a['thread_id']}  [{', '.join(flags)}]  {a['title']}  (cwd={a['workspace_path']})")
+    if closed and not args.all:
+        by_harness: dict[str, int] = {}
+        for a in closed:
+            by_harness[a["harness_id"]] = by_harness.get(a["harness_id"], 0) + 1
+        summary = ", ".join(f"{n} {h}" for h, n in sorted(by_harness.items()))
+        print(f"({len(closed)} more threads have their inbox off and can't be messaged: {summary}. Use --all to list them.)")
     return 0
 
 
