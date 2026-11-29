@@ -18,6 +18,19 @@ All notable changes to the Agent Ops Dashboard. The format follows
     labelled "remote · <name>", rate-limited per token, and can only be followed by the
     token that sent them.
   - Cross-origin browser requests are refused.
+- **Artifacts tab** (built by Antigravity): versioned HTML / SVG pages that agents and you
+  can create and edit.
+  - Every save is a new immutable version, and an edit made against an older version is
+    refused instead of overwriting newer work. Restore copies an old version forward as a new
+    one.
+  - Live preview in a sandboxed frame with phone / tablet / desktop sizes and a console,
+    a multi-file editor, and a diff between versions.
+  - "Save Artifact" on HTML / SVG code blocks in chat, and shared-brain MCP tools
+    (`list_artifacts`, `get_artifact`, `create_artifact`, `update_artifact`; the last two
+    need a write token when used remotely).
+  - Previews cannot make network requests or reach the dashboard: no same-origin access,
+    and a Content-Security-Policy blocks fetch, WebSockets, frames and form posts. Artifacts
+    inline their scripts and styles (https images and fonts still load).
 - **Session cleanup** (System Health > Session cleanup): every tmux session with its idle
   time, creation time, what runs in it, whether it is attached, its chat thread, and the
   memory its whole process tree holds (RAM + swap, proportional so shared libraries are

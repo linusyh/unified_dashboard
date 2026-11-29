@@ -60,7 +60,25 @@ function buildConsoleBridgeScript(channelId: string): string {
 </script>`
 }
 
-function buildSrcDoc(
+/**
+ * Content-Security-Policy for every preview. The sandbox (no allow-same-origin) keeps artifact
+ * scripts away from the dashboard's DOM and storage; this keeps them from making requests at
+ * all (fetch/XHR/WebSocket/EventSource: connect-src 'none'), from loading other frames, and from
+ * submitting forms. Inline scripts and styles, data:/blob: assets and https images/fonts work.
+ */
+export const PREVIEW_CSP =
+  "default-src 'none'; script-src 'unsafe-inline' blob: data:; style-src 'unsafe-inline' data:; " +
+  "img-src data: blob: https:; font-src data: https:; media-src data: blob:; connect-src 'none'; " +
+  "frame-src 'none'; worker-src 'none'; form-action 'none'; base-uri 'none'"
+
+/** The policy goes first, before any artifact markup (a <meta> before <html> lands in the
+ * implicit <head>), so nothing in the artifact can run ahead of it. */
+export function withCsp(doc: string): string {
+  const body = doc.replace(/^\s*<!doctype[^>]*>/i, '')
+  return `<!doctype html><meta http-equiv="Content-Security-Policy" content="${PREVIEW_CSP}">\n${body}`
+}
+
+function buildSrcDocInner(
   kind: ArtifactKind,
   entrypoint: string,
   files: Record<string, string>,
@@ -142,7 +160,7 @@ export function ArtifactPreview({ kind, entrypoint, files }: ArtifactPreviewProp
   const logSeq = useRef(0)
 
   const srcDoc = useMemo(
-    () => buildSrcDoc(kind, entrypoint, files, channelId),
+    () => withCsp(buildSrcDocInner(kind, entrypoint, files, channelId)),
     [kind, entrypoint, files, channelId],
   )
 
