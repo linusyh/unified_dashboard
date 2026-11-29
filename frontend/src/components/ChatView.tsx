@@ -2056,8 +2056,11 @@ export const ChatView = memo(function ChatView({
                   return (
                     <span
                       key={cid}
-                      className="inline-flex items-center gap-1.5 rounded-full bg-cyan-500/15 border border-cyan-500/35 px-2.5 py-0.5 text-[11px] text-cyan-200"
+                      className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] ${
+                        HARNESS_BADGE[refThread?.harness_id ?? ''] ?? 'bg-slate-800 text-slate-300 border-slate-700'
+                      }`}
                     >
+                      <HarnessIcon harness={refThread?.harness_id ?? 'thread'} className="h-2.5 w-2.5" />
                       <span className="font-mono uppercase text-[10px]">
                         @{shortHarnessLabel(refThread?.harness_id ?? 'thread')}
                       </span>
@@ -2214,8 +2217,13 @@ export const ChatView = memo(function ChatView({
                           i === mentionIndex ? 'bg-slate-800 text-white' : 'text-slate-200 hover:bg-slate-800/70'
                         }`}
                       >
-                        <span className="shrink-0 rounded bg-slate-800 px-1.5 py-0.5 text-[10px] uppercase text-cyan-300">
-                          {shortHarnessLabel(t.harness_id)}
+                        <span
+                          className={`inline-flex w-[5.75rem] shrink-0 items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-medium uppercase ${
+                            HARNESS_BADGE[t.harness_id] ?? 'bg-slate-800 text-slate-300 border-slate-700'
+                          }`}
+                        >
+                          <HarnessIcon harness={t.harness_id} className="h-2.5 w-2.5" />
+                          <span className="truncate">{shortHarnessLabel(t.harness_id)}</span>
                         </span>
                         <span className="truncate">{t.title}</span>
                         <span className="ml-auto shrink-0 font-mono text-[10px] text-slate-500">{t.id.slice(0, 6)}</span>
