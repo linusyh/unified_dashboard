@@ -25,7 +25,6 @@ import type {
   McpStatusResponse,
 } from '../types/api'
 import { MarkdownMessage } from './MarkdownMessage'
-import { RemoteMcpPanel } from './RemoteMcpPanel'
 
 interface BrainViewProps {
   onOpenChatThread: (threadId: string) => void
@@ -868,9 +867,7 @@ export function BrainView({ onOpenChatThread, onRefreshThreads }: BrainViewProps
             )}
           </div>
 
-          {/* MCP: local (stdio) and remote (HTTP) side by side */}
-          <div className="grid grid-cols-1 items-start gap-6 xl:grid-cols-2">
-          {/* Local Shared-Brain MCP Server Panel */}
+          {/* Local Shared-Brain MCP Server Panel (full width, below the index) */}
           <div className="rounded-xl bg-slate-900/75 border border-slate-800/80 p-4 space-y-4">
             <div className="flex items-center gap-2">
               <Sparkles className="h-4 w-4 text-cyan-400" />
@@ -879,23 +876,26 @@ export function BrainView({ onOpenChatThread, onRefreshThreads }: BrainViewProps
 
             <p className="text-xs text-slate-400 leading-relaxed">
               Exposes <strong>focused, prompt-cache-safe tools</strong> over stdio JSON-RPC so Antigravity, Claude, Codex, OpenCode, and Hermes can pull cross-harness context and read/write shared memory on demand.
+              Agents on other tailnet machines connect under <strong>Credentials &gt; Remote access</strong>.
             </p>
 
             {mcpStatus && (
-              <>
-                <div className="space-y-1.5">
+              <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+                <div className="space-y-1.5 lg:col-span-2">
                   <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
                     Exposed Tools ({mcpStatus.tools.length})
                   </div>
+                  <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
                   {mcpStatus.tools.map((t) => (
                     <div key={t.name} className="rounded-lg bg-slate-950/70 border border-slate-800 px-2.5 py-1.5 text-xs">
                       <span className="font-mono text-cyan-300">{t.name}</span>
                       <div className="text-[11px] text-slate-400">{t.description}</div>
                     </div>
                   ))}
+                  </div>
                 </div>
 
-                <div className="space-y-2 pt-2 border-t border-slate-800/80">
+                <div className="space-y-2 border-t border-slate-800/80 pt-3 lg:border-t-0 lg:border-l lg:pl-4 lg:pt-0">
                   <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
                     Harness MCP Registration
                   </div>
@@ -927,11 +927,8 @@ export function BrainView({ onOpenChatThread, onRefreshThreads }: BrainViewProps
                     </div>
                   ))}
                 </div>
-              </>
+              </div>
             )}
-          </div>
-
-          <RemoteMcpPanel />
           </div>
         </div>
       )}

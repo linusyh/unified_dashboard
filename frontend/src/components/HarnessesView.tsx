@@ -1,4 +1,6 @@
-import { Bot, CheckCircle2, KeyRound, MessageSquare, RefreshCw, Terminal, XCircle } from 'lucide-react'
+import { useState } from 'react'
+import { Bot, CheckCircle2, Globe, KeyRound, MessageSquare, RefreshCw, Terminal, XCircle } from 'lucide-react'
+import { RemoteMcpPanel } from './RemoteMcpPanel'
 import type { HarnessStatus } from '../types/api'
 
 interface HarnessesViewProps {
@@ -9,6 +11,9 @@ interface HarnessesViewProps {
   onOpenHarnessTerminal: (harnessId: string, mode: 'cli' | 'login') => void
 }
 
+type CredTab = 'agents' | 'remote'
+const TAB_KEY = 'aod.credentials.tab'
+
 export function HarnessesView({
   harnesses,
   loading,
@@ -16,25 +21,77 @@ export function HarnessesView({
   onStartHarnessChat,
   onOpenHarnessTerminal,
 }: HarnessesViewProps) {
+  const [tab, setTab] = useState<CredTab>(() => {
+    try {
+      return localStorage.getItem(TAB_KEY) === 'remote' ? 'remote' : 'agents'
+    } catch {
+      return 'agents'
+    }
+  })
+  const pick = (t: CredTab) => {
+    setTab(t)
+    try {
+      localStorage.setItem(TAB_KEY, t)
+    } catch {
+      /* ignore */
+    }
+  }
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="min-w-0">
-          <h1 className="text-xl font-semibold tracking-tight text-slate-100">AI Agents &amp; Accounts</h1>
+          <h1 className="text-xl font-semibold tracking-tight text-slate-100">Credentials</h1>
           <p className="text-xs text-slate-400">
-            Delegated native authentication across your subscriptions. Launch or re-authenticate any CLI in a persistent tmux terminal.
+            {tab === 'agents'
+              ? 'Delegated native authentication across your subscriptions. Launch or re-authenticate any CLI in a persistent tmux terminal.'
+              : 'Tokens that let agents on your other tailnet machines use the shared-brain MCP tools.'}
           </p>
         </div>
+        <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+          <div className="inline-flex items-center rounded-lg border border-slate-800 bg-slate-900 p-0.5 text-xs" role="tablist">
+            {(
+              [
+                { id: 'agents', label: 'Agents', icon: Bot },
+                { id: 'remote', label: 'Remote access', icon: Globe },
+              ] as const
+            ).map((t) => {
+              const Icon = t.icon
+              const active = tab === t.id
+              return (
+                <button
+                  key={t.id}
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => pick(t.id)}
+                  className={`inline-flex min-h-10 items-center gap-1.5 rounded-md border px-3 py-1.5 font-medium transition-colors sm:min-h-0 ${
+                    active
+                      ? 'border-cyan-500/30 bg-cyan-500/15 text-cyan-300'
+                      : 'border-transparent text-slate-400 hover:text-slate-100'
+                  }`}
+                >
+                  <Icon className="h-3.5 w-3.5" />
+                  {t.label}
+                </button>
+              )
+            })}
+          </div>
+          {tab === 'agents' && (
         <button
           onClick={onRefresh}
           disabled={loading}
-          className="self-start sm:self-auto shrink-0 inline-flex items-center gap-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-200 disabled:opacity-50"
+          className="shrink-0 inline-flex items-center gap-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-200 disabled:opacity-50"
         >
           <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
           Re-check Auth
         </button>
+          )}
+        </div>
       </div>
 
+      {tab === 'remote' && <RemoteMcpPanel />}
+
+      {tab === 'agents' && (
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 2xl:grid-cols-3">
         {harnesses.map((h) => (
           <div
@@ -123,6 +180,7 @@ export function HarnessesView({
           </div>
         ))}
       </div>
+      )}
     </div>
   )
 }

@@ -75,7 +75,7 @@ function ConnectGuide({ url, token }: { url: string; token: string | null }) {
       </div>
       <ol className="list-decimal space-y-2.5 pl-4 marker:text-slate-500">
         <li className={step}>
-          {token ? 'Use the token you just created (already filled in below).' : 'Create a token above, then replace <YOUR_TOKEN> below with it.'}{' '}
+          {token ? 'Use the token you just created (already filled in below).' : 'Create a token, then replace <YOUR_TOKEN> below with it.'}{' '}
           The other machine must be signed in to your tailnet.
         </li>
         {client === 'claude' && (
@@ -118,7 +118,7 @@ function ConnectGuide({ url, token }: { url: string; token: string | null }) {
         )}
         <li className={step}>
           Start a new session of the agent and ask it to use shared-brain, e.g. "search shared-brain for the Hermes thread".
-          The token's "last used" time below updates when it connects.
+          The token's "last used" time in the Tokens list updates when it connects.
         </li>
       </ol>
     </div>
@@ -191,6 +191,8 @@ export function RemoteMcpPanel() {
         (labelled "remote · name"). The address is only reachable inside your tailnet.
       </p>
 
+      <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-2">
+      <div className="min-w-0 space-y-4">
       <form
         className="flex flex-wrap items-end gap-2"
         onSubmit={(e) => {
@@ -239,7 +241,7 @@ export function RemoteMcpPanel() {
       {fresh && (
         <div id="mcp-new-token" className="space-y-2.5 rounded-lg border border-amber-500/30 bg-amber-500/5 p-3">
           <p className="text-xs text-amber-200">
-            Token <strong>{fresh.record.name}</strong> ({fresh.record.scope}). Copy it now: it isn't shown again. The setup steps below already include it.
+            Token <strong>{fresh.record.name}</strong> ({fresh.record.scope}). Copy it now: it isn't shown again. The connect commands already include it.
           </p>
           <CopyBlock label="Token" text={fresh.token} />
           <button type="button" onClick={() => setFresh(null)} className="text-[11px] text-slate-400 hover:text-slate-200">
@@ -247,8 +249,6 @@ export function RemoteMcpPanel() {
           </button>
         </div>
       )}
-
-      <ConnectGuide url={url} token={fresh?.token ?? null} />
 
       <div className="space-y-1.5 border-t border-slate-800/80 pt-2">
         <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Tokens</div>
@@ -289,6 +289,12 @@ export function RemoteMcpPanel() {
             </div>
           ))
         )}
+      </div>
+      </div>
+
+      <div className="min-w-0">
+        <ConnectGuide url={url} token={fresh?.token ?? null} />
+      </div>
       </div>
     </div>
   )
