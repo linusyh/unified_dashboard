@@ -555,7 +555,7 @@ export default function App() {
         <main className={`min-h-0 flex-1 overflow-y-auto ${
           isWorkspace ? `${activeTab === 'chat' ? 'sm:p-2' : 'p-2'} md:p-3` : 'p-3 sm:p-4 md:p-6'
         }`}>
-          <div className={isWorkspace ? 'flex h-full flex-col' : 'mx-auto max-w-7xl'}>
+          <div className={isWorkspace ? 'flex h-full flex-col' : activeTab === 'files' ? 'flex h-full flex-col' : 'mx-auto max-w-7xl'}>
             {bannerError && (
               <div className="mb-4 flex shrink-0 items-center justify-between rounded-lg bg-rose-500/10 border border-rose-500/30 px-4 py-2.5 text-xs text-rose-200">
                 <span className="min-w-0 wrap-anywhere">{bannerError}</span>

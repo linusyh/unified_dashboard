@@ -26,9 +26,13 @@ from typing import Any
 from app.services.chat_store import chat_store
 from app.services.tmux_pty import describe_tmux_sessions, kill_tmux_session
 
-# Names the dashboard gives sessions it creates (terminal "New session", agent terminals,
+# Names the dashboard gives sessions it creates (terminal "New session", agent terminals, Files,
 # hosted engines, test sandboxes). A renamed session no longer matches and so is protected.
-DASHBOARD_NAME = re.compile(r"^(?:(?:claude|codex|opencode|antigravity|hermes|shell)-[a-z0-9]{4,12}|aod-tmuxtest-.+)$")
+DASHBOARD_NAME = re.compile(
+    r"^(?:(?:claude|codex|opencode|antigravity|hermes|shell)-[a-z0-9]{4,12}"
+    r"|sh-[A-Za-z0-9_-]+-[a-z0-9]{4}"  # Files: "Shell here"
+    r"|aod-tmuxtest-.+)$"
+)
 
 
 def _proc_table() -> tuple[dict[int, list[int]], dict[int, str]]:

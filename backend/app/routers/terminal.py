@@ -6,11 +6,12 @@ import json
 from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel
 
-from app.services import session_cleanup
+from app.services import file_policy, session_cleanup
 from app.services.chat_store import chat_store
 from app.services.tmux_pty import (
     TmuxPtyBridge,
     capture_tmux_pane,
+    cd_idle_shell,
     describe_tmux_sessions,
     ensure_tmux_session,
     kill_tmux_session,
@@ -38,6 +39,27 @@ class EndSessionsRequest(BaseModel):
     names: list[str]
     # Protected sessions (attached, user-created, mid-turn) are only ended when named here too.
     include_protected: list[str] = []
+
+
+class CdRequest(BaseModel):
+    path: str
+
+
+@router.post("/api/terminal/sessions/{session_name}/cd")
+async def cd_session(session_name: str, req: CdRequest) -> dict:
+    """Follow a folder (Files' shell panel): cd the shell if it is idle at its prompt."""
+    try:
+        path = file_policy.resolve(req.path)
+        file_policy.check_listable(path)
+    except file_policy.PolicyError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    if not path.is_dir():
+        raise HTTPException(status_code=404, detail="Not a folder.")
+    try:
+        sent = await cd_idle_shell(session_name, str(path))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"ok": True, "changed": sent, "path": str(path)}
 
 
 @router.get("/api/terminal/cleanup")

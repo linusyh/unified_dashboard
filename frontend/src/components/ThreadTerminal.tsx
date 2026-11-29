@@ -18,7 +18,7 @@ function currentAccent(): AccentColor {
  * A chat thread's tmux session, shown inside the chat view. It attaches to the same session the
  * Terminal page would, so switching between chat and terminal never moves or restarts the agent.
  */
-export function ThreadTerminal({ sessionName }: { sessionName: string }) {
+export function ThreadTerminal({ sessionName, autoFocus = true }: { sessionName: string; autoFocus?: boolean }) {
   const hostRef = useRef<HTMLDivElement | null>(null)
   const socketRef = useRef<WebSocket | null>(null)
   const termRef = useRef<XTerm | null>(null)
@@ -94,7 +94,7 @@ export function ThreadTerminal({ sessionName }: { sessionName: string }) {
       if (rows !== term.rows || cols !== term.cols) sendResize()
     })
     obs.observe(host)
-    if (!window.matchMedia('(pointer: coarse)').matches) term.focus()
+    if (autoFocus && !window.matchMedia('(pointer: coarse)').matches) term.focus()
 
     return () => {
       obs.disconnect()
@@ -102,7 +102,9 @@ export function ThreadTerminal({ sessionName }: { sessionName: string }) {
       socket.close()
       input.dispose()
       osc52.dispose()
-      term.dispose()
+      // After the zero-delay timer xterm queues in open() (Viewport.syncScrollArea): disposing
+      // first makes it throw "reading 'dimensions'" (React StrictMode mounts, unmounts at once).
+      window.setTimeout(() => term.dispose(), 0)
       socketRef.current = null
       termRef.current = null
     }

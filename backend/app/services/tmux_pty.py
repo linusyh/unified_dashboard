@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import shlex
 import fcntl
 import json
 import os
@@ -501,6 +502,20 @@ async def capture_tmux_pane(
         "text": cleaned,
         "line_count": len(cleaned.splitlines()) if cleaned else 0,
     }
+
+
+async def cd_idle_shell(name: str, path: str) -> bool:
+    """`cd` the session's shell to `path`, but only while the shell itself is in the foreground
+    (idle at its prompt): never type into a running program. True if the command was sent."""
+    validate_session_name(name)
+    if await _pane_busy(name):
+        return False
+    # Leading space: kept out of history by zsh's HIST_IGNORE_SPACE / bash's ignorespace.
+    code, _, err = await _run_tmux(["send-keys", "-t", name, "-l", f" cd -- {shlex.quote(path)}"])
+    if code != 0:
+        raise RuntimeError(f"Failed to type into '{name}': {err}")
+    await _run_tmux(["send-keys", "-t", name, "Enter"])
+    return True
 
 
 async def kill_tmux_session(name: str) -> None:

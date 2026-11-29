@@ -21,6 +21,7 @@ import { api, errorText } from '../api/client'
 import type { FileContent, FileEntry, FileListing } from '../types/api'
 import { copyText } from './CodeBlock'
 import { HarnessIcon } from './HarnessIcon'
+import { ThreadTerminal } from './ThreadTerminal'
 
 // --------------------------------------------------------------------------- helpers
 
@@ -33,6 +34,9 @@ const HARNESSES: { id: string; label: string }[] = [
 ]
 const PANES_KEY = 'aod.files.panes'
 const HIDDEN_KEY = 'aod.files.hidden'
+const SHELL_KEY = 'aod.files.shell'
+// One shell for the Files page; it follows the active panel's folder while idle at its prompt.
+const FILES_SHELL = 'shell-files'
 const AGENT_KEY = 'aod.files.agent'
 
 function load<T>(key: string, fallback: T): T {
@@ -125,6 +129,11 @@ export function FilesView({
   const [panes, setPanes] = useState<PaneState[]>(() => [emptyPane(initial[0] || '~'), emptyPane(initial[1] || '~')])
   const [active, setActive] = useState(0)
   const [showHidden, setShowHidden] = useState(() => load<boolean>(HIDDEN_KEY, false))
+  // Bottom shell panel (Ctrl+O, as in Midnight Commander). Open by default on wide screens.
+  const [shellOpen, setShellOpen] = useState(() =>
+    load<boolean>(SHELL_KEY, window.matchMedia('(min-width: 48rem)').matches),
+  )
+  const [shellReady, setShellReady] = useState(false)
   const [agent, setAgent] = useState(() => load<string>(AGENT_KEY, 'claude'))
   const [dialog, setDialog] = useState<Dialog | null>(null)
   const [editingPath, setEditingPath] = useState<number | null>(null)
@@ -173,6 +182,36 @@ export function FilesView({
     save(PANES_KEY, panes.map((p) => p.listing?.path ?? p.path))
   }, [panes])
   useEffect(() => save(HIDDEN_KEY, showHidden), [showHidden])
+  useEffect(() => save(SHELL_KEY, shellOpen), [shellOpen])
+
+  // The active panel's folder (null until listed).
+  const activeDir = panes[active]?.listing?.path ?? null
+  const activeDirRef = useRef(activeDir)
+  activeDirRef.current = activeDir
+
+  // Create the shell (in the active folder) the first time the panel opens.
+  useEffect(() => {
+    if (!shellOpen || shellReady) return
+    const dir = activeDirRef.current
+    if (!dir) return
+    let cancelled = false
+    api
+      .createTerminalSession(FILES_SHELL, undefined, dir, 'shell')
+      .then(() => !cancelled && setShellReady(true))
+      .catch((err) => !cancelled && flash(errorText(err)))
+    return () => {
+      cancelled = true
+    }
+  }, [shellOpen, shellReady, activeDir])
+
+  // Follow the active folder: cd only while the shell is idle at its prompt (the backend checks).
+  useEffect(() => {
+    if (!shellOpen || !shellReady || !activeDir) return
+    const t = window.setTimeout(() => {
+      api.cdTerminalSession(FILES_SHELL, activeDir).catch(() => {})
+    }, 250)
+    return () => window.clearTimeout(t)
+  }, [shellOpen, shellReady, activeDir])
   useEffect(() => save(AGENT_KEY, agent), [agent])
 
   /** Rows shown in a pane: ".." first (index 0 when there is a parent), then the entries. */
@@ -410,6 +449,7 @@ export function FilesView({
       e.preventDefault()
       e.stopPropagation()
     }
+    if (e.ctrlKey && !e.shiftKey && !e.altKey && key.toLowerCase() === 'o') return handled(), setShellOpen((v) => !v)
     if (key === 'ArrowDown') return handled(), moveCursor(1, e.shiftKey)
     if (key === 'ArrowUp') return handled(), moveCursor(-1, e.shiftKey)
     if (key === 'PageDown') return handled(), moveCursor(15)
@@ -454,7 +494,7 @@ export function FilesView({
         e.preventDefault()
         if (e.dataTransfer.files.length) void uploadFiles(e.dataTransfer.files)
       }}
-      className="flex h-full min-h-[70dvh] flex-col gap-2 outline-none"
+      className="flex min-h-[32rem] flex-1 flex-col gap-2 outline-none"
     >
       {/* toolbar */}
       <div className="flex flex-wrap items-center gap-1.5">
@@ -520,6 +560,15 @@ export function FilesView({
           <button className={btn} onClick={() => setShowHidden((v) => !v)} aria-pressed={showHidden} title="Show hidden files">
             {showHidden ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
             <span className="hidden sm:inline">Hidden</span>
+          </button>
+          <button
+            className={btn}
+            onClick={() => setShellOpen((v) => !v)}
+            aria-pressed={shellOpen}
+            title="Shell panel that follows the active folder (Ctrl+O)"
+          >
+            <SquareTerminal className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">{shellOpen ? 'Hide shell' : 'Shell panel'}</span>
           </button>
           <button className={btn} onClick={() => void refresh()} title="Refresh both panels">
             <RefreshCw className={`h-3.5 w-3.5 ${busy ? 'animate-spin' : ''}`} />
@@ -730,6 +779,53 @@ export function FilesView({
           </button>
         ))}
       </div>
+
+      {/* shell panel */}
+      {shellOpen && (
+        <section
+          aria-label="Shell"
+          onKeyDownCapture={(e) => {
+            // Ctrl+O in the shell goes back to the panels (as in Midnight Commander).
+            if (e.ctrlKey && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'o') {
+              e.preventDefault()
+              e.stopPropagation()
+              setShellOpen(false)
+              rootRef.current?.focus()
+            }
+          }}
+          className="flex h-[38%] min-h-48 shrink-0 flex-col overflow-hidden rounded-xl border border-slate-800 bg-slate-950"
+        >
+          <div className="flex items-center gap-2 border-b border-slate-800 px-2.5 py-1 text-[11px] text-slate-400">
+            <SquareTerminal className="h-3.5 w-3.5 shrink-0 text-cyan-400" />
+            <span className="min-w-0 truncate">
+              Shell · follows <span className="font-mono text-slate-300">{activeDir ?? '…'}</span> when idle
+            </span>
+            <button
+              type="button"
+              onClick={() => onOpenTerminal(FILES_SHELL)}
+              className="ml-auto shrink-0 rounded px-1.5 py-0.5 hover:bg-slate-800 hover:text-slate-100"
+              title="Open this shell on the Terminal page"
+            >
+              Open in Terminal
+            </button>
+            <button
+              type="button"
+              onClick={() => setShellOpen(false)}
+              className="shrink-0 rounded px-1.5 py-0.5 hover:bg-slate-800 hover:text-slate-100"
+              title="Hide the shell panel (Ctrl+O); the shell keeps running"
+            >
+              Hide
+            </button>
+          </div>
+          <div className="min-h-0 flex-1">
+            {shellReady ? (
+              <ThreadTerminal sessionName={FILES_SHELL} autoFocus={false} />
+            ) : (
+              <p className="p-3 text-xs text-slate-500">Starting shell…</p>
+            )}
+          </div>
+        </section>
+      )}
 
       {toast && (
         <div role="status" className="fixed bottom-6 left-1/2 z-50 -translate-x-1/2 rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-slate-100 shadow-xl">

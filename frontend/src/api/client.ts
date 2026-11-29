@@ -163,6 +163,11 @@ export const api = {
         body: JSON.stringify({ new_name: newName }),
       },
     ),
+  cdTerminalSession: (name: string, path: string) =>
+    fetchJson<{ ok: boolean; changed: boolean; path: string }>(`/api/terminal/sessions/${encodeURIComponent(name)}/cd`, {
+      method: 'POST',
+      body: JSON.stringify({ path }),
+    }),
   cleanupInventory: () => fetchJson<CleanupInventory>('/api/terminal/cleanup'),
   endSessions: (names: string[], includeProtected: string[]) =>
     fetchJson<CleanupResult>('/api/terminal/cleanup/end', {
