@@ -7,6 +7,12 @@ All notable changes to the Agent Ops Dashboard. The format follows
 ## [Unreleased]
 
 ### Added
+- **Context compaction is labelled.** Claude Code writes its compaction summary as a `user`
+  record flagged `isCompactSummary`. The dashboard now imports it as a `system` message with the
+  trigger and token counts from the preceding `compact_boundary` record. Chat shows a collapsed
+  divider ("Context compacted · automatic · 479k → 19k tokens") that expands to the summary;
+  Shared Brain labels it "written by the harness, not by the user" and `--role system` finds it.
+  The live tmux engine no longer treats a mid-turn summary as a prompt. Messages gain a `meta_json` column.
 - **Working indicator in chat.** While an agent's turn runs, a line under its reply shows a
   cycling glyph, a rotating verb ("Inventing…", "Pondering…") with a light sweep, and the elapsed
   time, or "Waiting for your answer…" when a permission card is open. The glyphs avoid

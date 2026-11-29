@@ -57,6 +57,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from app.services.transcript_sync import compaction_meta
 from app.services.tmux_pty import _clean_shell_env, _run_tmux, resolve_thread_tmux_name
 
 from .base import (
@@ -319,6 +320,7 @@ def _message(role: str, content: str, ts: float, **kw: Any) -> dict[str, Any]:
         "status": kw.get("status", "complete"),
         "error": None,
         "created_at": ts,
+        **({"meta": kw["meta"]} if kw.get("meta") else {}),
     }
 
 
@@ -329,6 +331,7 @@ def load_claude_history(session_id: str, claude_home: Path | None = None) -> lis
     base_ts = path.stat().st_mtime
     messages: list[dict[str, Any]] = []
     tools: dict[str, dict[str, Any]] = {}
+    boundary: dict[str, Any] | None = None
     for idx, rec in enumerate(_chain_records(_read_records(path))):
         if rec.get("isMeta"):
             continue
@@ -336,6 +339,17 @@ def load_claude_history(session_id: str, claude_home: Path | None = None) -> lis
         ts = _parse_ts(rec.get("timestamp"), base_ts + idx * 0.001)
         msg = rec.get("message") or {}
         content = msg.get("content")
+        if rtype == "system" and rec.get("subtype") == "compact_boundary":
+            boundary = rec
+            continue
+        if rtype == "user" and rec.get("isCompactSummary"):
+            # Claude Code's context-compaction summary: written as a user record, not typed by anyone.
+            text = content if isinstance(content, str) else "\n".join(
+                str(b.get("text") or "") for b in (content or []) if isinstance(b, dict) and b.get("type") == "text"
+            )
+            messages.append(_message("system", text.strip(), ts, meta=compaction_meta(boundary)))
+            boundary = None
+            continue
         if rtype == "attachment":
             # A message the user queued while the TUI was busy, absorbed mid-turn.
             att = rec.get("attachment") or {}
@@ -433,7 +447,7 @@ def _session_summary(path: Path) -> NativeSession | None:
             summary = str(rec["summary"])
         elif rtype in ("custom-title", "ai-title"):
             summary = str(rec.get("customTitle") or rec.get("aiTitle") or rec.get("title") or summary)
-        if rec.get("isSidechain") or rec.get("isMeta") or rtype not in ("user", "assistant"):
+        if rec.get("isSidechain") or rec.get("isMeta") or rec.get("isCompactSummary") or rtype not in ("user", "assistant"):
             continue
         cwd = cwd or rec.get("cwd")
         if first_ts is None:

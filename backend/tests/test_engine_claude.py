@@ -880,3 +880,40 @@ def test_live_claude_engine_end_to_end():
     finally:
         subprocess.run(["tmux", "kill-session", "-t", f"={tmux_name}"], check=False, capture_output=True)
         Path("/tmp/aod-engine-claude/live-report.json").write_text(json.dumps(report, indent=1, default=str))
+
+
+def test_history_marks_compaction_summaries(tmp_path):
+    """Claude Code writes its compaction summary as a `user` record with isCompactSummary, right
+    after a `compact_boundary` system record: it becomes a `system` message with the token counts."""
+    from app.services.transcript_sync import compaction_label
+
+    home = tmp_path / "claude"
+    proj = home / "projects" / "-w-proj"
+    sid = "44444444-0000-0000-0000-000000000004"
+    _write_jsonl(
+        proj / f"{sid}.jsonl",
+        [
+            _rec("user", "u1", None, "Start", "2026-01-01T00:00:01Z"),
+            _rec("assistant", "a1", "u1", [{"type": "text", "text": "Working."}], "2026-01-01T00:00:02Z"),
+            {
+                "type": "system", "subtype": "compact_boundary", "uuid": "b1", "parentUuid": None,
+                "logicalParentUuid": "a1", "timestamp": "2026-01-01T00:00:03Z",
+                "compactMetadata": {"trigger": "auto", "preTokens": 479493, "postTokens": 18714},
+            },
+            _rec("user", "c1", "b1", "This session is being continued…", "2026-01-01T00:00:03Z",
+                 isCompactSummary=True, isVisibleInTranscriptOnly=True),
+            _rec("assistant", "a2", "c1", [{"type": "text", "text": "Carrying on."}], "2026-01-01T00:00:04Z"),
+        ],
+    )
+    history = load_claude_history(sid, home)
+    assert [(m["role"], m["content"]) for m in history] == [
+        ("user", "Start"),
+        ("assistant", "Working."),
+        ("system", "This session is being continued…"),
+        ("assistant", "Carrying on."),
+    ]
+    meta = history[2]["meta"]
+    assert meta == {"kind": "compaction", "trigger": "auto", "pre_tokens": 479493, "post_tokens": 18714}
+    assert compaction_label(meta) == "Context compaction summary (auto · 479k → 19k tokens)"
+    sessions = asyncio.run(ClaudeEngine(claude_home=home).list_native_sessions())
+    assert sessions[0].message_count == 3  # the summary is not counted as a prompt

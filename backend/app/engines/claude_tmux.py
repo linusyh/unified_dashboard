@@ -93,6 +93,8 @@ class ClaudeTurnTracker(TurnTracker):
         msg = rec.get("message") or {}
         content = msg.get("content")
         out: list[dict[str, Any]] = []
+        if rtype == "user" and rec.get("isCompactSummary"):
+            return out  # context compaction mid-turn: not a prompt; the turn carries on after it
         if rtype == "user" and not rec.get("isMeta"):
             texts: list[str] = []
             if isinstance(content, str):

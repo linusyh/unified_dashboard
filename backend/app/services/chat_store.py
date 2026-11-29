@@ -12,6 +12,18 @@ from app.config import settings
 VALID_ENGINES = ("legacy", "live")
 
 
+
+def _row_meta(row: sqlite3.Row) -> dict[str, Any]:
+    """`{"meta": {...}}` when the message has extras, else nothing (keeps payloads unchanged)."""
+    raw = row["meta_json"] if "meta_json" in row.keys() else None
+    if not raw:
+        return {}
+    try:
+        meta = json.loads(raw)
+    except json.JSONDecodeError:
+        return {}
+    return {"meta": meta} if isinstance(meta, dict) else {}
+
 class ChatStore:
     """SQLite-backed canonical thread & message store (Phase 2 Unified Chat -> Phase 3 Shared Brain)."""
 
@@ -92,6 +104,10 @@ class ChatStore:
         if "engine" not in cols:
             # 'legacy' = per-turn headless CLI runs; 'live' = app.engines single-writer engine
             conn.execute("ALTER TABLE threads ADD COLUMN engine TEXT NOT NULL DEFAULT 'legacy'")
+        msg_cols = {row["name"] for row in conn.execute("PRAGMA table_info(messages)").fetchall()}
+        if "meta_json" not in msg_cols:
+            # Per-message extras, e.g. {"kind": "compaction", "trigger": "auto", "pre_tokens": …}.
+            conn.execute("ALTER TABLE messages ADD COLUMN meta_json TEXT")
         if "accept_agent_messages" not in cols:
             # Opt-in: other agents may only message threads that allow it.
             conn.execute("ALTER TABLE threads ADD COLUMN accept_agent_messages INTEGER NOT NULL DEFAULT 0")
@@ -172,6 +188,7 @@ class ChatStore:
             "status": row["status"],
             "error": row["error"],
             "created_at": row["created_at"],
+            **_row_meta(row),
         }
 
     def list_threads(
@@ -600,9 +617,13 @@ class ChatStore:
             used: set[str] = set()
 
             def _keep_id(idx: int, m: dict[str, Any]) -> str:
-                for cand in by_content.get((m["role"], m.get("content") or ""), []):
-                    if cand not in used:
-                        return cand
+                keys = [(m["role"], m.get("content") or "")]
+                if m["role"] == "system":
+                    keys.append(("user", m.get("content") or ""))  # compaction summaries were stored as user before
+                for key in keys:
+                    for cand in by_content.get(key, []):
+                        if cand not in used:
+                            return cand
                 if idx < len(old) and old[idx]["role"] == m["role"] and old[idx]["id"] not in used:
                     # Not if a later incoming message is an exact match for it (that one keeps it).
                     key = (old[idx]["role"], old[idx]["content"] or "")
@@ -620,8 +641,8 @@ class ChatStore:
                     """
                     INSERT INTO messages (
                         id, thread_id, role, content, reasoning,
-                        tool_events_json, status, error, created_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        tool_events_json, status, error, created_at, meta_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         msg_id,
@@ -633,6 +654,7 @@ class ChatStore:
                         m.get("status") or "complete",
                         m.get("error"),
                         created_at,
+                        json.dumps(m["meta"]) if m.get("meta") else None,
                     ),
                 )
             conn.execute("UPDATE threads SET updated_at = ? WHERE id = ?", (now, thread_id))

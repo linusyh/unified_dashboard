@@ -215,6 +215,49 @@ const TOOL_GROUP_LIVE = 3
  * reply) collapse into one row with a breakdown by tool; while the reply streams, its latest
  * calls stay visible under the row. Expanded, calls render a page at a time.
  */
+function compactTokens(n: number): string {
+  return n >= 1000 ? `${Math.round(n / 1000)}k` : String(n)
+}
+
+/** A harness-written note (a context-compaction summary): a divider that expands to the text. */
+function SystemNote({ m }: { m: ChatMessage }) {
+  const [open, setOpen] = useState(false)
+  const meta = m.meta ?? {}
+  const compaction = meta.kind === 'compaction'
+  const detail = [
+    meta.trigger === 'manual' ? 'manual' : compaction ? 'automatic' : '',
+    meta.pre_tokens != null && meta.post_tokens != null
+      ? `${compactTokens(meta.pre_tokens)} → ${compactTokens(meta.post_tokens)} tokens`
+      : '',
+  ].filter(Boolean)
+  return (
+    <div data-msg-role="system" className="py-1">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
+        className="group flex w-full items-center gap-3 text-[11px] text-slate-500 hover:text-slate-300"
+      >
+        <span className="h-px flex-1 bg-slate-800 group-hover:bg-slate-700" />
+        <span className="inline-flex shrink-0 items-center gap-1.5">
+          <ChevronRight className={`h-3 w-3 transition-transform ${open ? 'rotate-90' : ''}`} />
+          {compaction ? 'Context compacted' : 'Harness note'}
+          {detail.length > 0 && <span className="text-slate-600">· {detail.join(' · ')}</span>}
+        </span>
+        <span className="h-px flex-1 bg-slate-800 group-hover:bg-slate-700" />
+      </button>
+      {open && (
+        <div className="mt-2 rounded-xl border border-dashed border-slate-800 bg-slate-950/60 px-4 py-3 text-slate-300">
+          <div className="mb-2 text-[11px] text-slate-500">
+            {compaction ? 'Summary the harness wrote when it compacted its context. Not sent by you.' : 'Written by the harness.'}
+          </div>
+          <MarkdownMessage content={m.content} />
+        </div>
+      )}
+    </div>
+  )
+}
+
 const WORKING_VERBS = [
   'Thinking', 'Inventing', 'Pondering', 'Tinkering', 'Brewing', 'Untangling', 'Scheming', 'Noodling',
   'Assembling', 'Conjuring', 'Mulling', 'Crafting', 'Puzzling', 'Wrangling', 'Percolating', 'Sketching',
@@ -467,6 +510,7 @@ const MessageItem = memo(function MessageItem({
   const act = () => actions.current
   const answerPermission = useCallback((id: string, d: string) => actions.current.answerPermission(id, d), [actions])
   const openThread = useCallback((id: string) => actions.current.openThread(id), [actions])
+  if (m.role === 'system') return <SystemNote m={m} />
   return (
     <div
             data-msg-role={m.role}

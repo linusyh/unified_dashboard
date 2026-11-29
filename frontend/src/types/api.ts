@@ -209,7 +209,8 @@ export interface ChatToolEvent {
 export interface ChatMessage {
   id: string
   thread_id: string
-  role: 'user' | 'assistant'
+  /** 'system': written by the harness, e.g. a context-compaction summary (see `meta`). */
+  role: 'user' | 'assistant' | 'system'
   content: string
   reasoning: string
   tool_events: ChatToolEvent[]
@@ -218,6 +219,7 @@ export interface ChatMessage {
   created_at: number
   /** Sent while another turn was running; waiting for the harness to pick it up. */
   queued?: boolean
+  meta?: { kind?: 'compaction'; trigger?: string; pre_tokens?: number; post_tokens?: number }
 }
 
 export type PermissionMode = 'auto' | 'acceptEdits' | 'plan' | 'bypass'

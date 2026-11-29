@@ -101,6 +101,10 @@ def _cmd_read_message(args: argparse.Namespace) -> int:
             f"{data['total_chars']} chars / {data['total_lines']} lines)"
         )
         print(header)
+        if (data.get("meta") or {}).get("kind") == "compaction":
+            from app.services.transcript_sync import compaction_label
+
+            print(f"# Kind: {compaction_label(data['meta'])}, written by the harness, not by the user")
         if data.get("sliced"):
             print(f"# Slice: {data['slice_info']}")
         print("---")
@@ -318,7 +322,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("query", help="Keyword or regex pattern to search for")
     sp.add_argument("--thread", help="Limit search to a specific thread ID")
     sp.add_argument("--harness", help="Filter by harness")
-    sp.add_argument("--role", choices=["user", "assistant"], help="Filter by message role")
+    sp.add_argument("--role", choices=["user", "assistant", "system"], help="Filter by message role")
     sp.add_argument("--limit", type=int, default=25)
     sp.add_argument("--json", action="store_true")
     sp.set_defaults(func=_cmd_search_messages)

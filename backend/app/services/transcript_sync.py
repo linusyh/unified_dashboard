@@ -13,6 +13,25 @@ _USER_REQ_RE = re.compile(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.DOTALL
 _WORKSPACE_PREFIX_RE = re.compile(r"^\[Workspace:[^\]]*\]\s*", re.DOTALL)
 
 
+def compaction_meta(boundary: dict[str, Any] | None) -> dict[str, Any]:
+    """Metadata for a compaction summary, from the `compact_boundary` record written just before it."""
+    cm = (boundary or {}).get("compactMetadata") or {}
+    meta: dict[str, Any] = {"kind": "compaction", "trigger": str(cm.get("trigger") or "auto")}
+    for src, dst in (("preTokens", "pre_tokens"), ("postTokens", "post_tokens")):
+        if isinstance(cm.get(src), (int, float)):
+            meta[dst] = int(cm[src])
+    return meta
+
+
+
+def compaction_label(meta: dict[str, Any]) -> str:
+    """'Context compaction summary (auto · 479k → 19k tokens)'."""
+    parts = [str(meta.get("trigger") or "auto")]
+    pre, post = meta.get("pre_tokens"), meta.get("post_tokens")
+    if isinstance(pre, int) and isinstance(post, int):
+        parts.append(f"{round(pre / 1000)}k → {round(post / 1000)}k tokens")
+    return f"Context compaction summary ({' · '.join(parts)})"
+
 def _parse_iso_ts(val: Any, fallback: float) -> float:
     if isinstance(val, (int, float)):
         return float(val)
@@ -164,6 +183,7 @@ def _load_claude_transcript(session_id: str) -> list[dict[str, Any]]:
     messages: list[dict[str, Any]] = []
     tool_lookup: dict[str, dict[str, Any]] = {}
     base_ts = path.stat().st_mtime - 100.0
+    boundary: dict[str, Any] | None = None
 
     for idx, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines()):
         if not line.strip():
@@ -178,6 +198,30 @@ def _load_claude_transcript(session_id: str) -> list[dict[str, Any]]:
             continue
         rtype = rec.get("type")
         ts = _parse_iso_ts(rec.get("timestamp"), base_ts + idx * 0.01)
+
+        if rtype == "system" and rec.get("subtype") == "compact_boundary":
+            boundary = rec
+            continue
+        if rtype == "user" and rec.get("isCompactSummary"):
+            # Claude Code's context-compaction summary: a user record nobody typed.
+            content = (rec.get("message") or {}).get("content")
+            text = content if isinstance(content, str) else "\n".join(
+                str(b.get("text") or "") for b in (content or []) if isinstance(b, dict) and b.get("type") == "text"
+            )
+            messages.append(
+                {
+                    "role": "system",
+                    "content": text.strip(),
+                    "reasoning": "",
+                    "tool_events": [],
+                    "status": "complete",
+                    "error": None,
+                    "created_at": ts,
+                    "meta": compaction_meta(boundary),
+                }
+            )
+            boundary = None
+            continue
 
         if rtype == "user":
             msg = rec.get("message") or {}

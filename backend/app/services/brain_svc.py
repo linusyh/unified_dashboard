@@ -17,7 +17,7 @@ import yaml
 from app.config import settings
 from app.services.chat_store import ChatStore, chat_store as default_chat_store
 from app.services.tmux_pty import _clean_shell_env
-from app.services.transcript_sync import load_native_transcript
+from app.services.transcript_sync import compaction_label, load_native_transcript
 
 
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
@@ -789,6 +789,7 @@ class BrainService:
             "turn_index": target_idx,
             "total_messages": len(msgs),
             "role": target_msg["role"],
+            "meta": target_msg.get("meta") or {},
             "total_chars": total_chars,
             "total_lines": total_lines,
             "sliced": sliced,
@@ -855,12 +856,16 @@ class BrainService:
         is_truncated = (not full) and max_chars > 0 and len(body) > max_chars
         shown_body = body[:max_chars].rstrip() if is_truncated else body
 
+        kind_note = ""
+        if (msg_data.get("meta") or {}).get("kind") == "compaction":
+            kind_note = f"- **Kind**: {compaction_label(msg_data['meta'])}, written by the harness, not by the user\n"
         header = (
             f"### Referenced Message (`{msg_data['harness_id']}` · thread `{msg_data['thread_id']}` · "
             f"msg `{message_id}` · turn #{msg_data['turn_index'] + 1}/{msg_data['total_messages']} · "
             f"role `{msg_data['role']}` · {msg_data['total_chars']} chars / {msg_data['total_lines']} lines)\n"
             f"- **Thread**: {msg_data['title']}\n"
-            f"- **Workspace**: `{msg_data['workspace_path']}`\n\n"
+            f"- **Workspace**: `{msg_data['workspace_path']}`\n"
+            f"{kind_note}\n"
             f"{shown_body}"
         )
         if is_truncated:

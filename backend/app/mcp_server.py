@@ -56,7 +56,7 @@ TOOLS = [
                 "query": {"type": "string", "description": "Keyword or regex pattern to match inside messages"},
                 "thread_id": {"type": "string", "description": "Optional dashboard thread ID to restrict search to"},
                 "harness": {"type": "string", "description": "Optional harness filter: antigravity, claude, codex, opencode, hermes"},
-                "role": {"type": "string", "enum": ["user", "assistant"], "description": "Optional role filter"},
+                "role": {"type": "string", "enum": ["user", "assistant", "system"], "description": "Optional role filter (system = harness-written, e.g. context compaction summaries)"},
                 "limit": {"type": "integer", "description": "Max matching messages to return (default 25)"},
             },
             "required": ["query"],
