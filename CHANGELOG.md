@@ -88,6 +88,14 @@ All notable changes to the Agent Ops Dashboard. The format follows
   seen with Antigravity, which got only the first line, and the rest stayed in its input
   box. The engine now waits for bracketed paste, then falls back to typing the message
   with Ctrl-J between lines (Hermes, where Ctrl-J submits, gets a clear error instead).
+- **Long threads open much faster.** Opening XCL (207 messages, 1,532 tool calls): 1.2 s → 0.5 s
+  on desktop, about 11 s → 1.3 s on a phone-speed CPU.
+  - Only the latest 40 messages are rendered at first; scrolling up renders earlier ones
+    (40 at a time, without moving what you are reading), or use "Show earlier" / "Show all".
+    "Jump to top" and "Previous message from you" reach into the earlier part.
+  - Each message only re-renders when it changes. Before, typing in the composer or any
+    snapshot from the server re-rendered the whole transcript, and opening a thread built it
+    two or three times.
 - **The chat no longer jumps to the very top while you read** (Safari, so every iPhone
   browser). When an agent works in its terminal, the dashboard refreshes the thread from
   the agent's transcript, and each refresh gave every message a new id. The chat then

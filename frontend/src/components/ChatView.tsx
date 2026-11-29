@@ -40,7 +40,7 @@ import {
   X,
   XCircle,
 } from 'lucide-react'
-import { memo, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { api, errorText, wsUrl } from '../api/client'
 import type {
   ChatEngine,
@@ -258,6 +258,304 @@ interface ChatPanelProps extends ChatViewProps {
 }
 
 /** Unified Chat: one conversation, or several side by side / stacked in split panes. */
+/**
+ * Keep the previous object for every message a new snapshot did not change, so memoized
+ * MessageItems skip re-rendering (a thread snapshot is sent on open, on reconnect and on each
+ * transcript resync, and is often identical to what is shown).
+ */
+function reuseUnchanged(prev: ChatMessage[], next: ChatMessage[]): ChatMessage[] {
+  if (prev.length === 0) return next
+  const byId = new Map(prev.map((m) => [m.id, m]))
+  let changed = prev.length !== next.length
+  const out = next.map((n, i) => {
+    const p = byId.get(n.id)
+    if (
+      p &&
+      p.content === n.content &&
+      p.reasoning === n.reasoning &&
+      p.status === n.status &&
+      p.error === n.error &&
+      p.queued === n.queued &&
+      p.role === n.role &&
+      p.tool_events.length === n.tool_events.length &&
+      (p.tool_events.length === 0 || JSON.stringify(p.tool_events) === JSON.stringify(n.tool_events))
+    ) {
+      if (prev[i] !== p) changed = true
+      return p
+    }
+    changed = true
+    return n
+  })
+  return changed ? out : prev
+}
+
+/** Messages rendered when a thread opens; scrolling up renders this many more at a time. */
+const TRANSCRIPT_WINDOW = 40
+
+type MessageActions = {
+  copyMessageRef: (msgId: string, mode: 'message' | 'context' | 'text', rawText?: string) => void
+  toggleMenu: (msgId: string, kind: 'copy' | 'fork') => void
+  fork: (msgId: string, targetHarness?: string) => void
+  answerPermission: (requestId: string, decision: string) => void
+  openThread: (id: string) => void
+  openTerminalView: () => Promise<void> | void
+}
+
+/**
+ * One message of the transcript. Memoized: a long thread (hundreds of messages, thousands of
+ * tool rows) only re-renders the messages whose data or menu/copy state changed, not all of
+ * them on every keystroke or snapshot. Callbacks come through a stable ref.
+ */
+const MessageItem = memo(function MessageItem({
+  m,
+  isLast,
+  harnessId,
+  harnessIds,
+  openMenuKind,
+  copied,
+  forkingAny,
+  forkingThis,
+  cards,
+  wsReady,
+  terminalBlocked,
+  actions,
+}: {
+  m: ChatMessage
+  isLast: boolean
+  harnessId: string
+  harnessIds: string[]
+  openMenuKind: 'copy' | 'fork' | null
+  copied: string | null
+  forkingAny: boolean
+  forkingThis: boolean
+  cards: PermissionCardState[] | undefined
+  wsReady: boolean
+  terminalBlocked: boolean
+  actions: { current: MessageActions }
+}) {
+  const act = () => actions.current
+  const answerPermission = useCallback((id: string, d: string) => actions.current.answerPermission(id, d), [actions])
+  const openThread = useCallback((id: string) => actions.current.openThread(id), [actions])
+  return (
+    <div
+            data-msg-role={m.role}
+      className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}
+    >
+
+      <div
+        className={`space-y-2 ${
+          m.role === 'user'
+            ? 'max-w-[85%] lg:max-w-[78%] rounded-2xl rounded-tr-sm bg-cyan-500/15 border border-cyan-500/30 px-4 py-2.5'
+            : 'flex-1 min-w-0'
+        }`}
+      >
+        {m.role === 'assistant' && m.reasoning && <ReasoningBlock text={m.reasoning} />}
+
+        {m.role === 'assistant' && m.tool_events.length > 0 && (
+          <div className="space-y-1.5">
+            {m.tool_events.map((t) => (
+              <ToolCard key={t.id} tool={t} />
+            ))}
+          </div>
+        )}
+
+        {m.role === 'assistant' && (cards?.length ?? 0) > 0 && (
+          <div className="space-y-1.5">
+            {cards!.map((c) => (
+              <PermissionCard
+                key={c.request_id}
+                card={c}
+                canAnswer={wsReady && m.status === 'streaming'}
+                onDecide={answerPermission}
+              />
+            ))}
+          </div>
+        )}
+
+        {m.content ? (
+          <div className="group/msg">
+            <div
+              className={
+                m.role === 'assistant'
+                  ? 'rounded-2xl rounded-tl-sm bg-slate-900/90 border border-slate-800/90 px-4 py-3'
+                  : ''
+              }
+            >
+              <MessageContent content={m.content} role={m.role} streaming={m.status === 'streaming'} onOpenThread={openThread} />
+            </div>
+            {m.status !== 'streaming' && (
+              <div
+                className={`mt-1 flex flex-wrap items-center gap-1.5 transition-opacity ${
+                  openMenuKind ? 'opacity-100' : 'opacity-75 group-hover/msg:opacity-100'
+                } ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}
+              >
+                {/* Split Copy button: default copies message text; dropdown offers Copy Ref & Copy Ref + Context */}
+                <div className="relative inline-flex" data-msg-menu-root="true">
+                  <div className="inline-flex items-stretch rounded-md bg-slate-900/80 border border-slate-800/80 overflow-hidden">
+                    <button
+                      onClick={() => act().copyMessageRef(m.id, 'text', m.content)}
+                      title="Copy message text"
+                      className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] text-slate-400 hover:bg-slate-800 hover:text-slate-100 transition-colors"
+                    >
+                      {copied !== null ? (
+                        <Check className="h-2.5 w-2.5 text-emerald-400" />
+                      ) : (
+                        <Copy className="h-2.5 w-2.5" />
+                      )}
+                      {copied === 'text'
+                        ? 'Copied'
+                        : copied === 'message'
+                          ? 'Copied Ref'
+                          : copied === 'context'
+                            ? 'Copied Ref + Context'
+                            : 'Copy'}
+                    </button>
+                    <button
+                      onClick={() => act().toggleMenu(m.id, 'copy')}
+                      title="More copy options (Copy Ref, Copy Ref + Context)"
+                      aria-label="More copy options"
+                      className="inline-flex items-center px-1 py-0.5 text-slate-400 hover:bg-slate-800 hover:text-cyan-300 border-l border-slate-800/80 transition-colors"
+                    >
+                      <ChevronDown className="h-2.5 w-2.5" />
+                    </button>
+                  </div>
+
+                  {openMenuKind === 'copy' && (
+                    <div
+                      className={`absolute bottom-full mb-1 z-30 w-48 rounded-lg bg-slate-950 border border-slate-800 shadow-xl py-1 text-[11px] ${
+                        m.role === 'user' ? 'right-0' : 'left-0'
+                      }`}
+                    >
+                      <button
+                        onClick={() => act().copyMessageRef(m.id, 'text', m.content)}
+                        className="w-full flex items-center gap-2 px-2.5 py-1.5 text-left text-slate-200 hover:bg-slate-800/90"
+                      >
+                        <Copy className="h-3 w-3 text-slate-400 shrink-0" />
+                        <div>
+                          <div className="font-medium">Copy Message</div>
+                          <div className="text-[10px] text-slate-500">Raw message text</div>
+                        </div>
+                      </button>
+                      <button
+                        onClick={() => act().copyMessageRef(m.id, 'message')}
+                        className="w-full flex items-center gap-2 px-2.5 py-1.5 text-left text-slate-200 hover:bg-slate-800/90"
+                      >
+                        <Link2 className="h-3 w-3 text-cyan-400 shrink-0" />
+                        <div>
+                          <div className="font-medium">Copy Ref</div>
+                          <div className="text-[10px] text-slate-500">@ref to this message only</div>
+                        </div>
+                      </button>
+                      <button
+                        onClick={() => act().copyMessageRef(m.id, 'context')}
+                        className="w-full flex items-center gap-2 px-2.5 py-1.5 text-left text-slate-200 hover:bg-slate-800/90"
+                      >
+                        <Layers className="h-3 w-3 text-cyan-400 shrink-0" />
+                        <div>
+                          <div className="font-medium">Copy Ref + Context</div>
+                          <div className="text-[10px] text-slate-500">@ref + thread brief</div>
+                        </div>
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {/* Split Fork button: default forks into same harness; dropdown forks into any harness */}
+                <div className="relative inline-flex" data-msg-menu-root="true">
+                  <div className="inline-flex items-stretch rounded-md bg-slate-900/80 border border-slate-800/80 overflow-hidden">
+                    <button
+                      disabled={forkingAny}
+                      onClick={() => act().fork(m.id)}
+                      title={`Fork conversation from this message (in ${shortHarnessLabel(harnessId)})`}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] text-slate-400 hover:bg-slate-800 hover:text-cyan-300 transition-colors disabled:opacity-50"
+                    >
+                      {forkingThis ? (
+                        <Loader2 className="h-2.5 w-2.5 animate-spin text-cyan-400" />
+                      ) : (
+                        <GitFork className="h-2.5 w-2.5" />
+                      )}
+                      {forkingThis ? 'Forking...' : 'Fork'}
+                    </button>
+                    <button
+                      disabled={forkingAny}
+                      onClick={() => act().toggleMenu(m.id, 'fork')}
+                      title="Fork from this message into another harness"
+                      aria-label="Fork into another harness"
+                      className="inline-flex items-center px-1 py-0.5 text-slate-400 hover:bg-slate-800 hover:text-cyan-300 border-l border-slate-800/80 transition-colors disabled:opacity-50"
+                    >
+                      <ChevronDown className="h-2.5 w-2.5" />
+                    </button>
+                  </div>
+
+                  {openMenuKind === 'fork' && (
+                    <div
+                      className={`absolute bottom-full mb-1 z-30 w-44 rounded-lg bg-slate-950 border border-slate-800 shadow-xl py-1 text-[11px] ${
+                        m.role === 'user' ? 'right-0' : 'left-0'
+                      }`}
+                    >
+                      <div className="px-2.5 py-1 text-[10px] uppercase tracking-wider text-slate-500">
+                        Fork to Harness
+                      </div>
+                      {harnessIds.map((hid) => (
+                        <button
+                          key={hid}
+                          onClick={() => act().fork(m.id, hid)}
+                          className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-left text-slate-200 hover:bg-slate-800/90"
+                        >
+                          <span className="inline-flex items-center gap-1.5">
+                            <GitFork className="h-3 w-3 text-cyan-400" />
+                            <span className="capitalize">{shortHarnessLabel(hid)}</span>
+                          </span>
+                          {hid === harnessId && (
+                            <span className="text-[9px] text-slate-500">current</span>
+                          )}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        ) : m.status === 'streaming' && m.queued ? (
+          <div
+            data-queued-reply
+            className="inline-flex items-center gap-2 rounded-xl border border-dashed border-slate-700 px-3.5 py-2 text-xs text-slate-400"
+          >
+            <Hourglass className="h-3.5 w-3.5 text-slate-500" />
+            Queued: the agent picks this up after its current turn
+          </div>
+        ) : m.status === 'streaming' ? (
+          <div className="inline-flex items-center gap-2 rounded-xl bg-slate-900/80 border border-slate-800 px-3.5 py-2 text-xs text-slate-400">
+            <Loader2 className="h-3.5 w-3.5 animate-spin text-cyan-400" />
+            {cards?.some((c) => !c.decision) ? 'Waiting for your answer...' : 'Thinking...'}
+          </div>
+        ) : null}
+
+        {m.error && (
+          <div className="flex flex-wrap items-center gap-2 rounded-lg bg-rose-500/10 border border-rose-500/30 px-3 py-2 text-xs text-rose-200">
+            <span className="min-w-0 flex-1 break-words">{m.error}</span>
+            {isLast && !terminalBlocked && (
+              <button
+                type="button"
+                onClick={() => void act().openTerminalView()}
+                className="shrink-0 inline-flex items-center gap-1 rounded-md border border-rose-400/40 px-2 py-0.5 text-rose-100 hover:bg-rose-500/20"
+              >
+                <Terminal className="h-3 w-3" />
+                Continue in terminal
+              </button>
+            )}
+          </div>
+        )}
+        {m.status === 'cancelled' && (
+          <div className="text-[11px] text-amber-400">Turn cancelled.</div>
+        )}
+      </div>
+
+    </div>
+  )
+})
+
 export const ChatView = memo(function ChatView(props: ChatViewProps) {
   const { threads } = props
   const [known, setKnown] = useState<Set<string> | null>(null)
@@ -518,10 +816,10 @@ const ChatPanel = memo(function ChatPanel({
     const transcript = transcriptRef.current
     if (!transcript) return
     const remaining = transcript.scrollHeight - transcript.clientHeight - transcript.scrollTop
-    const hasEarlier = transcript.scrollTop > 1
+    const hasEarlier = transcript.scrollTop > 1 || hiddenCountRef.current > 0
     const hasLater = remaining > 1
     const mine = myMessageTargets(transcript)
-    const hasPrevMine = mine.prev !== null
+    const hasPrevMine = mine.prev !== null || hiddenCountRef.current > 0
     const hasNextMine = mine.next !== null
     setTranscriptPosition((previous) =>
       previous.hasEarlier === hasEarlier &&
@@ -553,6 +851,10 @@ const ChatPanel = memo(function ChatPanel({
     }
     const target = targets[dir]
     holdTranscriptJumps(MY_MESSAGE_HOLD_MS)
+    if (target === null && dir === 'prev' && hiddenCountRef.current > 0) {
+      showEarlier(false, 'prev') // render earlier messages, then step again
+      return
+    }
     if (target === null) return
     followTranscript.current = transcript.scrollHeight - transcript.clientHeight - target <= 24
     animateTranscriptTo(() => target)
@@ -567,6 +869,20 @@ const ChatPanel = memo(function ChatPanel({
   // A short trail of what happened recently; when the scroll position drops from far down to
   // the very top, the trail is sent to <data_dir>/client-debug.log.
   const scrollTrail = useRef<string[]>([])
+  // ---- Windowing: long threads render only their latest messages at first. `hiddenStart` is
+  // how many messages at the start are not rendered (fixed once the thread has loaded, so new
+  // messages never push rendered ones out). Earlier ones load as you scroll up.
+  const [hiddenStart, setHiddenStart] = useState<number | null>(null)
+  const windowStart = hiddenStart ?? Math.max(0, messages.length - TRANSCRIPT_WINDOW)
+  const hiddenCountRef = useRef(0)
+  hiddenCountRef.current = windowStart
+  const prependScroll = useRef<{ height: number; top: number; then?: 'top' | 'prev' } | null>(null)
+  const showEarlier = (all = false, then?: 'top' | 'prev') => {
+    const tr = transcriptRef.current
+    if (!tr || hiddenCountRef.current === 0) return
+    prependScroll.current = { height: tr.scrollHeight, top: tr.scrollTop, then }
+    setHiddenStart(all ? 0 : Math.max(0, hiddenCountRef.current - TRANSCRIPT_WINDOW))
+  }
   const syncScrollRestore = useRef<{ top: number; follow: boolean } | null>(null)
   const lastTranscriptTop = useRef(0)
   const lastUserScrollInput = useRef(0)
@@ -585,6 +901,8 @@ const ChatPanel = memo(function ChatPanel({
     if (tr.clientHeight > 0) lastTranscriptTop.current = top
     if (top > 4 || prev < 1500 || tr.clientHeight === 0) return
     trail(`TOP-JUMP via ${where}: ${Math.round(prev)} -> ${Math.round(top)}`)
+    // The user's own scrolling (wheel, touch, keys, jump buttons) is not a bug.
+    if (performance.now() - lastUserScrollInput.current < 1500) return
     if (performance.now() - lastTopReport.current < 15000) return
     lastTopReport.current = performance.now()
     void fetch('/api/debug/client-log', {
@@ -629,6 +947,11 @@ const ChatPanel = memo(function ChatPanel({
   }
   const jumpTranscript = (edge: 'top' | 'bottom', interruptMomentum = false) => {
     trail(`jump ${edge}${interruptMomentum ? ' (button)' : ''}`)
+    if (interruptMomentum) lastUserScrollInput.current = performance.now() // a jump button
+    if (edge === 'top' && interruptMomentum && hiddenCountRef.current > 0) {
+      showEarlier(true, 'top') // the very top: render the whole thread first
+      return
+    }
     const transcript = transcriptRef.current
     if (!transcript) return
     followTranscript.current = edge === 'bottom'
@@ -762,6 +1085,8 @@ const ChatPanel = memo(function ChatPanel({
     trail(`thread effect ${activeThreadId ?? 'none'} mode=${mode} cached=${activeThreadId ? threadCacheRef.current.has(activeThreadId) : '-'}`)
     followTranscript.current = true
     pinTranscript()
+    setHiddenStart(null)
+    lastTranscriptTop.current = 0 // a new thread starts at its own top: not a jump
     if (mode === 'list') return // the list beside split panes shows no conversation
     hideTranscriptJumps()
     if (!activeThreadId) {
@@ -806,7 +1131,7 @@ const ChatPanel = memo(function ChatPanel({
         if (cancelled || gotSync) return
         threadCacheRef.current.set(activeThreadId, res.thread)
         setThread(res.thread)
-        setMessages(res.thread.messages ?? [])
+        setMessages((prev) => reuseUnchanged(prev, res.thread.messages ?? []))
         setRunning(res.thread.status === 'running')
         setLoadingThread(false)
         if (followTranscript.current) pinTranscript()
@@ -862,7 +1187,7 @@ const ChatPanel = memo(function ChatPanel({
           gotSync = true
           threadCacheRef.current.set(activeThreadId, data.thread)
           setThread(data.thread)
-          setMessages(data.thread.messages ?? [])
+          setMessages((prev) => reuseUnchanged(prev, data.thread.messages ?? []))
           setRunning(data.thread.status === 'running')
           setLoadingThread(false)
           setPermCards((prev) =>
@@ -1017,7 +1342,7 @@ const ChatPanel = memo(function ChatPanel({
     try {
       const res = await api.syncChatThread(activeThreadId)
       setThread(res.thread)
-      setMessages(res.thread.messages ?? [])
+      setMessages((prev) => reuseUnchanged(prev, res.thread.messages ?? []))
       setRunning(res.thread.status === 'running')
     } catch (err) {
       setError(errorText(err))
@@ -1045,6 +1370,49 @@ const ChatPanel = memo(function ChatPanel({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [messages])
+
+  // Fix the window once the thread has loaded (later messages are appended to it).
+  useEffect(() => {
+    if (hiddenStart === null && messages.length > 0 && !loadingThread) {
+      setHiddenStart(Math.max(0, messages.length - TRANSCRIPT_WINDOW))
+    }
+  }, [hiddenStart, messages.length, loadingThread])
+
+  // Earlier messages were rendered above: keep the same content in view, then finish the
+  // navigation that asked for them.
+  useLayoutEffect(() => {
+    const pending = prependScroll.current
+    const tr = transcriptRef.current
+    if (!pending || !tr) return
+    prependScroll.current = null
+    tr.scrollTop = pending.top + (tr.scrollHeight - pending.height)
+    transcriptScrollTarget.current = tr.scrollTop
+    trail(`showed earlier: hidden ${windowStart}`)
+    if (pending.then === 'top') jumpTranscript('top', true)
+    else if (pending.then === 'prev') jumpMyMessage('prev')
+    else updateTranscriptPosition()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [windowStart])
+
+  // Scrolling near the top of what is rendered loads the next earlier batch.
+  const earlierSentinel = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const el = earlierSentinel.current
+    const root = transcriptRef.current
+    if (!el || !root || windowStart === 0) return
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (!entries.some((e) => e.isIntersecting)) return
+        if (performance.now() < pinTranscriptUntil.current) return // still settling at the bottom
+        if (prependScroll.current) return
+        showEarlier()
+      },
+      { root, rootMargin: '800px 0px 0px 0px' },
+    )
+    io.observe(el)
+    return () => io.disconnect()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [windowStart, messages.length > 0])
 
   useEffect(() => {
     trail(`messages ${messages.length}${loadingThread ? ' (loading)' : ''}`)
@@ -1291,6 +1659,23 @@ const ChatPanel = memo(function ChatPanel({
   // Dropping to the terminal now would give the session a second writer.
   const terminalBlocked = running && !terminalMidTurnOk
 
+  // Stable handles for MessageItem (memoized): the ref always points at this render's handlers.
+  const messageActions = useRef<MessageActions>(null as unknown as MessageActions)
+  messageActions.current = {
+    copyMessageRef,
+    toggleMenu: (msgId, kind) =>
+      setOpenMenu((cur) => (cur?.msgId === msgId && cur.kind === kind ? null : { msgId, kind })),
+    fork: (msgId, targetHarness) => void handleForkFromMessage(msgId, targetHarness),
+    answerPermission,
+    openThread: (id) => openThread(id),
+    openTerminalView,
+  }
+  const harnessIdsKey = harnesses.map((h) => h.id).join(',')
+  const harnessIds = useMemo(
+    () => (harnessIdsKey ? harnessIdsKey.split(',') : ['claude', 'codex', 'antigravity', 'opencode', 'hermes']),
+    [harnessIdsKey],
+  )
+
   const activeThreadsCount = threads.filter((t) => !t.archived).length
   const archivedThreadsCount = threads.filter((t) => Boolean(t.archived)).length
   const filteredThreads = threads.filter((t) => {
@@ -1374,10 +1759,7 @@ const ChatPanel = memo(function ChatPanel({
             <div>
               <div className="text-[11px] text-slate-400 mb-1">Harness</div>
               <div className="grid grid-cols-2 gap-1">
-                {(harnesses.length > 0
-                  ? harnesses.map((h) => h.id)
-                  : ['claude', 'codex', 'antigravity', 'opencode', 'hermes']
-                ).map((hid) => {
+                {harnessIds.map((hid) => {
                   const info = harnesses.find((h) => h.id === hid)
                   const selected = newHarness === hid
                   return (
@@ -2160,236 +2542,43 @@ const ChatPanel = memo(function ChatPanel({
               <p className="text-xs text-slate-500 font-mono">{thread.workspace_path}</p>
             </div>
           ) : (
-            messages.map((m) => (
-              <div
-                key={m.id}
-                data-msg-role={m.role}
-                className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}
-              >
-
-                <div
-                  className={`space-y-2 ${
-                    m.role === 'user'
-                      ? 'max-w-[85%] lg:max-w-[78%] rounded-2xl rounded-tr-sm bg-cyan-500/15 border border-cyan-500/30 px-4 py-2.5'
-                      : 'flex-1 min-w-0'
-                  }`}
+            <>
+            {windowStart > 0 && (
+              <div ref={earlierSentinel} className="flex flex-wrap items-center justify-center gap-2 py-1 text-xs text-slate-400">
+                <button
+                  type="button"
+                  onClick={() => showEarlier()}
+                  className="rounded-md border border-slate-800 bg-slate-900 px-2.5 py-1 hover:bg-slate-800 hover:text-slate-100"
                 >
-                  {m.role === 'assistant' && m.reasoning && <ReasoningBlock text={m.reasoning} />}
-
-                  {m.role === 'assistant' && m.tool_events.length > 0 && (
-                    <div className="space-y-1.5">
-                      {m.tool_events.map((t) => (
-                        <ToolCard key={t.id} tool={t} />
-                      ))}
-                    </div>
-                  )}
-
-                  {m.role === 'assistant' && (permCards[m.id]?.length ?? 0) > 0 && (
-                    <div className="space-y-1.5">
-                      {permCards[m.id].map((c) => (
-                        <PermissionCard
-                          key={c.request_id}
-                          card={c}
-                          canAnswer={wsReady && m.status === 'streaming'}
-                          onDecide={answerPermission}
-                        />
-                      ))}
-                    </div>
-                  )}
-
-                  {m.content ? (
-                    <div className="group/msg">
-                      <div
-                        className={
-                          m.role === 'assistant'
-                            ? 'rounded-2xl rounded-tl-sm bg-slate-900/90 border border-slate-800/90 px-4 py-3'
-                            : ''
-                        }
-                      >
-                        <MessageContent content={m.content} role={m.role} streaming={m.status === 'streaming'} onOpenThread={openThread} />
-                      </div>
-                      {m.status !== 'streaming' && (
-                        <div
-                          className={`mt-1 flex flex-wrap items-center gap-1.5 transition-opacity ${
-                            openMenu?.msgId === m.id ? 'opacity-100' : 'opacity-75 group-hover/msg:opacity-100'
-                          } ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}
-                        >
-                          {/* Split Copy button: default copies message text; dropdown offers Copy Ref & Copy Ref + Context */}
-                          <div className="relative inline-flex" data-msg-menu-root="true">
-                            <div className="inline-flex items-stretch rounded-md bg-slate-900/80 border border-slate-800/80 overflow-hidden">
-                              <button
-                                onClick={() => copyMessageRef(m.id, 'text', m.content)}
-                                title="Copy message text"
-                                className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] text-slate-400 hover:bg-slate-800 hover:text-slate-100 transition-colors"
-                              >
-                                {copiedAction?.startsWith(`${m.id}:`) ? (
-                                  <Check className="h-2.5 w-2.5 text-emerald-400" />
-                                ) : (
-                                  <Copy className="h-2.5 w-2.5" />
-                                )}
-                                {copiedAction === `${m.id}:text`
-                                  ? 'Copied'
-                                  : copiedAction === `${m.id}:message`
-                                    ? 'Copied Ref'
-                                    : copiedAction === `${m.id}:context`
-                                      ? 'Copied Ref + Context'
-                                      : 'Copy'}
-                              </button>
-                              <button
-                                onClick={() =>
-                                  setOpenMenu((cur) =>
-                                    cur?.msgId === m.id && cur.kind === 'copy' ? null : { msgId: m.id, kind: 'copy' },
-                                  )
-                                }
-                                title="More copy options (Copy Ref, Copy Ref + Context)"
-                                aria-label="More copy options"
-                                className="inline-flex items-center px-1 py-0.5 text-slate-400 hover:bg-slate-800 hover:text-cyan-300 border-l border-slate-800/80 transition-colors"
-                              >
-                                <ChevronDown className="h-2.5 w-2.5" />
-                              </button>
-                            </div>
-
-                            {openMenu?.msgId === m.id && openMenu.kind === 'copy' && (
-                              <div
-                                className={`absolute bottom-full mb-1 z-30 w-48 rounded-lg bg-slate-950 border border-slate-800 shadow-xl py-1 text-[11px] ${
-                                  m.role === 'user' ? 'right-0' : 'left-0'
-                                }`}
-                              >
-                                <button
-                                  onClick={() => copyMessageRef(m.id, 'text', m.content)}
-                                  className="w-full flex items-center gap-2 px-2.5 py-1.5 text-left text-slate-200 hover:bg-slate-800/90"
-                                >
-                                  <Copy className="h-3 w-3 text-slate-400 shrink-0" />
-                                  <div>
-                                    <div className="font-medium">Copy Message</div>
-                                    <div className="text-[10px] text-slate-500">Raw message text</div>
-                                  </div>
-                                </button>
-                                <button
-                                  onClick={() => copyMessageRef(m.id, 'message')}
-                                  className="w-full flex items-center gap-2 px-2.5 py-1.5 text-left text-slate-200 hover:bg-slate-800/90"
-                                >
-                                  <Link2 className="h-3 w-3 text-cyan-400 shrink-0" />
-                                  <div>
-                                    <div className="font-medium">Copy Ref</div>
-                                    <div className="text-[10px] text-slate-500">@ref to this message only</div>
-                                  </div>
-                                </button>
-                                <button
-                                  onClick={() => copyMessageRef(m.id, 'context')}
-                                  className="w-full flex items-center gap-2 px-2.5 py-1.5 text-left text-slate-200 hover:bg-slate-800/90"
-                                >
-                                  <Layers className="h-3 w-3 text-cyan-400 shrink-0" />
-                                  <div>
-                                    <div className="font-medium">Copy Ref + Context</div>
-                                    <div className="text-[10px] text-slate-500">@ref + thread brief</div>
-                                  </div>
-                                </button>
-                              </div>
-                            )}
-                          </div>
-
-                          {/* Split Fork button: default forks into same harness; dropdown forks into any harness */}
-                          <div className="relative inline-flex" data-msg-menu-root="true">
-                            <div className="inline-flex items-stretch rounded-md bg-slate-900/80 border border-slate-800/80 overflow-hidden">
-                              <button
-                                disabled={forkingMsgId !== null}
-                                onClick={() => handleForkFromMessage(m.id)}
-                                title={`Fork conversation from this message (in ${shortHarnessLabel(thread.harness_id)})`}
-                                className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] text-slate-400 hover:bg-slate-800 hover:text-cyan-300 transition-colors disabled:opacity-50"
-                              >
-                                {forkingMsgId === m.id ? (
-                                  <Loader2 className="h-2.5 w-2.5 animate-spin text-cyan-400" />
-                                ) : (
-                                  <GitFork className="h-2.5 w-2.5" />
-                                )}
-                                {forkingMsgId === m.id ? 'Forking...' : 'Fork'}
-                              </button>
-                              <button
-                                disabled={forkingMsgId !== null}
-                                onClick={() =>
-                                  setOpenMenu((cur) =>
-                                    cur?.msgId === m.id && cur.kind === 'fork' ? null : { msgId: m.id, kind: 'fork' },
-                                  )
-                                }
-                                title="Fork from this message into another harness"
-                                aria-label="Fork into another harness"
-                                className="inline-flex items-center px-1 py-0.5 text-slate-400 hover:bg-slate-800 hover:text-cyan-300 border-l border-slate-800/80 transition-colors disabled:opacity-50"
-                              >
-                                <ChevronDown className="h-2.5 w-2.5" />
-                              </button>
-                            </div>
-
-                            {openMenu?.msgId === m.id && openMenu.kind === 'fork' && (
-                              <div
-                                className={`absolute bottom-full mb-1 z-30 w-44 rounded-lg bg-slate-950 border border-slate-800 shadow-xl py-1 text-[11px] ${
-                                  m.role === 'user' ? 'right-0' : 'left-0'
-                                }`}
-                              >
-                                <div className="px-2.5 py-1 text-[10px] uppercase tracking-wider text-slate-500">
-                                  Fork to Harness
-                                </div>
-                                {(harnesses.length > 0
-                                  ? harnesses.map((h) => h.id)
-                                  : ['claude', 'codex', 'antigravity', 'opencode', 'hermes']
-                                ).map((hid) => (
-                                  <button
-                                    key={hid}
-                                    onClick={() => handleForkFromMessage(m.id, hid)}
-                                    className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-left text-slate-200 hover:bg-slate-800/90"
-                                  >
-                                    <span className="inline-flex items-center gap-1.5">
-                                      <GitFork className="h-3 w-3 text-cyan-400" />
-                                      <span className="capitalize">{shortHarnessLabel(hid)}</span>
-                                    </span>
-                                    {hid === thread.harness_id && (
-                                      <span className="text-[9px] text-slate-500">current</span>
-                                    )}
-                                  </button>
-                                ))}
-                              </div>
-                            )}
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  ) : m.status === 'streaming' && m.queued ? (
-                    <div
-                      data-queued-reply
-                      className="inline-flex items-center gap-2 rounded-xl border border-dashed border-slate-700 px-3.5 py-2 text-xs text-slate-400"
-                    >
-                      <Hourglass className="h-3.5 w-3.5 text-slate-500" />
-                      Queued: the agent picks this up after its current turn
-                    </div>
-                  ) : m.status === 'streaming' ? (
-                    <div className="inline-flex items-center gap-2 rounded-xl bg-slate-900/80 border border-slate-800 px-3.5 py-2 text-xs text-slate-400">
-                      <Loader2 className="h-3.5 w-3.5 animate-spin text-cyan-400" />
-                      {permCards[m.id]?.some((c) => !c.decision) ? 'Waiting for your answer...' : 'Thinking...'}
-                    </div>
-                  ) : null}
-
-                  {m.error && (
-                    <div className="flex flex-wrap items-center gap-2 rounded-lg bg-rose-500/10 border border-rose-500/30 px-3 py-2 text-xs text-rose-200">
-                      <span className="min-w-0 flex-1 break-words">{m.error}</span>
-                      {m.id === messages[messages.length - 1]?.id && !terminalBlocked && (
-                        <button
-                          type="button"
-                          onClick={() => void openTerminalView()}
-                          className="shrink-0 inline-flex items-center gap-1 rounded-md border border-rose-400/40 px-2 py-0.5 text-rose-100 hover:bg-rose-500/20"
-                        >
-                          <Terminal className="h-3 w-3" />
-                          Continue in terminal
-                        </button>
-                      )}
-                    </div>
-                  )}
-                  {m.status === 'cancelled' && (
-                    <div className="text-[11px] text-amber-400">Turn cancelled.</div>
-                  )}
-                </div>
-
+                  Show {Math.min(TRANSCRIPT_WINDOW, windowStart)} earlier
+                </button>
+                <button
+                  type="button"
+                  onClick={() => showEarlier(true)}
+                  className="rounded-md px-2 py-1 text-slate-500 hover:text-slate-200"
+                >
+                  Show all {windowStart}
+                </button>
               </div>
-            ))
+            )}
+            {messages.slice(windowStart).map((m, j) => (
+              <MessageItem
+                key={m.id}
+                m={m}
+                isLast={windowStart + j === messages.length - 1}
+                harnessId={thread.harness_id}
+                harnessIds={harnessIds}
+                openMenuKind={openMenu?.msgId === m.id ? openMenu.kind : null}
+                copied={copiedAction?.startsWith(`${m.id}:`) ? copiedAction.slice(m.id.length + 1) : null}
+                forkingAny={forkingMsgId !== null}
+                forkingThis={forkingMsgId === m.id}
+                cards={permCards[m.id]}
+                wsReady={wsReady}
+                terminalBlocked={terminalBlocked}
+                actions={messageActions}
+              />
+            ))}
+            </>
           )}
           </div>
         </div>
