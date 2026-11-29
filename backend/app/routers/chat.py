@@ -167,13 +167,43 @@ def _sync_thread_from_native(thread: dict[str, Any]) -> dict[str, Any]:
     if thread_id in _active_runs:
         return _overlay_active_run(thread)
 
-    # Forked threads carry copied ancestor turns from SQLite before their own provider session began.
-    # Avoid replacing them with a shorter native transcript from only the post-fork turns.
-    if thread.get("forked_from_thread_id"):
-        return thread
-
     native = load_native_transcript(thread["harness_id"], thread.get("provider_session_id"))
-    return _apply_native_history(thread, native)
+    return _apply_native_history(thread, _with_fork_prefix(thread, native))
+
+
+_FORK_OPEN = "<forked_conversation_history>"
+_FORK_CLOSE = "</forked_conversation_history>"
+_PASTE_TAG_RE = re.compile(r"</?pasted_content[^>]*>")
+
+
+def _with_fork_prefix(thread: dict[str, Any], native: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """A fork's provider session holds only the turns since the fork; its full history is the
+    copied ancestor turns (stored before the fork thread was created) followed by those.
+
+    The session's first user message is the fork preamble the dashboard sent; it is shown as
+    the message the user actually typed."""
+    if not thread.get("forked_from_thread_id") or not native:
+        return native
+    forked_at = float(thread.get("created_at") or 0)
+    existing = thread.get("messages") or []
+    prefix = [m for m in existing if float(m.get("created_at") or 0) < forked_at]
+    after = [m for m in existing if float(m.get("created_at") or 0) >= forked_at]
+    tail = [dict(m) for m in native]
+    first = tail[0]
+    content = first.get("content") or ""
+    if first.get("role") == "user" and _FORK_OPEN in content:
+        typed = next((m for m in after if m.get("role") == "user"), None)
+        if typed is not None:
+            first["content"] = typed.get("content") or ""
+        else:
+            rest = content.split(_FORK_CLOSE, 1)[1] if _FORK_CLOSE in content else ""
+            first["content"] = _PASTE_TAG_RE.sub("", rest).strip()
+    # Keep the copied turns first (messages are ordered by created_at).
+    floor = max((float(m.get("created_at") or 0) for m in prefix), default=0.0)
+    for idx, m in enumerate(tail):
+        if float(m.get("created_at") or 0) <= floor:
+            m["created_at"] = floor + (idx + 1) * 0.001
+    return prefix + tail
 
 
 def _apply_native_history(thread: dict[str, Any], native: list[dict[str, Any]]) -> dict[str, Any]:
@@ -199,10 +229,10 @@ async def _sync_thread_history(thread: dict[str, Any]) -> dict[str, Any]:
         return await asyncio.to_thread(_sync_thread_from_native, thread)
     if thread["id"] in _active_runs:
         return _overlay_active_run(thread)
-    if thread.get("forked_from_thread_id") or not thread.get("provider_session_id"):
+    if not thread.get("provider_session_id"):
         return thread
     native = await engine.load_history(thread["provider_session_id"])
-    return _apply_native_history(thread, native)
+    return _apply_native_history(thread, _with_fork_prefix(thread, native))
 
 
 # Threads between "send" and the run being registered (terminal hand-back in progress).
@@ -840,7 +870,7 @@ async def _watch_hosted_thread(thread_id: str) -> None:
                     last_preview_text = st.preview
                     _broadcast_to_thread(thread_id, {"type": "pane_preview", "text": st.preview})
             sid = thread.get("provider_session_id")
-            if not sid or thread.get("forked_from_thread_id"):
+            if not sid:
                 continue
             sig = engine.history_signature(sid)  # type: ignore[union-attr]
             if sig is None or sig == last_sig:
@@ -852,6 +882,7 @@ async def _watch_hosted_thread(thread_id: str) -> None:
                 continue
             if thread_id in _active_runs or not native:
                 continue
+            native = _with_fork_prefix(thread, native)
             existing = thread.get("messages") or []
             kept = [m for m in existing if m.get("status") != "error"]
             if _history_fingerprint(native) != _history_fingerprint(existing) and len(native) >= len(kept):
