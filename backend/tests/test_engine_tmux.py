@@ -384,8 +384,11 @@ def test_queued_messages_merged_into_one_turn(sandbox) -> None:
     asyncio.run(go())
 
 
-def test_stop_interrupts_only_the_current_turn(sandbox) -> None:
-    engine = _claude(sandbox)
+@pytest.mark.parametrize("flavor", ["claude", "agy"])
+def test_stop_interrupts_only_the_current_turn(sandbox, flavor) -> None:
+    """Stop ends the current turn only. agy puts the queued message back in its input box
+    unsent; the engine sends it on, so both TUIs end up running it."""
+    engine = _claude(sandbox) if flavor == "claude" else _agy(sandbox)
     sess = _session(sandbox)
 
     async def go():

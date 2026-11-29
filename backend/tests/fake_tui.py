@@ -187,6 +187,9 @@ class State:
             self.append({"type": "user", "message": {"role": "user", "content": [
                 {"type": "text", "text": "[Request interrupted by user]"}]}})  # fmt: skip
         self.history.append("  ⎿  Interrupted · What should Claude do instead?")
+        if FLAVOR == "agy" and self.queue:
+            # agy puts queued messages back in the input box instead of running them.
+            self.buf, self.queue = "\n".join(self.queue), []
         self.end_turn()
 
     def end_turn(self) -> None:

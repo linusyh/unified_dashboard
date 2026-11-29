@@ -943,6 +943,15 @@ class TmuxHostedEngine(SessionEngine):
                 idle_since = idle_since or now
             else:
                 idle_since = None
+            if not tracker.landed and queued and st.state == "idle" and norm_text(st.draft) == norm_text(prompt):
+                # Some TUIs (agy) answer Stop by putting queued messages back in the input box
+                # unsent. Stop was for the turn before this one, so send it on.
+                async with self._submit_locks.setdefault(tid, asyncio.Lock()):
+                    ansi = await capture_pane(host.pane_id) or ""
+                    box = self.parse_box(ansi)
+                    if box is not None and box.has_draft and norm_text(box.text) == norm_text(prompt):
+                        await send_keys(host.pane_id, *self.submit_keys(ansi, box))
+                        land_idle = 0.0
             if not tracker.landed:
                 land_idle = land_idle + self.poll_interval if st.state == "idle" else 0.0
                 if land_idle > self.land_timeout:
