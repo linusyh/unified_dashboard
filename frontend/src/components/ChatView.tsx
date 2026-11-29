@@ -60,6 +60,7 @@ import {
 import { AgentEnvelopeView, AgentInboxButton, parseAgentEnvelope } from './AgentMessaging'
 import { MarkdownMessage } from './MarkdownMessage'
 import { HarnessIcon } from './HarnessIcon'
+import { ThreadIdChip } from './ThreadIdChip'
 
 interface ChatViewProps {
   harnesses: HarnessStatus[]
@@ -1358,9 +1359,7 @@ export const ChatView = memo(function ChatView({
         <FolderOpen className="h-3 w-3 shrink-0" />
         <span className="truncate">{thread.workspace_path}</span>
       </span>
-      {thread.provider_session_id && (
-        <span className="text-slate-500">sid: {thread.provider_session_id.slice(0, 12)}</span>
-      )}
+      <ThreadIdChip threadId={thread.id} sessionId={thread.provider_session_id} />
       {thread.forked_from_thread_id && (
         <button
           onClick={() => onSelectThread(thread.forked_from_thread_id ?? null)}
