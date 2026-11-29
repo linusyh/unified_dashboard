@@ -1,10 +1,11 @@
 import 'katex/dist/katex.min.css'
 import { Component, createContext, lazy, memo, Suspense, useContext, useMemo, type ReactNode } from 'react'
-import ReactMarkdown, { type Components } from 'react-markdown'
+import ReactMarkdown, { defaultUrlTransform, type Components } from 'react-markdown'
 import rehypeKatex from 'rehype-katex'
 import remarkGfm from 'remark-gfm'
 import remarkMath from 'remark-math'
 import { CodeBlock } from './CodeBlock'
+import { fileUrlPath, openPathInFiles } from '../utils/openPath'
 
 // The diagram UI (and, from it, the mermaid library) is code-split: nothing loads until a message
 // actually contains a mermaid fence.
@@ -72,6 +73,12 @@ const REMARK_PLUGINS = [remarkGfm, remarkMath]
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const REHYPE_PLUGINS: any[] = [[rehypeKatex, { strict: false, throwOnError: false }]]
 
+// file:// URLs are kept (they open the Files tab, never navigate); everything else gets the
+// default sanitising (javascript: and friends are dropped).
+function keepFileUrls(url: string): string {
+  return fileUrlPath(url) ? url : defaultUrlTransform(url)
+}
+
 const MD_COMPONENTS: Components = {
   h1: ({ children }) => (
     <h1 className="text-lg font-semibold text-slate-100 mt-3 mb-1.5 pb-1 border-b border-slate-800">
@@ -93,7 +100,25 @@ const MD_COMPONENTS: Components = {
     </blockquote>
   ),
   hr: () => <hr className="border-slate-800 my-3" />,
-  a: ({ href, children }) => (
+  a: ({ href, children }) => {
+    const localPath = fileUrlPath(href)
+    if (localPath) {
+      // file:// links (agents link the files they touched) open in the Files tab.
+      return (
+        <a
+          href={href}
+          onClick={(e) => {
+            e.preventDefault()
+            openPathInFiles(localPath)
+          }}
+          title={`Show ${localPath} in Files`}
+          className="text-cyan-400 hover:underline underline-offset-2"
+        >
+          {children}
+        </a>
+      )
+    }
+    return (
     <a
       href={href}
       target="_blank"
@@ -102,7 +127,8 @@ const MD_COMPONENTS: Components = {
     >
       {children}
     </a>
-  ),
+    )
+  },
   table: ({ children }) => (
     <div className="my-2.5 overflow-x-auto rounded-lg border border-slate-800">
       <table className="w-full text-xs border-collapse">{children}</table>
@@ -153,6 +179,7 @@ export const MarkdownMessage = memo(function MarkdownMessage({
           remarkPlugins={REMARK_PLUGINS}
           rehypePlugins={REHYPE_PLUGINS}
           components={MD_COMPONENTS}
+          urlTransform={keepFileUrls}
         >
           {prepared}
         </ReactMarkdown>

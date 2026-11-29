@@ -41,6 +41,8 @@ All notable changes to the Agent Ops Dashboard. The format follows
     Credential locations (SSH/GPG keys, cloud and harness auth files, browser profiles,
     keyrings, the dashboard's own secrets, /proc) are always blocked, including through
     symlinks. Deletes go to the desktop Trash unless you choose permanent delete.
+  - `file://` links in chat messages (agents link the files they touched) open in Files:
+    the folder in the active panel with the cursor on the file.
   - The panels fill the page, with a shell panel underneath (Ctrl+O, as in Midnight
     Commander) that follows the active panel's folder whenever the shell is idle at its
     prompt. Ctrl+O inside the shell goes back to the panels.

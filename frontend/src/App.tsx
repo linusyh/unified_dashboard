@@ -29,6 +29,7 @@ import type {
   UiComment,
 } from './types/api'
 import type { DomTargetInfo } from './utils/domCommentTarget'
+import { OPEN_PATH_EVENT } from './utils/openPath'
 import {
   buildPath,
   normalizeSection,
@@ -155,11 +156,27 @@ export default function App() {
     setActiveTab(tab)
   }
 
+  // A path to show in Files (file:// links in chat). `n` makes each request distinct.
+  const [filesOpen, setFilesOpen] = useState<{ path: string; n: number } | null>(null)
+  const navigateTabRef = useRef<(tab: NavTab) => void>(() => {})
+  useEffect(() => {
+    const onOpen = (e: Event) => {
+      const path = (e as CustomEvent<string>).detail
+      if (!path) return
+      setFilesOpen((cur) => ({ path, n: (cur?.n ?? 0) + 1 }))
+      navigateTabRef.current('files')
+    }
+    window.addEventListener(OPEN_PATH_EVENT, onOpen)
+    return () => window.removeEventListener(OPEN_PATH_EVENT, onOpen)
+  }, [])
+
   const navigateSection = (tab: NavTab, next: string) => {
     pushPath(buildPath(tab, null, null, next))
     setSection(normalizeSection(tab, next))
     setActiveTab(tab)
   }
+
+  navigateTabRef.current = navigateTab
 
   const openChatThread = (threadId: string) => {
     pushPath(buildPath('chat', threadId, null))
@@ -623,7 +640,7 @@ export default function App() {
               />
             )}
             {activeTab === 'files' && (
-              <FilesView onOpenTerminal={attachSession} onStartAgent={startAgentInFolder} />
+              <FilesView onOpenTerminal={attachSession} onStartAgent={startAgentInFolder} openRequest={filesOpen} />
             )}
             {activeTab === 'desktop' && <DesktopView dnsName={tailscale?.dns_name} />}
             {activeTab === 'docker' && <DockerView docker={docker} onRefresh={refreshDocker} section={normalizeSection('docker', section) as DockerSection} />}

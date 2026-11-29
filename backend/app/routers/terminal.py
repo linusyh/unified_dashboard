@@ -59,6 +59,8 @@ async def cd_session(session_name: str, req: CdRequest) -> dict:
         sent = await cd_idle_shell(session_name, str(path))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
     return {"ok": True, "changed": sent, "path": str(path)}
 
 

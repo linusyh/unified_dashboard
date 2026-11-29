@@ -121,9 +121,12 @@ type Dialog =
 export function FilesView({
   onOpenTerminal,
   onStartAgent,
+  openRequest = null,
 }: {
   onOpenTerminal: (sessionName: string) => void
   onStartAgent: (harnessId: string, dir: string) => Promise<void>
+  /** Show this path (a folder, or a file's folder with the cursor on it) in the active panel. */
+  openRequest?: { path: string; n: number } | null
 }) {
   const initial = load<string[]>(PANES_KEY, ['~', '~'])
   const [panes, setPanes] = useState<PaneState[]>(() => [emptyPane(initial[0] || '~'), emptyPane(initial[1] || '~')])
@@ -173,10 +176,33 @@ export function FilesView({
 
   useEffect(() => {
     rootRef.current?.focus()
-    void navigate(0, panes[0].path)
-    void navigate(1, panes[1].path)
+    // The active panel is left to an open request, if one came with the mount.
+    if (!(openRequest && active === 0)) void navigate(0, panes[0].path)
+    if (!(openRequest && active === 1)) void navigate(1, panes[1].path)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
+
+  // Open a requested path: a folder opens; a file opens its folder with the cursor on it.
+  const handledOpen = useRef(0)
+  useEffect(() => {
+    if (!openRequest || openRequest.n === handledOpen.current) return
+    handledOpen.current = openRequest.n
+    const path = openRequest.path.replace(/\/+$/, '') || '/'
+    void (async () => {
+      try {
+        await api.listFiles(path)
+        await navigate(active, path)
+      } catch {
+        const cut = path.lastIndexOf('/')
+        const parent = cut > 0 ? path.slice(0, cut) : '/'
+        const name = path.slice(cut + 1)
+        if (name.startsWith('.')) setShowHidden(true)
+        await navigate(active, parent, name)
+      }
+      rootRef.current?.focus()
+    })()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openRequest])
 
   useEffect(() => {
     save(PANES_KEY, panes.map((p) => p.listing?.path ?? p.path))
@@ -185,7 +211,8 @@ export function FilesView({
   useEffect(() => save(SHELL_KEY, shellOpen), [shellOpen])
 
   // The active panel's folder (null until listed).
-  const activeDir = panes[active]?.listing?.path ?? null
+  // Only a settled listing (not one being replaced) counts as the active folder.
+  const activeDir = panes[active]?.loading ? null : (panes[active]?.listing?.path ?? null)
   const activeDirRef = useRef(activeDir)
   activeDirRef.current = activeDir
 

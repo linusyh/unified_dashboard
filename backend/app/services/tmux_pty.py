@@ -508,8 +508,13 @@ async def cd_idle_shell(name: str, path: str) -> bool:
     """`cd` the session's shell to `path`, but only while the shell itself is in the foreground
     (idle at its prompt): never type into a running program. True if the command was sent."""
     validate_session_name(name)
-    if await _pane_busy(name):
-        return False
+    cur = next((s for s in await list_tmux_sessions() if s["name"] == name), None)
+    if cur is None:
+        raise KeyError(f"Session not found: {name}")
+    if (cur.get("current_command") or "").lower() not in _IDLE_SHELLS:
+        return False  # a program is running: never type into it
+    if os.path.realpath(cur.get("current_path") or "") == os.path.realpath(path):
+        return False  # already there
     # Leading space: kept out of history by zsh's HIST_IGNORE_SPACE / bash's ignorespace.
     code, _, err = await _run_tmux(["send-keys", "-t", name, "-l", f" cd -- {shlex.quote(path)}"])
     if code != 0:
