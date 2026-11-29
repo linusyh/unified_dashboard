@@ -2200,7 +2200,8 @@ export const ChatView = memo(function ChatView({
                   </div>
                   {mentionMatches.length === 0 ? (
                     <div className="px-2 py-1.5 text-xs text-slate-500">
-                      {mention.query ? `No threads match "${mention.query}".` : 'No other threads yet.'}
+                      {mention.query ? `No threads match "${mention.query}".` : 'No other threads yet.'} Press Esc to
+                      keep typing normally.
                     </div>
                   ) : (
                     // Shared columns: the badge column fits the widest badge (badges stay compact),
@@ -2282,7 +2283,13 @@ export const ChatView = memo(function ChatView({
                       setMention(null)
                       return
                     }
-                    if (mentionMatches.length > 0) {
+                    if (mentionMatches.length === 0) {
+                      // Nothing to attach: Enter does nothing (never sends a half-typed @), Esc closes.
+                      if ((e.key === 'Enter' && !e.shiftKey) || e.key === 'Tab') {
+                        e.preventDefault()
+                        return
+                      }
+                    } else {
                       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
                         e.preventDefault()
                         const n = mentionMatches.length
