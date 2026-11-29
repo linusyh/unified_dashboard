@@ -180,7 +180,7 @@ export interface TmuxSession {
   /** tmux session id (`$N`), stable across renames. */
   session_id?: string | null
   /** Resolved harness: `@aod_harness` tag, else the CLI running in the pane, else the name prefix. */
-  harness?: 'claude' | 'codex' | 'opencode' | 'antigravity' | 'shell' | null
+  harness?: 'claude' | 'codex' | 'opencode' | 'antigravity' | 'hermes' | 'shell' | null
   /** Chat thread this session belongs to (`@aod_thread` tag, or matched by provider session). */
   thread_id?: string | null
   /** Provider session id of the agent CLI running in the pane, when it can be determined. */

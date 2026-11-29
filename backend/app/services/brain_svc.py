@@ -5,6 +5,7 @@ import os
 import re
 import shutil
 import sqlite3
+import subprocess
 import sys
 import time
 import uuid
@@ -15,13 +16,14 @@ import yaml
 
 from app.config import settings
 from app.services.chat_store import ChatStore, chat_store as default_chat_store
+from app.services.tmux_pty import _clean_shell_env
 from app.services.transcript_sync import load_native_transcript
 
 
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 VALID_SCOPES = {"global", "machine", "project"}
 VALID_MEMORY_STATUS = {"approved", "pending_review"}
-ALL_SKILL_TARGETS = ["antigravity", "claude", "codex", "opencode"]
+ALL_SKILL_TARGETS = ["antigravity", "claude", "codex", "opencode", "hermes"]
 
 
 def _slugify(raw: str) -> str:
@@ -360,7 +362,14 @@ class BrainService:
             "claude": self.home / ".claude" / "skills",
             "codex": self.home / ".codex" / "skills",
             "opencode": self.home / ".config" / "opencode" / "skills",
+            # Hermes loads SKILL.md folders (name/description frontmatter, same format) from
+            # $HERMES_HOME/skills, categories optional; a symlinked folder is a supported view.
+            "hermes": self._hermes_dir() / "skills",
         }
+
+    def _hermes_dir(self) -> Path:
+        env = os.environ.get("HERMES_HOME", "").strip()
+        return Path(env).expanduser() if env else self.home / ".hermes"
 
     def _skill_dir(self, slug: str) -> Path:
         clean = _slugify(slug)
@@ -1073,6 +1082,17 @@ class BrainService:
                 pass
         harnesses.append({"id": "opencode", "name": "OpenCode", "config_path": str(oc_cfg), "registered": oc_reg})
 
+        # 5. Hermes Agent ($HERMES_HOME/config.yaml, key mcp_servers)
+        hermes_cfg = self._hermes_dir() / "config.yaml"
+        harnesses.append(
+            {
+                "id": "hermes",
+                "name": "Hermes Agent",
+                "config_path": str(hermes_cfg),
+                "registered": "shared-brain" in _hermes_mcp_servers(hermes_cfg),
+            }
+        )
+
         return {
             "spec": spec,
             "tools": [
@@ -1133,7 +1153,7 @@ class BrainService:
                 "name": "shared-brain-context",
                 "description": (
                     "Read and search complete, untruncated cross-harness conversations, referenced messages "
-                    "(@ref), thread outlines, and shared memories across Antigravity, Claude Code, Codex CLI, and OpenCode; "
+                    "(@ref), thread outlines, and shared memories across Antigravity, Claude Code, Codex CLI, OpenCode, and Hermes; "
                     "list and message other live agents (shared-brain agents / send / wait-reply)."
                 ),
                 "enabled": True,
@@ -1142,7 +1162,7 @@ class BrainService:
             }
             body = """# Shared Brain Context & Message Inspection
 
-Use this skill whenever a prompt includes `<shared_context_handoff>`, `@ref(thread=..., msg=...)`, a thread ID, or asks about prior conversations or memories from another harness (Antigravity, Claude Code, Codex CLI, OpenCode).
+Use this skill whenever a prompt includes `<shared_context_handoff>`, `@ref(thread=..., msg=...)`, a thread ID, or asks about prior conversations or memories from another harness (Antigravity, Claude Code, Codex CLI, OpenCode, Hermes).
 
 ## Core Rule: Never Guess Truncated Content
 
@@ -1301,7 +1321,70 @@ Rules:
             cfg_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
             return {"ok": True, "harness_id": harness_id, "config_path": str(cfg_path)}
 
+        if harness_id == "hermes":
+            cfg_path = self._hermes_dir() / "config.yaml"
+            entry = {"command": spec["command"], "args": spec["args"], "env": spec["env"]}
+            hermes_bin = _hermes_cli()
+            if hermes_bin:
+                # Hermes owns its config: let its own writer validate and place the entry.
+                env = _clean_shell_env()
+                env["HERMES_HOME"] = str(cfg_path.parent)
+                try:
+                    res = subprocess.run(
+                        [hermes_bin, "config", "set", "mcp_servers.shared-brain", json.dumps(entry)],
+                        capture_output=True, text=True, timeout=120, env=env, stdin=subprocess.DEVNULL,
+                        close_fds=True,
+                    )  # fmt: skip
+                except (OSError, subprocess.SubprocessError) as exc:
+                    raise ValueError(f"`hermes config set` failed: {exc}") from exc
+                if res.returncode != 0:
+                    tail = (res.stderr or res.stdout).strip().splitlines()[-3:]
+                    raise ValueError("`hermes config set` failed: " + " ".join(tail))
+            else:
+                _write_hermes_mcp_entry(cfg_path, entry)
+            return {"ok": True, "harness_id": harness_id, "config_path": str(cfg_path)}
+
         raise ValueError(f"Unsupported harness for MCP registration: {harness_id}")
+
+
+def _hermes_cli() -> str | None:
+    return shutil.which("hermes", path=_clean_shell_env().get("PATH"))
+
+
+def _hermes_mcp_servers(cfg_path: Path) -> dict[str, Any]:
+    try:
+        data = yaml.safe_load(cfg_path.read_text(encoding="utf-8")) if cfg_path.is_file() else None
+    except (OSError, yaml.YAMLError):
+        return {}
+    servers = data.get("mcp_servers") if isinstance(data, dict) else None
+    return servers if isinstance(servers, dict) else {}
+
+
+def _write_hermes_mcp_entry(cfg_path: Path, entry: dict[str, Any]) -> None:
+    """Fallback without the `hermes` CLI: add `mcp_servers.shared-brain` by text insertion so
+    the rest of config.yaml (comments, order, other keys) is left byte-for-byte untouched."""
+    text = cfg_path.read_text(encoding="utf-8") if cfg_path.is_file() else ""
+    data = yaml.safe_load(text) if text.strip() else {}
+    if not isinstance(data, dict):
+        raise ValueError(f"{cfg_path} is not a YAML mapping")
+    if "shared-brain" in _hermes_mcp_servers(cfg_path):
+        return
+    lines = yaml.safe_dump({"shared-brain": entry}, sort_keys=False, default_flow_style=False).splitlines(True)
+    header = re.search(r"(?m)^mcp_servers[ \t]*:[ \t]*(\{\}|null|~)?[ \t]*(#.*)?$", text)
+    if header is None:
+        if re.search(r"(?m)^mcp_servers\b", text):
+            raise ValueError("Could not place shared-brain under mcp_servers in config.yaml; add it with `hermes mcp add`.")
+        new = text.rstrip("\n") + ("\n" if text.strip() else "") + "mcp_servers:\n" + "".join("  " + l for l in lines)
+    else:
+        rest = text[header.end() :]
+        child = re.search(r"(?m)^([ \t]+)\S", rest) if not header.group(1) else None
+        indent = child.group(1) if child else "  "
+        new = text[: header.start()] + "mcp_servers:\n" + "".join(indent + l for l in lines) + rest.lstrip("\n")
+    check = yaml.safe_load(new)
+    if not isinstance(check, dict) or "shared-brain" not in (check.get("mcp_servers") or {}):
+        raise ValueError("Could not place shared-brain in config.yaml; add it with `hermes mcp add`.")
+    cfg_path.parent.mkdir(parents=True, exist_ok=True)
+    cfg_path.write_text(new, encoding="utf-8")
 
 
 brain_service = BrainService()

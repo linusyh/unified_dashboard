@@ -14,7 +14,7 @@ import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import type { TmuxSession } from '../types/api'
 import { HarnessIcon } from './HarnessIcon'
 
-export type SessionGroupId = 'shell' | 'claude' | 'codex' | 'opencode' | 'antigravity' | 'other'
+export type SessionGroupId = 'shell' | 'claude' | 'codex' | 'opencode' | 'antigravity' | 'hermes' | 'other'
 
 interface GroupMeta {
   id: SessionGroupId
@@ -30,10 +30,11 @@ const GROUPS: GroupMeta[] = [
   { id: 'codex', label: 'Codex', dot: 'bg-emerald-300' },
   { id: 'opencode', label: 'OpenCode', dot: 'bg-violet-400' },
   { id: 'antigravity', label: 'Antigravity', dot: 'bg-sky-300' },
+  { id: 'hermes', label: 'Hermes', dot: 'bg-rose-400' },
   { id: 'other', label: 'Other', dot: 'bg-slate-500' },
 ]
 
-const HARNESS_GROUPS: ReadonlySet<SessionGroupId> = new Set(['claude', 'codex', 'opencode', 'antigravity'])
+const HARNESS_GROUPS: ReadonlySet<SessionGroupId> = new Set(['claude', 'codex', 'opencode', 'antigravity', 'hermes'])
 
 const PREFIX_TO_GROUP: Record<string, SessionGroupId> = {
   shell: 'shell',
@@ -42,6 +43,7 @@ const PREFIX_TO_GROUP: Record<string, SessionGroupId> = {
   opencode: 'opencode',
   antigravity: 'antigravity',
   agy: 'antigravity',
+  hermes: 'hermes',
 }
 
 /** Name-prefix fallback: managed sessions are named `<harness>-<id>`. */
@@ -61,7 +63,7 @@ export function sessionGroupOf(s: TmuxSession): SessionGroupId {
   return 'other'
 }
 
-export const AGENT_GROUPS: ReadonlySet<SessionGroupId> = new Set(['claude', 'codex', 'opencode', 'antigravity'])
+export const AGENT_GROUPS: ReadonlySet<SessionGroupId> = new Set(['claude', 'codex', 'opencode', 'antigravity', 'hermes'])
 
 /** Hint for the "Open in Unified Chat" action; null when the session can be opened. */
 export function openInChatBlocker(s: TmuxSession): string | null {

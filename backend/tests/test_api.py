@@ -60,7 +60,7 @@ def test_harnesses_registry():
     assert resp.status_code == 200
     harnesses = resp.json()["harnesses"]
     ids = {h["id"] for h in harnesses}
-    assert {"antigravity", "claude", "codex", "opencode"} <= ids
+    assert {"antigravity", "claude", "codex", "opencode", "hermes"} <= ids
 
 
 def test_terminal_session_validation_and_lifecycle():
@@ -325,6 +325,11 @@ def test_shared_brain_memory_skills_context_and_mcp(tmp_path, monkeypatch):
     monkeypatch.setattr(chat_router, "brain_service", test_brain)
     monkeypatch.setattr(chat_router, "chat_store", test_store)
     monkeypatch.setattr(mcp_server, "brain_service", test_brain)
+    # Hermes: skills/MCP under <fake home>/.hermes, written without spawning the real CLI.
+    from app.services import brain_svc as brain_svc_mod
+
+    monkeypatch.delenv("HERMES_HOME", raising=False)
+    monkeypatch.setattr(brain_svc_mod, "_hermes_cli", lambda: None)
 
     # 1. Common Memory Pool (Markdown + FTS5 + review approval)
     mem_resp = client.post(
@@ -355,7 +360,7 @@ def test_shared_brain_memory_skills_context_and_mcp(tmp_path, monkeypatch):
             "description": "Use trunk/, tmp/, merge/, and release tags.",
             "body": "Always branch off master using trunk/<feature> or tmp/<fix>.",
             "enabled": True,
-            "targets": ["antigravity", "claude", "codex", "opencode"],
+            "targets": ["antigravity", "claude", "codex", "opencode", "hermes"],
         },
     )
     assert sk_resp.status_code == 200
@@ -365,6 +370,7 @@ def test_shared_brain_memory_skills_context_and_mcp(tmp_path, monkeypatch):
     assert (fake_home / ".codex" / "skills" / "git-conventions").is_symlink()
     assert (fake_home / ".config" / "opencode" / "skills" / "git-conventions").is_symlink()
     assert (fake_home / ".gemini" / "config" / "skills" / "git-conventions").is_symlink()
+    assert (fake_home / ".hermes" / "skills" / "git-conventions").is_symlink()
 
     # Delete skill cleans up symlinks
     assert client.delete("/api/brain/skills/git-conventions").status_code == 200
@@ -483,6 +489,7 @@ def test_shared_brain_memory_skills_context_and_mcp(tmp_path, monkeypatch):
         fake_home / ".claude" / "skills" / "shared-brain-context",
         fake_home / ".codex" / "skills" / "shared-brain-context",
         fake_home / ".config" / "opencode" / "skills" / "shared-brain-context",
+        fake_home / ".hermes" / "skills" / "shared-brain-context",
     ):
         assert skill_link.is_symlink()
 
@@ -550,7 +557,7 @@ def test_shared_brain_memory_skills_context_and_mcp(tmp_path, monkeypatch):
     assert save_res["result"]["isError"] is False
     assert "pending_review" in save_res["result"]["content"][0]["text"]
 
-    for hid in ("antigravity", "claude", "codex", "opencode"):
+    for hid in ("antigravity", "claude", "codex", "opencode", "hermes"):
         reg = client.post(f"/api/brain/mcp/register/{hid}")
         assert reg.status_code == 200
     status = client.get("/api/brain/mcp/status").json()

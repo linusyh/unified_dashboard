@@ -1,4 +1,4 @@
-import { Bot, Square } from 'lucide-react'
+import { Bot, Send, Square } from 'lucide-react'
 
 // Marks from the Claude Platform docs, the AGENTS.md project, and the Google
 // Antigravity press kit.
@@ -24,9 +24,13 @@ export function HarnessIcon({
     )
   }
 
-  const isOpenCode = harness === 'opencode'
-  const Icon = isOpenCode ? Square : Bot
-  const color = isOpenCode ? 'text-violet-400' : 'text-slate-400'
+  // Harnesses without a recognizable mark fall back to a generic glyph in their badge colour.
+  const [Icon, color] =
+    harness === 'opencode'
+      ? [Square, 'text-violet-400']
+      : harness === 'hermes'
+        ? [Send, 'text-rose-400']
+        : [Bot, 'text-slate-400']
   return (
     <Icon
       aria-hidden="true"

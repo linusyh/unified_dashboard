@@ -17,7 +17,7 @@ TOOLS = [
             "type": "object",
             "properties": {
                 "query": {"type": "string", "description": "Keyword or phrase to search for"},
-                "harness": {"type": "string", "description": "Optional harness filter: antigravity, claude, codex, opencode"},
+                "harness": {"type": "string", "description": "Optional harness filter: antigravity, claude, codex, opencode, hermes"},
                 "limit": {"type": "integer", "description": "Max results (default 10)"},
             },
         },
@@ -52,7 +52,7 @@ TOOLS = [
             "properties": {
                 "query": {"type": "string", "description": "Keyword or regex pattern to match inside messages"},
                 "thread_id": {"type": "string", "description": "Optional dashboard thread ID to restrict search to"},
-                "harness": {"type": "string", "description": "Optional harness filter: antigravity, claude, codex, opencode"},
+                "harness": {"type": "string", "description": "Optional harness filter: antigravity, claude, codex, opencode, hermes"},
                 "role": {"type": "string", "enum": ["user", "assistant"], "description": "Optional role filter"},
                 "limit": {"type": "integer", "description": "Max matching messages to return (default 25)"},
             },

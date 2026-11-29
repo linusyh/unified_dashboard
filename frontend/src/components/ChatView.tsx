@@ -77,6 +77,7 @@ const HARNESS_BADGE: Record<string, string> = {
   codex: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
   antigravity: 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30',
   opencode: 'bg-violet-500/15 text-violet-300 border-violet-500/30',
+  hermes: 'bg-rose-500/15 text-rose-300 border-rose-500/30',
 }
 
 // Live-thread terminal handoffs ('shared': the terminal attached to the same live writer;
@@ -146,6 +147,7 @@ function permissionsFromSnapshot(
 function shortHarnessLabel(id: string): string {
   if (id === 'antigravity') return 'AGY'
   if (id === 'opencode') return 'OpenCode'
+  if (id === 'hermes') return 'Hermes'
   return id
 }
 
@@ -1008,7 +1010,7 @@ export const ChatView = memo(function ChatView({
               <div className="grid grid-cols-2 gap-1">
                 {(harnesses.length > 0
                   ? harnesses.map((h) => h.id)
-                  : ['claude', 'codex', 'antigravity', 'opencode']
+                  : ['claude', 'codex', 'antigravity', 'opencode', 'hermes']
                 ).map((hid) => {
                   const info = harnesses.find((h) => h.id === hid)
                   const selected = newHarness === hid
@@ -1085,7 +1087,7 @@ export const ChatView = memo(function ChatView({
         )}
 
         <div className="flex gap-1 overflow-x-auto">
-          {['all', ...(harnesses.length > 0 ? harnesses.map((h) => h.id) : ['claude', 'codex', 'antigravity', 'opencode'])].map((f) => (
+          {['all', ...(harnesses.length > 0 ? harnesses.map((h) => h.id) : ['claude', 'codex', 'antigravity', 'opencode', 'hermes'])].map((f) => (
             <button
               key={f}
               onClick={() => setFilterHarness(f)}
@@ -1129,7 +1131,7 @@ export const ChatView = memo(function ChatView({
           <div className="p-4 text-center text-xs text-slate-500">
             {showArchived
               ? 'No archived threads yet.'
-              : 'No active threads yet. Click New Agent Chat to start talking to Claude, Codex, OpenCode, or Antigravity.'}
+              : 'No active threads yet. Click New Agent Chat to start talking to Claude, Codex, OpenCode, Antigravity, or Hermes.'}
           </div>
         ) : (
           filteredThreads.map((t) => {
@@ -1919,7 +1921,7 @@ export const ChatView = memo(function ChatView({
                                 </div>
                                 {(harnesses.length > 0
                                   ? harnesses.map((h) => h.id)
-                                  : ['claude', 'codex', 'antigravity', 'opencode']
+                                  : ['claude', 'codex', 'antigravity', 'opencode', 'hermes']
                                 ).map((hid) => (
                                   <button
                                     key={hid}

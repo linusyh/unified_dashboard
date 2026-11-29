@@ -23,6 +23,10 @@ SANDBOX_HOME = _SANDBOX / "home"
 SANDBOX_HOME.mkdir(parents=True, exist_ok=True)
 
 LIVE = os.environ.get("AOD_LIVE_TESTS") == "1"
+if not LIVE:
+    # Skill sync and MCP registration target $HERMES_HOME when it is set: keep the unit suite in
+    # the sandbox home even if the developer's shell exports it.
+    os.environ.pop("HERMES_HOME", None)
 
 
 def pytest_unconfigure(config: pytest.Config) -> None:

@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import shutil
 from abc import ABC, abstractmethod
 from typing import Any
@@ -332,11 +333,114 @@ class OpenCodeAdapter(HarnessAdapter):
         }
 
 
+# Masked key fragments some `hermes status --full` sections print (e.g. "sk-or-v1...a1b2",
+# "AIza***"): never let them reach the UI, even though the summary view omits them.
+_MASKED_SECRET_RE = re.compile(r"\b[\w-]{2,}(?:\.{3}|…|\*{2,})[\w*-]*|\bsk-[\w-]+")
+
+
+def _scrub(text: str) -> str:
+    return _MASKED_SECRET_RE.sub("[redacted]", text)
+
+
+def _status_fields(out: str) -> dict[str, str]:
+    fields: dict[str, str] = {}
+    for line in out.splitlines():
+        m = re.match(r"^\s*([A-Za-z][A-Za-z ]{1,20}):\s+(.+?)\s*$", line)
+        if m:
+            fields[m.group(1).strip().lower()] = _scrub(m.group(2))
+    return fields
+
+
+class HermesAdapter(HarnessAdapter):
+    id = "hermes"
+    name = "Hermes Agent"
+    vendor = "Nous Research"
+    description = "Hermes Agent CLI: any provider (OpenRouter, DeepSeek, Nous Portal, ...), skills, MCP, gateway-hosted sessions"
+    login_command = "hermes model"
+    launch_command = "hermes chat --cli"
+    supports_terminal = True
+
+    async def get_status(self) -> dict[str, Any]:
+        binary = shutil.which("hermes")
+        base = {
+            "id": self.id,
+            "name": self.name,
+            "vendor": self.vendor,
+            "description": self.description,
+            "login_command": self.login_command,
+            "launch_command": self.launch_command,
+            "supports_terminal": self.supports_terminal,
+            "account": None,
+        }
+        if not binary:
+            return {
+                **base,
+                "installed": False,
+                "binary_path": None,
+                "version": None,
+                "authenticated": False,
+                "status_label": "Not Installed",
+                "subscription": None,
+                "message": "Install Hermes Agent (see hermes-agent.nousresearch.com).",
+                "details": {},
+            }
+        # Delegated: Hermes reports its own state; keys/auth files are never read here.
+        (ver_code, ver_out, _), (st_code, st_out, st_err), (gw_code, gw_out, gw_err) = await asyncio.gather(
+            _run_cli([binary, "--version"], timeout=6.0),
+            _run_cli([binary, "status"], timeout=10.0),
+            _run_cli([binary, "gateway", "status"], timeout=10.0),
+        )
+        version = None
+        if ver_code == 0 and ver_out:
+            m = re.search(r"v(\d+\.\d+\.\d+[^\s]*)", ver_out.splitlines()[0])
+            version = m.group(1) if m else ver_out.splitlines()[0][:60]
+        fields = _status_fields(st_out) if st_code == 0 else {}
+        providers = [p.strip() for p in fields.get("providers", "").split(",") if p.strip() and p.strip().lower() != "none"]
+        model = fields.get("model")
+        provider = fields.get("provider")
+        authenticated = bool(providers) or bool(provider and provider.lower() not in ("none", "not configured"))
+        gateway = fields.get("gateway", "")
+        warnings = [
+            _scrub(l.strip("⚠ ").strip())
+            for l in f"{gw_out}\n{gw_err}".splitlines()[:6]
+            if l.lstrip().startswith("⚠") or "outdated" in l.lower()
+        ]
+        hints = [_scrub(l.strip()) for l in gw_out.splitlines()[:6] if l.strip().startswith("Run:")]
+        parts = []
+        if model:
+            parts.append(f"Default model {model}" + (f" via {provider}" if provider else "") + ".")
+        if gateway:
+            parts.append(f"Gateway: {gateway}.")
+        if warnings:
+            parts.append("Gateway needs attention: " + "; ".join(warnings) + (" " + " ".join(hints) if hints else ""))
+        if not authenticated:
+            parts.append("No inference provider configured — click Re-Auth to run `hermes model` in tmux.")
+        message = " ".join(parts) or _scrub(st_err[:200]) or "Run `hermes status` for details."
+        return {
+            **base,
+            "installed": True,
+            "binary_path": binary,
+            "version": version,
+            "authenticated": authenticated,
+            "status_label": ("Gateway Outdated" if warnings else "Authenticated") if authenticated else "Setup Provider",
+            "subscription": ", ".join(providers[:3]) if providers else provider,
+            "message": message,
+            "details": {
+                "model": model,
+                "provider": provider,
+                "providers": providers,
+                "gateway": gateway or None,
+                "gateway_warnings": warnings,
+                "user_local": binary.startswith(str(os.path.expanduser("~"))),
+            },
+        }
+
+
 class HarnessRegistry:
     def __init__(self) -> None:
         self._adapters: dict[str, HarnessAdapter] = {
             adapter.id: adapter
-            for adapter in [AntigravityAdapter(), ClaudeCodeAdapter(), CodexAdapter(), OpenCodeAdapter()]
+            for adapter in [AntigravityAdapter(), ClaudeCodeAdapter(), CodexAdapter(), OpenCodeAdapter(), HermesAdapter()]
         }
 
     def get(self, harness_id: str) -> HarnessAdapter | None:

@@ -92,7 +92,7 @@ TMUX_SESSION_FORMAT = (
 # rename. Only ever set on sessions created by `ensure_tmux_session`, never on existing ones.
 AOD_HARNESS_OPTION = "@aod_harness"
 AOD_THREAD_OPTION = "@aod_thread"
-SESSION_HARNESSES = ("claude", "codex", "opencode", "antigravity", "shell")
+SESSION_HARNESSES = ("claude", "codex", "opencode", "antigravity", "hermes", "shell")
 
 
 def _int_field(value: str) -> int:
@@ -219,6 +219,7 @@ _CMD_TO_HARNESS = {
     "agy": "antigravity",
     "antigravity": "antigravity",
     "antigravity-cli": "antigravity",
+    "hermes": "hermes",
 }
 _NAME_PREFIX_TO_HARNESS = {
     "shell": "shell",
@@ -227,6 +228,7 @@ _NAME_PREFIX_TO_HARNESS = {
     "opencode": "opencode",
     "antigravity": "antigravity",
     "agy": "antigravity",
+    "hermes": "hermes",
 }
 # Interpreters that run node/bun/python-wrapped CLIs (`node .../claude-code/cli.js`).
 _INTERPRETERS = {"node", "nodejs", "bun", "deno", "python", "python3"}
@@ -235,6 +237,7 @@ _SESSION_FLAGS = {
     "codex": (),  # `codex [...] resume <id>`
     "opencode": ("--session", "-s"),
     "antigravity": ("--resume",),
+    "hermes": ("--resume", "-r"),
 }
 
 
@@ -243,10 +246,23 @@ def harness_from_name(name: str) -> str | None:
     return _NAME_PREFIX_TO_HARNESS.get(m.group(1).lower()) if m else None
 
 
+def _is_hermes_client_argv(argv: list[str]) -> bool:
+    """Hermes's launcher runs `python3 -I -c <bootstrap importing ~/.hermes/hermes-agent> chat ...`
+    (process renamed `hermes`); the gateway daemon (`... gateway run`) is not an agent TUI."""
+    if Path(argv[0]).name.split(".", 1)[0] not in _INTERPRETERS and not Path(argv[0]).name.startswith("python"):
+        return False
+    head = argv[1:4]
+    if not any("hermes-agent" in a or "hermes_cli" in a for a in head):
+        return False
+    return "gateway" not in argv and "acp" not in argv
+
+
 def harness_from_argv(argv: list[str]) -> str | None:
     """Which agent CLI a process runs: its executable, or the script of a node/bun wrapper."""
     if not argv:
         return None
+    if _is_hermes_client_argv(argv):
+        return "hermes"
     candidates = [argv[0]]
     if Path(argv[0]).name in _INTERPRETERS and len(argv) > 1:
         candidates.append(argv[1])
@@ -350,7 +366,7 @@ def resolve_session_identity(
 
     harness = session.get("aod_harness") or running or harness_from_name(session["name"])
     provider_sid: str | None = None
-    if busy and harness in ("claude", "codex", "opencode", "antigravity") and running == harness:
+    if busy and harness in ("claude", "codex", "opencode", "antigravity", "hermes") and running == harness:
         procs = procs if procs is not None else pane_foreground_processes(int(pane_pid))
         for pid, argv in procs:
             if harness == "claude" and claude_registry and pid in claude_registry:

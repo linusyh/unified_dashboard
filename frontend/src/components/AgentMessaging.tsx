@@ -215,7 +215,7 @@ export function AgentInboxButton({
             <span className="text-xs leading-relaxed text-slate-300">
               <span className="font-semibold text-slate-100">Accept agent messages</span>
               <br />
-              Other agents (Claude, Codex, OpenCode, Antigravity) can send this thread a message with{' '}
+              Other agents (Claude, Codex, OpenCode, Antigravity, Hermes) can send this thread a message with{' '}
               <code className="text-violet-300">shared-brain send {thread.id}</code>. It is delivered as a new turn once
               this agent is idle, never mid-turn.
             </span>

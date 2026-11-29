@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import time
@@ -784,6 +785,151 @@ async def stream_opencode_turn(
         eof_task.cancel()
 
 
+def _hermes_bin() -> str | None:
+    return shutil.which("hermes", path=_clean_shell_env().get("PATH"))
+
+
+async def stream_hermes_turn(
+    prompt: str,
+    workspace: str,
+    provider_session_id: str | None,
+    model: str | None,
+    effort: str | None,
+    permission_mode: str,
+    handle: ChatRunHandle,
+) -> AsyncIterator[dict[str, Any]]:
+    """One headless Hermes turn: `hermes chat --query-file - --oneshot --format stream-json`.
+
+    The prompt goes through stdin (`--query-file -`), so text starting with "-" is never parsed
+    as a flag. Hermes v0.23 runs the turn on its gateway; this process is only a client.
+    Events: system/init, text, tool_use, tool_result, result (the end-of-turn marker, with
+    session_id, tokens and error). Non-JSON lines ("Session: <id>") are skipped."""
+    from app.engines.hermes import creation_args
+
+    binary = _hermes_bin()
+    if not binary:
+        yield {"type": "error", "message": "Hermes Agent CLI (`hermes`) is not installed."}
+        return
+    cmd = [binary, "chat", "--query-file", "-", "--oneshot", "--format", "stream-json"]
+    if provider_session_id:
+        cmd += ["--resume", provider_session_id]  # creation options are frozen into the session
+    else:
+        cmd += creation_args(model, effort, permission_mode)
+
+    proc = await asyncio.create_subprocess_exec(
+        *cmd,
+        cwd=workspace,
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+        env=_clean_shell_env(),
+        limit=1024 * 1024 * 4,
+        close_fds=True,
+    )
+    handle.proc = proc
+    assert proc.stdin is not None and proc.stdout is not None and proc.stderr is not None
+    try:
+        proc.stdin.write(prompt.encode("utf-8"))
+        await proc.stdin.drain()
+    except (BrokenPipeError, ConnectionResetError):
+        pass
+    proc.stdin.close()
+
+    stderr_lines: list[str] = []
+    bound: str | None = provider_session_id
+    emitted_text = False
+    final_seen = False
+
+    async def _drain_stderr() -> None:
+        while True:
+            line = await proc.stderr.readline()
+            if not line:
+                break
+            stderr_lines.append(line.decode("utf-8", errors="replace").rstrip())
+
+    stderr_task = asyncio.create_task(_drain_stderr())
+    eof_task = asyncio.create_task(_force_eof_after_exit(proc))
+    try:
+        while True:
+            raw_line = await proc.stdout.readline()
+            if not raw_line:
+                break
+            line = raw_line.decode("utf-8", errors="replace").strip()
+            if not line:
+                continue
+            try:
+                evt = json.loads(line)
+            except json.JSONDecodeError:
+                if line.startswith("Session:"):
+                    sid = line.split(":", 1)[1].strip()
+                    if sid and sid != bound:
+                        bound = sid
+                        yield {"type": "session_bound", "provider_session_id": sid}
+                continue
+            if not isinstance(evt, dict):
+                continue
+            etype = evt.get("type")
+            sid = str(evt.get("session_id") or "")
+            if sid and sid != bound:
+                bound = sid
+                yield {"type": "session_bound", "provider_session_id": sid}
+            if etype == "text" and evt.get("text"):
+                text = str(evt["text"])
+                if not emitted_text:
+                    text = text.lstrip("\n")
+                if text:
+                    emitted_text = True
+                    yield {"type": "text_delta", "text": text}
+            elif etype == "tool_use":
+                yield {
+                    "type": "tool_use",
+                    "id": str(evt.get("tool_call_id") or evt.get("id") or ""),
+                    "name": str(evt.get("name") or "tool"),
+                    "summary": _summarize_tool_input(evt.get("input")),
+                    "status": "running",
+                }
+            elif etype == "tool_result":
+                yield {
+                    "type": "tool_result",
+                    "id": str(evt.get("tool_call_id") or evt.get("id") or ""),
+                    "is_error": bool(evt.get("is_error")),
+                    "output": str(evt.get("output") or "")[:2000],
+                }
+            elif etype == "result":
+                final_seen = True
+                err = str(evt.get("error") or "").strip()
+                if err or int(evt.get("exit_code") or 0) != 0:
+                    if not handle.cancelled:
+                        yield {"type": "error", "message": err or f"hermes exited with status {evt.get('exit_code')}"}
+                else:
+                    res_text = str(evt.get("text") or "").strip()
+                    if res_text and not emitted_text:
+                        emitted_text = True
+                        yield {"type": "text_delta", "text": res_text}
+                    tokens = evt.get("tokens") if isinstance(evt.get("tokens"), dict) else {}
+                    yield {
+                        "type": "usage",
+                        "cost_usd": 0.0,
+                        "input_tokens": int(tokens.get("input") or 0),
+                        "output_tokens": int(tokens.get("output") or 0),
+                    }
+                break
+
+        if final_seen:
+            await _reap_after_final_event(proc)
+        code = await proc.wait()
+        await stderr_task
+        if handle.cancelled:
+            yield {"type": "cancelled"}
+        elif code != 0 and not final_seen:
+            err_text = "\n".join(stderr_lines[-8:]).strip() or f"hermes exited with status {code}"
+            yield {"type": "error", "message": err_text}
+    finally:
+        if not stderr_task.done():
+            stderr_task.cancel()
+        eof_task.cancel()
+
+
 def build_resume_terminal_command(
     harness_id: str,
     provider_session_id: str | None,
@@ -822,6 +968,15 @@ def build_resume_terminal_command(
         if provider_session_id:
             parts.extend(["--resume", provider_session_id])
         return " ".join(parts)
+    if harness_id == "hermes":
+        from app.engines.hermes import creation_args
+
+        parts = ["hermes", "chat", "--cli"]
+        if provider_session_id:
+            parts.extend(["--resume", provider_session_id])
+        else:
+            parts.extend(creation_args(model, effort, permission_mode))
+        return shlex.join(parts)
     if harness_id == "opencode":
         parts = ["opencode"]
         if model:
@@ -854,6 +1009,9 @@ async def stream_harness_turn(
     elif harness_id == "opencode":
         async for evt in stream_opencode_turn(prompt, workspace, provider_session_id, model, effort, permission_mode, handle):
             yield evt
+    elif harness_id == "hermes":
+        async for evt in stream_hermes_turn(prompt, workspace, provider_session_id, model, effort, permission_mode, handle):
+            yield evt
     else:
         yield {"type": "error", "message": f"Unsupported harness for chat: {harness_id}"}
 
@@ -875,6 +1033,7 @@ def discover_harness_models(force_refresh: bool = False) -> dict[str, list[dict[
         "codex": [],
         "antigravity": [],
         "opencode": [],
+        "hermes": [],
     }
 
     # 1. Claude: read configured default from ~/.claude/settings.json + standard aliases
@@ -963,5 +1122,58 @@ def discover_harness_models(force_refresh: bool = False) -> dict[str, list[dict[
         except Exception:
             pass
 
+    # 5. Hermes: the configured default (via `hermes config get`, never by reading config.yaml,
+    #    which may hold keys) + the model picker's cached provider lists (model ids only).
+    catalog["hermes"] = _discover_hermes_models(env)
+
     _MODEL_CACHE = (now, catalog)
     return catalog
+
+
+HERMES_MODELS_PER_PROVIDER = 40
+
+
+def _discover_hermes_models(env: dict[str, str]) -> list[dict[str, str]]:
+    from app.engines.hermes import KNOWN_PROVIDERS, hermes_home
+
+    out: list[dict[str, str]] = []
+    seen: set[str] = set()
+    hermes_bin = shutil.which("hermes", path=env.get("PATH"))
+    default_provider = ""
+    if hermes_bin:
+        values: dict[str, str] = {}
+        for key in ("model.default", "model.provider"):
+            try:
+                res = subprocess.run(
+                    [hermes_bin, "config", "get", key],
+                    capture_output=True, text=True, timeout=8, env=env, close_fds=True,
+                    stdin=subprocess.DEVNULL,
+                )  # fmt: skip
+            except Exception:
+                continue
+            val = res.stdout.strip().splitlines()[-1].strip() if res.returncode == 0 and res.stdout.strip() else ""
+            if val and " " not in val and len(val) < 200:
+                values[key] = val
+        default_provider = values.get("model.provider", "")
+        configured = values.get("model.default")
+        if configured:
+            seen.add(configured)
+            label = f"{configured} (configured" + (f", {default_provider})" if default_provider else ")")
+            out.append({"id": configured, "label": label})
+    try:
+        cache = json.loads((hermes_home() / "provider_models_cache.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        cache = {}
+    if isinstance(cache, dict):
+        for provider, entry in cache.items():
+            models = entry.get("models") if isinstance(entry, dict) else None
+            if not isinstance(models, list) or provider not in KNOWN_PROVIDERS:
+                continue
+            for mid in models[:HERMES_MODELS_PER_PROVIDER]:
+                if not isinstance(mid, str) or not mid or " " in mid:
+                    continue
+                full = mid if provider == default_provider else f"{provider}:{mid}"
+                if full not in seen:
+                    seen.add(full)
+                    out.append({"id": full, "label": f"{mid} ({provider})"})
+    return out

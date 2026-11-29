@@ -127,6 +127,10 @@ def test_parse_identity_fields():
         (["node", "/usr/lib/node_modules/@openai/codex/bin/codex.js", "resume", "x"], "codex"),
         (["bun", "/home/u/.bun/install/global/node_modules/opencode-ai/bin/opencode"], "opencode"),
         (["agy", "--resume=abc"], "antigravity"),
+        (["hermes", "chat", "--cli"], "hermes"),
+        (["/home/u/.hermes/tools/python-3.14/bin/python3", "-I", "-c",
+          "import sys; sys.path.insert(0, '/home/u/.hermes/hermes-agent')", "chat", "--cli"], "hermes"),
+        (["/usr/bin/python3", "-m", "hermes_cli.main", "--profile", "default", "gateway", "run"], None),
         (["nvim", "claude.md"], None),
         (["node", "server.js"], None),
         ([], None),
@@ -147,6 +151,8 @@ def test_harness_from_argv(argv, harness):
         ("opencode", ["opencode", "attach", "http://x", "--session", "ses_1"], "ses_1"),
         ("opencode", ["opencode", "-s", "ses_2"], "ses_2"),
         ("antigravity", ["agy", "--model=m", "--resume=g-1"], "g-1"),
+        ("hermes", ["python3", "-I", "-c", "boot", "chat", "--cli", "--resume", "local-ab12"], "local-ab12"),
+        ("hermes", ["hermes", "chat", "--cli"], None),
     ],
 )
 def test_session_id_from_argv(harness, argv, sid):

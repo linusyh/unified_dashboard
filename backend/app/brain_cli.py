@@ -300,7 +300,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = sub.add_parser("search-threads", help="Search threads across all harnesses by title, workspace, or content.")
     sp.add_argument("query", nargs="?", default="", help="Optional search keyword")
-    sp.add_argument("--harness", help="Filter by harness: antigravity, claude, codex, opencode")
+    sp.add_argument("--harness", help="Filter by harness: antigravity, claude, codex, opencode, hermes")
     sp.add_argument("--limit", type=int, default=20)
     sp.add_argument("--json", action="store_true")
     sp.set_defaults(func=_cmd_search_threads)

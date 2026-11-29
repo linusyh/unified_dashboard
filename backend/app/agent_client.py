@@ -22,7 +22,12 @@ HARNESS_MARKERS = (
     ("antigravity", "antigravity"),
     ("agy", "antigravity"),
     ("language_server", "antigravity"),
+    ("hermes", "hermes"),
 )
+# Process names (/proc/<pid>/comm) that identify a harness even when its argv does not: Hermes's
+# launcher is `python3 -I -c <bootstrap>` renamed to `hermes` (its gateway daemon, which runs the
+# agent's tools and MCP servers, too).
+COMM_MARKERS = {"hermes": "hermes"}
 
 
 class AgentApiError(RuntimeError):
@@ -111,6 +116,12 @@ def _harness_from_ancestry() -> tuple[str | None, int | None]:
             return None, None
         argv0 = Path(cmd.split(" ", 1)[0]).name if cmd else ""
         head = " ".join([argv0, *cmd.split(" ")[1:2]])
+        try:
+            comm = (proc / "comm").read_text().strip()
+        except OSError:
+            comm = ""
+        if comm in COMM_MARKERS:
+            return COMM_MARKERS[comm], pid
         for marker, harness in HARNESS_MARKERS:
             if marker in argv0 or (argv0 in ("node", "bun", "python", "python3") and marker in head):
                 return harness, pid
@@ -120,10 +131,13 @@ def _harness_from_ancestry() -> tuple[str | None, int | None]:
 
 def _native_session_id(harness: str | None, harness_pid: int | None) -> str | None:
     """The calling agent's own provider session id, from what each CLI exposes to tools:
-    Codex exports CODEX_THREAD_ID; Claude Code lists running TUIs in ~/.claude/sessions/<pid>.json
-    (a plain registry; the *.key files next to it are never read)."""
+    Codex exports CODEX_THREAD_ID; Hermes binds HERMES_SESSION_ID into every tool subprocess (its
+    terminal tool; MCP servers get a filtered env without it); Claude Code lists running TUIs in
+    ~/.claude/sessions/<pid>.json (a plain registry; the *.key files next to it are never read)."""
     if harness == "codex":
         return os.environ.get("CODEX_THREAD_ID") or None
+    if harness == "hermes":
+        return os.environ.get("HERMES_SESSION_ID") or None
     if harness == "claude" and harness_pid:
         try:
             data = json.loads((Path.home() / ".claude" / "sessions" / f"{harness_pid}.json").read_text())
@@ -137,11 +151,19 @@ def sender_hints(explicit_thread: str | None = None) -> dict[str, Any]:
     """Who is calling: an explicit --from, $AOD_THREAD_ID (hosted TUIs), the tmux session tag,
     and otherwise the harness from our process ancestry + cwd so the backend can match the
     thread that is mid-turn right now."""
-    thread = explicit_thread or os.environ.get("AOD_THREAD_ID") or _tmux_thread_tag()
     harness, harness_pid = _harness_from_ancestry()
+    if harness == "hermes" or os.environ.get("HERMES_SESSION_ID"):
+        # Hermes runs tools and MCP servers in its gateway daemon, which serves every session and
+        # inherited AOD_THREAD_ID / TMUX_PANE from whichever terminal happened to start it: only
+        # HERMES_SESSION_ID (bound per tool call) identifies the calling session.
+        thread = explicit_thread
+    else:
+        thread = explicit_thread or os.environ.get("AOD_THREAD_ID") or _tmux_thread_tag()
     # Sandboxed tool shells (Codex) may hide the parent processes; trust the CLI's own env marker.
     if harness is None and os.environ.get("CODEX_THREAD_ID"):
         harness = "codex"
+    if harness is None and os.environ.get("HERMES_SESSION_ID"):
+        harness = "hermes"
     harness = os.environ.get("AOD_HARNESS") or harness
     return {
         "from_thread_id": thread or None,
