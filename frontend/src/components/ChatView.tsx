@@ -2204,7 +2204,10 @@ export const ChatView = memo(function ChatView({
                       {mention.query ? `No threads match "${mention.query}".` : 'No other threads yet.'}
                     </div>
                   ) : (
-                    mentionMatches.map((t, i) => (
+                    // Shared columns: the badge column fits the widest badge (badges stay compact),
+                    // so every title starts at the same x.
+                    <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] gap-y-0.5">
+                    {mentionMatches.map((t, i) => (
                       <button
                         key={t.id}
                         type="button"
@@ -2213,22 +2216,23 @@ export const ChatView = memo(function ChatView({
                         onMouseDown={(e) => e.preventDefault()}
                         onMouseEnter={() => setMentionIndex(i)}
                         onClick={() => pickMention(t.id)}
-                        className={`flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs ${
+                        className={`col-span-3 grid grid-cols-subgrid items-center gap-x-2 rounded-lg px-2 py-1.5 text-left text-xs ${
                           i === mentionIndex ? 'bg-slate-800 text-white' : 'text-slate-200 hover:bg-slate-800/70'
                         }`}
                       >
                         <span
-                          className={`inline-flex w-[5.75rem] shrink-0 items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-medium uppercase ${
+                          className={`inline-flex items-center gap-1 justify-self-start rounded border px-1.5 py-0.5 text-[10px] font-medium uppercase ${
                             HARNESS_BADGE[t.harness_id] ?? 'bg-slate-800 text-slate-300 border-slate-700'
                           }`}
                         >
                           <HarnessIcon harness={t.harness_id} className="h-2.5 w-2.5" />
-                          <span className="truncate">{shortHarnessLabel(t.harness_id)}</span>
+                          {shortHarnessLabel(t.harness_id)}
                         </span>
                         <span className="truncate">{t.title}</span>
-                        <span className="ml-auto shrink-0 font-mono text-[10px] text-slate-500">{t.id.slice(0, 6)}</span>
+                        <span className="font-mono text-[10px] text-slate-500">{t.id.slice(0, 6)}</span>
                       </button>
-                    ))
+                    ))}
+                    </div>
                   )}
                   <div className="hidden px-2 pt-1 text-[10px] text-slate-500 sm:block">
                     ↑↓ to choose · Enter or Tab to attach · Esc to close
