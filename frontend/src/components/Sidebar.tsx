@@ -60,7 +60,7 @@ export const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: typeof LayoutDa
   { id: 'brain', label: 'Shared Brain', icon: Brain },
   { id: 'terminal', label: 'Terminal', icon: Terminal, badgeKey: 'sessions' },
   { id: 'desktop', label: 'Desktop', icon: Monitor },
-  { id: 'harnesses', label: 'Agents & Auth', icon: Bot },
+  { id: 'harnesses', label: 'Credentials', icon: Bot },
   { id: 'docker', label: 'Docker', icon: Box, badgeKey: 'docker' },
   { id: 'system', label: 'System Health', icon: Cpu },
 ]
