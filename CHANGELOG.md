@@ -88,11 +88,14 @@ All notable changes to the Agent Ops Dashboard. The format follows
   seen with Antigravity, which got only the first line, and the rest stayed in its input
   box. The engine now waits for bracketed paste, then falls back to typing the message
   with Ctrl-J between lines (Hermes, where Ctrl-J submits, gets a clear error instead).
-- **Long threads open much faster.** Opening XCL (207 messages, 1,532 tool calls): 1.2 s → 0.5 s
-  on desktop, about 11 s → 1.3 s on a phone-speed CPU.
+- **Long threads open much faster.** Opening XCL (207 messages, 1,532 tool calls): 1.2 s → 0.4 s
+  on desktop, about 11 s → 0.8 s on a phone-speed CPU.
   - Only the latest 40 messages are rendered at first; scrolling up renders earlier ones
     (40 at a time, without moving what you are reading), or use "Show earlier" / "Show all".
     "Jump to top" and "Previous message from you" reach into the earlier part.
+  - A reply with four or more tool calls shows them as one row ("69 tool calls · Bash ×64 ·
+    Monitor ×3 …", with an error count) that expands, 50 calls at a time. While the reply
+    is streaming, its latest three calls stay visible under the row.
   - Each message only re-renders when it changes. Before, typing in the composer or any
     snapshot from the server re-rendered the whole transcript, and opening a thread built it
     two or three times.

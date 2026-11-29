@@ -205,6 +205,95 @@ function ToolCard({ tool }: { tool: ChatToolEvent }) {
   )
 }
 
+/** Above this many tool calls a message shows them as one collapsible group. */
+const TOOL_GROUP_MIN = 4
+const TOOL_GROUP_PAGE = 50
+const TOOL_GROUP_LIVE = 3
+
+/**
+ * A message's tool calls. Many calls (an agent working through a task can make hundreds in one
+ * reply) collapse into one row with a breakdown by tool; while the reply streams, its latest
+ * calls stay visible under the row. Expanded, calls render a page at a time.
+ */
+function ToolGroup({ tools, streaming }: { tools: ChatToolEvent[]; streaming: boolean }) {
+  const [open, setOpen] = useState(false)
+  const [shown, setShown] = useState(TOOL_GROUP_PAGE)
+  if (tools.length < TOOL_GROUP_MIN) {
+    return (
+      <div className="space-y-1.5">
+        {tools.map((t) => (
+          <ToolCard key={t.id} tool={t} />
+        ))}
+      </div>
+    )
+  }
+  const counts = new Map<string, number>()
+  let errors = 0
+  let running = 0
+  for (const t of tools) {
+    counts.set(t.name, (counts.get(t.name) ?? 0) + 1)
+    if (t.status === 'error') errors++
+    else if (t.status === 'running') running++
+  }
+  const byUse = [...counts.entries()].sort((a, b) => b[1] - a[1])
+  const top = byUse.slice(0, 3)
+  const live = !open && streaming ? tools.slice(-TOOL_GROUP_LIVE) : []
+  return (
+    <div className="space-y-1.5">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
+        className="flex w-full items-center gap-2 rounded-lg border border-slate-800/90 bg-slate-950/80 px-3 py-2 text-left text-xs hover:bg-slate-900/60"
+      >
+        {open ? (
+          <ChevronDown className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+        ) : (
+          <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+        )}
+        <Wrench className="h-3.5 w-3.5 shrink-0 text-cyan-400" />
+        <span className="shrink-0 font-semibold text-slate-200">{tools.length} tool calls</span>
+        <span className="min-w-0 truncate text-[11px] text-slate-400">
+          {top.map(([name, n]) => `${name} ×${n}`).join(' · ')}
+          {byUse.length > top.length ? ` · +${byUse.length - top.length} more` : ''}
+        </span>
+        <span className="ml-auto flex shrink-0 items-center gap-1.5">
+          {errors > 0 && (
+            <span className="inline-flex items-center gap-1 text-[11px] text-rose-300">
+              <XCircle className="h-3.5 w-3.5" />
+              {errors}
+            </span>
+          )}
+          {running > 0 ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin text-amber-400" />
+          ) : (
+            errors === 0 && <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
+          )}
+        </span>
+      </button>
+      {open && (
+        <div className="space-y-1.5 border-l border-slate-800 pl-2">
+          {tools.slice(0, shown).map((t) => (
+            <ToolCard key={t.id} tool={t} />
+          ))}
+          {tools.length > shown && (
+            <button
+              type="button"
+              onClick={() => setShown((n) => n + TOOL_GROUP_PAGE)}
+              className="w-full rounded-md border border-dashed border-slate-800 px-3 py-1.5 text-[11px] text-slate-400 hover:bg-slate-900/60 hover:text-slate-200"
+            >
+              Show {Math.min(TOOL_GROUP_PAGE, tools.length - shown)} more of {tools.length - shown}
+            </button>
+          )}
+        </div>
+      )}
+      {live.map((t) => (
+        <ToolCard key={t.id} tool={t} />
+      ))}
+    </div>
+  )
+}
+
 function ReasoningBlock({ text }: { text: string }) {
   const [open, setOpen] = useState(false)
   if (!text.trim()) return null
@@ -352,11 +441,7 @@ const MessageItem = memo(function MessageItem({
         {m.role === 'assistant' && m.reasoning && <ReasoningBlock text={m.reasoning} />}
 
         {m.role === 'assistant' && m.tool_events.length > 0 && (
-          <div className="space-y-1.5">
-            {m.tool_events.map((t) => (
-              <ToolCard key={t.id} tool={t} />
-            ))}
-          </div>
+          <ToolGroup tools={m.tool_events} streaming={m.status === 'streaming'} />
         )}
 
         {m.role === 'assistant' && (cards?.length ?? 0) > 0 && (
