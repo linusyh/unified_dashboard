@@ -193,6 +193,9 @@ export interface HealthInfo {
   version: string
   phase: number
   tailscale_user: string | null
+  data_dir?: string
+  /** Default working directory for new chats (AOD_DEFAULT_CWD on the backend). */
+  default_cwd?: string
 }
 
 export interface ChatToolEvent {
