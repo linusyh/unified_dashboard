@@ -694,7 +694,12 @@ export function FilesView({
               </div>
 
               <div className="border-t border-slate-800/70 px-3 py-1 text-[11px] text-slate-500">
-                {p.listing ? `${p.listing.entries.filter((x) => showHidden || !x.name.startsWith('.')).length} items` : ''}
+                {p.listing
+                  ? (() => {
+                      const n = p.listing.entries.filter((x) => showHidden || !x.name.startsWith('.')).length
+                      return `${n} item${n === 1 ? '' : 's'}`
+                    })()
+                  : ''}
                 {isActive && selectedCount > 0 && <span className="text-amber-300"> · {selectedCount} selected</span>}
               </div>
             </section>
