@@ -45,6 +45,11 @@ All notable changes to the Agent Ops Dashboard. The format follows
   itself is narrower than 40rem (split panes, the thread list beside a small window), not
   only on phone-sized screens.
 
+### Fixed
+- Opening a thread always shows its latest message. Before, a long thread could open at the
+  top: the one-time jump to the bottom ran before late content (Markdown, code, diagrams)
+  had laid out, or while the conversation was still hidden behind the phone thread list.
+
 ## [0.3.7] - 2026-11-29
 
 ### Added

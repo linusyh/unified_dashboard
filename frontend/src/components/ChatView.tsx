@@ -479,6 +479,12 @@ const ChatPanel = memo(function ChatPanel({
   const transcriptRef = useRef<HTMLDivElement>(null)
   const transcriptContentRef = useRef<HTMLDivElement>(null)
   const followTranscript = useRef(true)
+  // After a thread opens, keep it pinned to the bottom while late content (Markdown, code,
+  // diagrams, images) lays out, until this time or until the user scrolls themselves.
+  const pinTranscriptUntil = useRef(0)
+  const pinTranscript = () => {
+    pinTranscriptUntil.current = performance.now() + 2500
+  }
   const transcriptScrollTarget = useRef<number | null>(null)
   const transcriptIdleTimer = useRef<number | null>(null)
   /** A running jump animation: its frame, destination, and the last scrollTop it set. */
@@ -564,6 +570,8 @@ const ChatPanel = memo(function ChatPanel({
     // During a glide every scroll event is ours or leftover momentum; a new touch or press
     // (see the effect below) is what hands the scroll back to the user.
     if (transcriptAnim.current !== null) return
+    // Scrolls while a freshly opened thread settles are layout (content swapped or grown), not the user.
+    if (performance.now() < pinTranscriptUntil.current) return
     if (
       transcriptScrollTarget.current !== null &&
       Math.abs(transcript.scrollTop - transcriptScrollTarget.current) <= 1
@@ -639,17 +647,37 @@ const ChatPanel = memo(function ChatPanel({
     const transcript = transcriptRef.current
     const content = transcriptContentRef.current
     if (!transcript || !content) return
-    const observer = new ResizeObserver(() => updateTranscriptPosition())
+    let wasHidden = transcript.clientHeight === 0
+    const observer = new ResizeObserver(() => {
+      // A conversation that was hidden (phone list view, collapsed pane) and is now shown
+      // opens at its latest message, like a freshly opened thread.
+      const hidden = transcript.clientHeight === 0
+      if (wasHidden && !hidden && followTranscript.current) pinTranscript()
+      wasHidden = hidden
+      if (!hidden && performance.now() < pinTranscriptUntil.current && followTranscript.current) jumpTranscript('bottom')
+      updateTranscriptPosition()
+    })
     observer.observe(transcript)
     observer.observe(content)
     // A new touch or press on the transcript takes over from a running glide.
-    const grab = () => stopTranscriptAnimation()
+    const grab = () => {
+      pinTranscriptUntil.current = 0
+      stopTranscriptAnimation()
+    }
+    // Any scrolling input from the user ends the open-thread pin.
+    const unpin = () => {
+      pinTranscriptUntil.current = 0
+    }
     transcript.addEventListener('pointerdown', grab, { passive: true })
     transcript.addEventListener('touchstart', grab, { passive: true })
+    transcript.addEventListener('wheel', unpin, { passive: true })
+    transcript.addEventListener('keydown', unpin)
     return () => {
       observer.disconnect()
       transcript.removeEventListener('pointerdown', grab)
       transcript.removeEventListener('touchstart', grab)
+      transcript.removeEventListener('wheel', unpin)
+      transcript.removeEventListener('keydown', unpin)
       if (transcriptIdleTimer.current !== null) window.clearTimeout(transcriptIdleTimer.current)
       if (transcriptAnim.current !== null) {
         window.cancelAnimationFrame(transcriptAnim.current.frame)
@@ -675,6 +703,7 @@ const ChatPanel = memo(function ChatPanel({
 
   useEffect(() => {
     followTranscript.current = true
+    pinTranscript()
     if (mode === 'list') return // the list beside split panes shows no conversation
     hideTranscriptJumps()
     if (!activeThreadId) {
@@ -722,6 +751,7 @@ const ChatPanel = memo(function ChatPanel({
         setMessages(res.thread.messages ?? [])
         setRunning(res.thread.status === 'running')
         setLoadingThread(false)
+        if (followTranscript.current) pinTranscript()
         requestAnimationFrame(() => {
           if (!cancelled && followTranscript.current) jumpTranscript('bottom')
         })
@@ -774,6 +804,7 @@ const ChatPanel = memo(function ChatPanel({
           const dialog = (data.thread as ThreadWithDialog).awaiting_terminal
           setTerminalDialog(dialog?.active ? dialog.summary || '' : null)
           if (firstSync) {
+            if (followTranscript.current) pinTranscript()
             requestAnimationFrame(() => {
               if (!cancelled && followTranscript.current) jumpTranscript('bottom')
             })
