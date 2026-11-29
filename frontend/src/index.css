@@ -280,3 +280,20 @@
     font-size: 18px;
   }
 }
+
+/* "Working" indicator text in chat: a light band sweeping across the words. */
+.aod-shimmer {
+  background: linear-gradient(90deg, var(--color-slate-400) 0%, var(--color-slate-400) 40%, var(--color-cyan-200) 50%, var(--color-slate-400) 60%, var(--color-slate-400) 100%);
+  background-size: 250% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: aod-shimmer 2.2s linear infinite;
+}
+@keyframes aod-shimmer {
+  from { background-position: 100% 0; }
+  to { background-position: -150% 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .aod-shimmer { animation: none; color: var(--color-slate-400); background: none; }
+}

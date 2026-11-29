@@ -215,6 +215,47 @@ const TOOL_GROUP_LIVE = 3
  * reply) collapse into one row with a breakdown by tool; while the reply streams, its latest
  * calls stay visible under the row. Expanded, calls render a page at a time.
  */
+const WORKING_VERBS = [
+  'Thinking', 'Inventing', 'Pondering', 'Tinkering', 'Brewing', 'Untangling', 'Scheming', 'Noodling',
+  'Assembling', 'Conjuring', 'Mulling', 'Crafting', 'Puzzling', 'Wrangling', 'Percolating', 'Sketching',
+]
+const WORKING_GLYPHS = ['·', '✢', '✳', '✶', '✻', '✽', '✻', '✶', '✳', '✢']
+
+function formatElapsed(s: number): string {
+  if (s < 60) return `${s}s`
+  const m = Math.floor(s / 60)
+  return m < 60 ? `${m}m ${s % 60}s` : `${Math.floor(m / 60)}h ${m % 60}m`
+}
+
+/** Shown under the reply while its turn runs: a cycling glyph, a rotating verb, elapsed time. */
+function WorkingIndicator({ since, waiting }: { since: number; waiting: boolean }) {
+  const [tick, setTick] = useState(0)
+  useEffect(() => {
+    const id = window.setInterval(() => setTick((t) => t + 1), 150)
+    return () => window.clearInterval(id)
+  }, [])
+  // created_at is in seconds; start the verb list at a random place per turn.
+  const startMs = since > 1e12 ? since : since * 1000
+  const elapsed = Math.max(0, Math.floor((Date.now() - startMs) / 1000))
+  const verb = WORKING_VERBS[(Math.floor(startMs / 1000) + Math.floor(elapsed / 6)) % WORKING_VERBS.length]
+  return (
+    <div
+      role="status"
+      aria-live="off"
+      data-working-indicator
+      className="flex items-center gap-2 px-1 pt-1 text-xs text-slate-400"
+    >
+      <span aria-hidden className="inline-block w-3.5 text-center text-sm leading-none text-cyan-400 motion-reduce:hidden">
+        {WORKING_GLYPHS[tick % WORKING_GLYPHS.length]}
+      </span>
+      <span className={waiting ? 'text-amber-300' : 'aod-shimmer'}>
+        {waiting ? 'Waiting for your answer…' : `${verb}…`}
+      </span>
+      <span className="tabular-nums text-slate-500">{formatElapsed(elapsed)}</span>
+    </div>
+  )
+}
+
 function ToolGroup({ tools, streaming }: { tools: ChatToolEvent[]; streaming: boolean }) {
   const [open, setOpen] = useState(false)
   const [shown, setShown] = useState(TOOL_GROUP_PAGE)
@@ -610,12 +651,11 @@ const MessageItem = memo(function MessageItem({
             <Hourglass className="h-3.5 w-3.5 text-slate-500" />
             Queued: the agent picks this up after its current turn
           </div>
-        ) : m.status === 'streaming' ? (
-          <div className="inline-flex items-center gap-2 rounded-xl bg-slate-900/80 border border-slate-800 px-3.5 py-2 text-xs text-slate-400">
-            <Loader2 className="h-3.5 w-3.5 animate-spin text-cyan-400" />
-            {cards?.some((c) => !c.decision) ? 'Waiting for your answer...' : 'Thinking...'}
-          </div>
         ) : null}
+
+        {m.role === 'assistant' && m.status === 'streaming' && !m.queued && (
+          <WorkingIndicator since={m.created_at} waiting={cards?.some((c) => !c.decision) ?? false} />
+        )}
 
         {m.error && (
           <div className="flex flex-wrap items-center gap-2 rounded-lg bg-rose-500/10 border border-rose-500/30 px-3 py-2 text-xs text-rose-200">

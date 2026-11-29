@@ -7,6 +7,10 @@ All notable changes to the Agent Ops Dashboard. The format follows
 ## [Unreleased]
 
 ### Added
+- **Working indicator in chat.** While an agent's turn runs, a line under its reply shows a
+  cycling glyph, a rotating verb ("Inventing…", "Pondering…") with a light sweep, and the elapsed
+  time, or "Waiting for your answer…" when a permission card is open. It replaces the old
+  "Thinking..." pill, which only showed before the first words arrived. Reduced motion stops the animation.
 - **Remote shared-brain MCP.** Agents on your other tailnet machines can use the
   shared-brain tools over HTTP at `/mcp` (MCP Streamable HTTP, JSON responses).
   - Each remote agent needs its own bearer token, created and revoked under Credentials >
