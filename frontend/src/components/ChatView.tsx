@@ -11,6 +11,7 @@ import {
   ChevronDown,
   ChevronRight,
   ChevronUp,
+  Columns2,
   Copy,
   Cpu,
   FolderOpen,
@@ -40,7 +41,7 @@ import {
   X,
   XCircle,
 } from 'lucide-react'
-import { memo, useEffect, useRef, useState } from 'react'
+import { memo, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { api, errorText, wsUrl } from '../api/client'
 import type {
   ChatEngine,
@@ -61,6 +62,7 @@ import {
   TerminalDialogCard,
 } from './LiveEngineParts'
 import { ThreadTerminal } from './ThreadTerminal'
+import { ChatSplitLayout } from './ChatSplitLayout'
 import { AgentEnvelopeView, AgentInboxButton, parseAgentEnvelope } from './AgentMessaging'
 import { MarkdownMessage } from './MarkdownMessage'
 import { HarnessIcon } from './HarnessIcon'
@@ -245,7 +247,47 @@ function MessageContent({
   return <MarkdownMessage content={content} streaming={streaming} />
 }
 
-export const ChatView = memo(function ChatView({
+/**
+ * One chat surface. `full`: thread list + conversation (the single-pane chat, and phones).
+ * `list`: only the thread list (beside split panes). `pane`: only the conversation, in a split pane.
+ */
+type ChatPanelMode = 'full' | 'list' | 'pane'
+
+interface ChatPanelProps extends ChatViewProps {
+  mode?: ChatPanelMode
+  /** Split / close buttons shown in the conversation header. */
+  paneControls?: ReactNode
+}
+
+/** Unified Chat: one conversation, or several side by side / stacked in split panes. */
+export const ChatView = memo(function ChatView(props: ChatViewProps) {
+  const { threads } = props
+  const [known, setKnown] = useState<Set<string> | null>(null)
+  useEffect(() => {
+    if (threads.length > 0) setKnown(new Set(threads.map((t) => t.id)))
+  }, [threads])
+  return (
+    <ChatSplitLayout
+      activeThreadId={props.activeThreadId}
+      knownThreadIds={known}
+      onSelectThread={props.onSelectThread}
+      renderSingle={(controls) => <ChatPanel {...props} mode="full" paneControls={controls} />}
+      renderList={() => <ChatPanel {...props} mode="list" />}
+      renderPane={(pane) => (
+        <ChatPanel
+          key={pane.key}
+          {...props}
+          mode="pane"
+          activeThreadId={pane.threadId}
+          onSelectThread={pane.selectThread}
+          paneControls={pane.controls}
+        />
+      )}
+    />
+  )
+})
+
+const ChatPanel = memo(function ChatPanel({
   harnesses,
   threads,
   activeThreadId,
@@ -254,7 +296,11 @@ export const ChatView = memo(function ChatView({
   onSelectThread,
   onRefreshThreads,
   onAttachTerminalSession,
-}: ChatViewProps) {
+  mode = 'full',
+  paneControls,
+}: ChatPanelProps) {
+  // Several panels can be on screen at once: element ids must be unique per panel.
+  const uid = useId()
   const [filterHarness, setFilterHarness] = useState<string>('all')
   const [showNewForm, setShowNewForm] = useState(false)
   // Below lg the thread list and the conversation each take the full page; this picks which.
@@ -637,6 +683,7 @@ export const ChatView = memo(function ChatView({
 
   useEffect(() => {
     followTranscript.current = true
+    if (mode === 'list') return // the list beside split panes shows no conversation
     hideTranscriptJumps()
     if (!activeThreadId) {
       setThread(null)
@@ -1145,7 +1192,7 @@ export const ChatView = memo(function ChatView({
         title="Expand thread list"
         aria-label="Expand thread list"
         aria-expanded={false}
-        aria-controls="chat-thread-list"
+        aria-controls={`${uid}-chat-thread-list`}
         className={`rounded-lg p-2 text-slate-400 hover:bg-slate-800 hover:text-slate-100 transition-colors ${FOCUS_RING}`}
       >
         <PanelLeftOpen className="h-4 w-4" />
@@ -1163,7 +1210,7 @@ export const ChatView = memo(function ChatView({
 
   const threadSidebar = (
     <div
-      id="chat-thread-list"
+      id={`${uid}-chat-thread-list`}
       className="flex flex-col h-full w-full lg:w-72 shrink-0 bg-slate-900/60 lg:border-r border-slate-800/80"
     >
       <div className="p-3 border-b border-slate-800/80 space-y-2.5">
@@ -1190,7 +1237,7 @@ export const ChatView = memo(function ChatView({
             title="Collapse thread list"
             aria-label="Collapse thread list"
             aria-expanded={true}
-            aria-controls="chat-thread-list"
+            aria-controls={`${uid}-chat-thread-list`}
             className={`hidden lg:inline-flex items-center justify-center rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 px-2 py-2 text-slate-400 hover:text-slate-100 transition-colors ${FOCUS_RING}`}
           >
             <PanelLeftClose className="h-3.5 w-3.5" />
@@ -1651,7 +1698,7 @@ export const ChatView = memo(function ChatView({
           aria-pressed={Boolean(terminalView)}
           disabled={!terminalView && (droppingTerminal || terminalBlocked)}
           onClick={() => void (terminalView ? undefined : openTerminalView())}
-          aria-describedby={terminalBlocked && !terminalView ? 'drop-terminal-hint' : undefined}
+          aria-describedby={terminalBlocked && !terminalView ? `${uid}-drop-terminal-hint` : undefined}
           className={viewSwitchClass(Boolean(terminalView))}
           title={
             terminalMidTurnOk
@@ -1678,7 +1725,11 @@ export const ChatView = memo(function ChatView({
   ) : null
 
   return (
-    <div className="relative flex min-h-56 flex-1 overflow-hidden bg-slate-900/40 sm:rounded-xl sm:border sm:border-slate-800/80">
+    <div
+      className={`relative flex min-h-56 overflow-hidden bg-slate-900/40 sm:rounded-xl sm:border sm:border-slate-800/80 ${
+        mode === 'list' ? 'flex-none' : 'min-w-0 flex-1'
+      }`}
+    >
       {showResumePicker && (
         <ResumeSessionPicker
           engines={engines}
@@ -1693,16 +1744,23 @@ export const ChatView = memo(function ChatView({
 
       {/* Thread list: full page below lg (alternating with the conversation), a sidebar on
           desktop that collapses to a slim rail. */}
-      <div
-        className={`${showMobileList ? 'flex' : 'hidden'} w-full min-w-0 lg:w-auto ${
-          listCollapsed ? 'lg:hidden' : 'lg:flex'
-        }`}
-      >
-        {threadSidebar}
-      </div>
-      {listCollapsed && <div className="hidden lg:flex">{threadRail}</div>}
+      {mode !== 'pane' && (
+        <>
+          <div
+            className={`${showMobileList ? 'flex' : 'hidden'} w-full min-w-0 lg:w-auto ${
+              listCollapsed ? 'lg:hidden' : 'lg:flex'
+            }`}
+          >
+            {threadSidebar}
+          </div>
+          {listCollapsed && <div className="hidden lg:flex">{threadRail}</div>}
+        </>
+      )}
 
-      <div className={`${showMobileList ? 'hidden' : 'flex'} lg:flex flex-1 flex-col min-w-0 bg-slate-950/60 relative`}>
+      {mode !== 'list' && (
+      <div
+        className={`${mode === 'pane' || !showMobileList ? 'flex' : 'hidden'} lg:flex flex-1 flex-col min-w-0 bg-slate-950/60 relative`}
+      >
         {/* Header */}
         <div className="border-b border-slate-800/80 bg-slate-900/70">
         <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 px-2 py-2 sm:px-4 sm:py-3">
@@ -1768,7 +1826,7 @@ export const ChatView = memo(function ChatView({
                             setMobileInfoOpen((open) => !open)
                           }}
                           aria-expanded={mobileInfoOpen}
-                          aria-controls="chat-mobile-thread-info"
+                          aria-controls={`${uid}-chat-mobile-thread-info`}
                           className={`flex min-h-11 w-full items-center gap-1 rounded text-left sm:hidden ${FOCUS_RING}`}
                         >
                           <span className="truncate">{thread.title}</span>
@@ -1807,7 +1865,7 @@ export const ChatView = memo(function ChatView({
           </div>
 
           {thread && (
-            <div ref={mobileActionsRef} className="relative ml-auto shrink-0 sm:static">
+            <div ref={mobileActionsRef} className="relative ml-auto min-w-0 max-w-full sm:static">
               <button
                 onClick={() => {
                   setMobileInfoOpen(false)
@@ -1816,12 +1874,12 @@ export const ChatView = memo(function ChatView({
                 className={`grid size-11 place-items-center rounded-lg border border-slate-800 bg-slate-900 text-slate-300 hover:bg-slate-800 sm:hidden ${FOCUS_RING}`}
                 aria-label={mobileActionsOpen ? 'Hide thread actions' : 'Show thread actions'}
                 aria-expanded={mobileActionsOpen}
-                aria-controls="chat-mobile-header-panel"
+                aria-controls={`${uid}-chat-mobile-header-panel`}
               >
                 {mobileActionsOpen ? <X className="size-4" /> : <Menu className="size-4" />}
               </button>
               <div
-                id="chat-mobile-header-panel"
+                id={`${uid}-chat-mobile-header-panel`}
                 className={`${mobileActionsOpen ? 'flex' : 'hidden'} max-sm:absolute max-sm:right-0 max-sm:top-full max-sm:z-30 max-sm:mt-1 max-sm:w-56 max-sm:max-h-[calc(var(--dashboard-height,100dvh)-7rem)] max-sm:max-w-[calc(100vw-1rem)] max-sm:flex-col max-sm:gap-2 max-sm:overflow-y-auto max-sm:rounded-xl max-sm:border max-sm:border-slate-700 max-sm:bg-slate-950 max-sm:p-2 max-sm:shadow-xl sm:flex`}
               >
                 <div className="flex flex-col gap-1 sm:flex-row sm:flex-wrap sm:items-center sm:gap-1.5 max-sm:[&_[role=radiogroup]]:w-full max-sm:[&_[role=radio]]:min-h-10 max-sm:[&_[role=radio]]:flex-1 max-sm:[&_[role=radio]]:justify-center max-sm:[&_[role=radio]]:text-sm">
@@ -1840,10 +1898,11 @@ export const ChatView = memo(function ChatView({
               </div>
             </div>
           )}
+          {paneControls && <div className="ml-auto shrink-0 sm:ml-0">{paneControls}</div>}
         </div>
         {thread && (
           <div
-            id="chat-mobile-thread-info"
+            id={`${uid}-chat-mobile-thread-info`}
             className={`${mobileInfoOpen ? 'flex' : 'hidden'} flex-wrap items-center gap-x-3 gap-y-1 border-t border-slate-800/80 px-3 py-2 font-mono text-[11px] text-slate-400 sm:hidden`}
           >
             {headerDetails}
@@ -1851,7 +1910,7 @@ export const ChatView = memo(function ChatView({
         )}
         {thread && terminalBlocked && (
           <div
-            id="drop-terminal-hint"
+            id={`${uid}-drop-terminal-hint`}
             role="status"
             className="hidden items-center justify-end gap-1.5 px-4 pb-2 text-[11px] text-amber-300/90 sm:-mt-1 sm:flex"
           >
@@ -1946,18 +2005,30 @@ export const ChatView = memo(function ChatView({
           <div ref={transcriptContentRef} className="flex min-h-full flex-col space-y-4 p-2.5 sm:p-4">
           {!thread ? (
             <div className="flex flex-1 flex-col items-center justify-center text-center gap-3 p-6">
-              <Bot className="h-10 w-10 text-cyan-400/70" />
-              <div className="text-base font-semibold text-slate-100">Unified Multi-Harness Chat</div>
-              <p className="text-xs text-slate-400 max-w-md leading-relaxed">
-                Converse with <strong>Claude Code</strong>, <strong>Codex CLI</strong>, and <strong>Antigravity</strong> in one place—with streaming output, collapsible tool cards, and a <strong>Terminal</strong> view of every thread: the same session in its CLI, one click away.
-              </p>
-              <button
-                onClick={startNewChat}
-                className="mt-1 inline-flex items-center gap-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 px-4 py-2 text-xs font-medium text-cyan-200"
-              >
-                <MessageSquarePlus className="h-4 w-4" />
-                Start a New Chat
-              </button>
+              {mode === 'pane' ? (
+                <>
+                  <Columns2 className="h-9 w-9 text-cyan-400/60" />
+                  <div className="text-sm font-semibold text-slate-200">Empty pane</div>
+                  <p className="max-w-xs text-xs leading-relaxed text-slate-400">
+                    Pick a thread in the list to show it here, or start a new chat there.
+                  </p>
+                </>
+              ) : (
+                <>
+                  <Bot className="h-10 w-10 text-cyan-400/70" />
+                  <div className="text-base font-semibold text-slate-100">Unified Multi-Harness Chat</div>
+                  <p className="text-xs text-slate-400 max-w-md leading-relaxed">
+                    Converse with <strong>Claude Code</strong>, <strong>Codex CLI</strong>, and <strong>Antigravity</strong> in one place—with streaming output, collapsible tool cards, and a <strong>Terminal</strong> view of every thread: the same session in its CLI, one click away.
+                  </p>
+                  <button
+                    onClick={startNewChat}
+                    className="mt-1 inline-flex items-center gap-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 px-4 py-2 text-xs font-medium text-cyan-200"
+                  >
+                    <MessageSquarePlus className="h-4 w-4" />
+                    Start a New Chat
+                  </button>
+                </>
+              )}
             </div>
           ) : loadingThread ? (
             <div className="flex flex-1 items-center justify-center gap-2 text-xs text-slate-400">
@@ -2276,7 +2347,7 @@ export const ChatView = memo(function ChatView({
             {/* Composer toolbar: attached context chips + Model / Effort / Permission selectors.
                 On phones it folds behind the single options button next to the input. */}
             <div
-              id="chat-composer-options"
+              id={`${uid}-chat-composer-options`}
               className={`${composerOptionsOpen ? 'flex' : 'hidden'} sm:flex flex-wrap items-center justify-between gap-2 relative`}
             >
               <div className="flex flex-wrap items-center gap-1.5">
@@ -2431,7 +2502,7 @@ export const ChatView = memo(function ChatView({
               />
             )}
             {running && prompt.trim() && (
-              <p id="chat-busy-hint" role="status" className="px-1 text-[11px] text-slate-400">
+              <p id={`${uid}-chat-busy-hint`} role="status" className="px-1 text-[11px] text-slate-400">
                 {terminalMidTurnOk
                   ? "The agent is busy. Your draft stays here: send it when this turn ends, or queue it in the harness's own CLI from the Terminal view."
                   : 'The agent is busy. Your draft stays here: send it when this turn ends.'}
@@ -2440,7 +2511,7 @@ export const ChatView = memo(function ChatView({
             <div className="relative flex items-end gap-2">
               {mention && (
                 <div
-                  id="chat-mention-picker"
+                  id={`${uid}-chat-mention-picker`}
                   role="listbox"
                   aria-label="Attach another thread as context"
                   className="absolute bottom-full left-0 z-30 mb-2 w-80 max-w-[calc(100vw-24px)] space-y-0.5 rounded-xl border border-slate-700 bg-slate-950 p-1.5 shadow-2xl"
@@ -2499,7 +2570,7 @@ export const ChatView = memo(function ChatView({
                 } ${FOCUS_RING}`}
                 aria-label={composerOptionsOpen ? 'Hide message options' : 'Message options: context, model, effort, permissions'}
                 aria-expanded={composerOptionsOpen}
-                aria-controls="chat-composer-options"
+                aria-controls={`${uid}-chat-composer-options`}
               >
                 <SlidersHorizontal className="h-4 w-4" />
                 {composerOptionCount > 0 && (
@@ -2525,7 +2596,7 @@ export const ChatView = memo(function ChatView({
                 }}
                 onSelect={(e) => updateMention(e.currentTarget.value, e.currentTarget.selectionStart)}
                 onBlur={() => setMention(null)}
-                aria-controls={mention ? 'chat-mention-picker' : undefined}
+                aria-controls={mention ? `${uid}-chat-mention-picker` : undefined}
                 aria-expanded={Boolean(mention)}
                 onKeyDown={(e) => {
                   if (mention && !e.nativeEvent.isComposing) {
@@ -2591,6 +2662,7 @@ export const ChatView = memo(function ChatView({
         </>
         )}
       </div>
+      )}
     </div>
   )
 })
