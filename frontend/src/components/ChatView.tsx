@@ -10,6 +10,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  ChevronUp,
   Copy,
   Cpu,
   FolderOpen,
@@ -111,6 +112,11 @@ function writeListCollapsed(collapsed: boolean) {
 }
 
 const FOCUS_RING = 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500/60'
+
+/** Space above one of the user's messages when stepping to it. */
+const MY_MESSAGE_MARGIN = 12
+/** How long the jump buttons stay up after a previous / next tap (repeated taps restart it). */
+const MY_MESSAGE_HOLD_MS = 3000
 
 function viewSwitchClass(on: boolean): string {
   return `inline-flex min-h-7 flex-1 items-center justify-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${FOCUS_RING} ${
@@ -441,18 +447,68 @@ export const ChatView = memo(function ChatView({
   const transcriptIdleTimer = useRef<number | null>(null)
   const transcriptMomentumFrame = useRef<number | null>(null)
   const [showTranscriptJumps, setShowTranscriptJumps] = useState(false)
-  const [transcriptPosition, setTranscriptPosition] = useState({ hasEarlier: false, hasLater: false })
+  const [transcriptPosition, setTranscriptPosition] = useState({
+    hasEarlier: false,
+    hasLater: false,
+    hasPrevMine: false,
+    hasNextMine: false,
+  })
+  /** Scroll positions that put each of the user's own messages at the top of the transcript. */
+  const myMessageStops = (transcript: HTMLDivElement): number[] => {
+    const box = transcript.getBoundingClientRect()
+    return Array.from(transcript.querySelectorAll<HTMLElement>('[data-msg-role="user"]')).map((el) =>
+      Math.max(0, el.getBoundingClientRect().top - box.top + transcript.scrollTop - MY_MESSAGE_MARGIN),
+    )
+  }
+  /** Where the previous / next of the user's messages is (null: none in that direction). */
+  const myMessageTargets = (transcript: HTMLDivElement) => {
+    const top = transcript.scrollTop
+    const max = transcript.scrollHeight - transcript.clientHeight
+    const stops = myMessageStops(transcript)
+    const prev = stops.filter((y) => y < top - 2).pop() ?? null
+    const next = top < max - 1 ? stops.find((y) => y > top + 2) ?? null : null
+    return { prev, next: next === null ? null : Math.min(next, max) }
+  }
   const updateTranscriptPosition = () => {
     const transcript = transcriptRef.current
     if (!transcript) return
     const remaining = transcript.scrollHeight - transcript.clientHeight - transcript.scrollTop
     const hasEarlier = transcript.scrollTop > 1
     const hasLater = remaining > 1
+    const mine = myMessageTargets(transcript)
+    const hasPrevMine = mine.prev !== null
+    const hasNextMine = mine.next !== null
     setTranscriptPosition((previous) =>
-      previous.hasEarlier === hasEarlier && previous.hasLater === hasLater ? previous : { hasEarlier, hasLater },
+      previous.hasEarlier === hasEarlier &&
+      previous.hasLater === hasLater &&
+      previous.hasPrevMine === hasPrevMine &&
+      previous.hasNextMine === hasNextMine
+        ? previous
+        : { hasEarlier, hasLater, hasPrevMine, hasNextMine },
     )
   }
+  /** Keep the jump buttons up (they're being used); hide them after `ms` of no use. */
+  const jumpsHovered = useRef(false)
+  const holdTranscriptJumps = (ms: number | null) => {
+    if (transcriptIdleTimer.current !== null) window.clearTimeout(transcriptIdleTimer.current)
+    const hold = jumpsHovered.current ? null : ms // never hide under a mouse pointer
+    transcriptIdleTimer.current = hold === null ? null : window.setTimeout(hideTranscriptJumps, hold)
+    setShowTranscriptJumps(true)
+  }
+  /** Step to the user's previous / next message. The buttons stay up for repeated taps. */
+  const jumpMyMessage = (dir: 'prev' | 'next') => {
+    const transcript = transcriptRef.current
+    if (!transcript) return
+    const target = myMessageTargets(transcript)[dir]
+    holdTranscriptJumps(MY_MESSAGE_HOLD_MS)
+    if (target === null) return
+    followTranscript.current = transcript.scrollHeight - transcript.clientHeight - target <= 24
+    transcriptScrollTarget.current = target
+    transcript.scrollTop = target
+    updateTranscriptPosition()
+  }
   const hideTranscriptJumps = () => {
+    jumpsHovered.current = false
     if (transcriptIdleTimer.current !== null) window.clearTimeout(transcriptIdleTimer.current)
     transcriptIdleTimer.current = null
     setShowTranscriptJumps(false)
@@ -1899,6 +1955,7 @@ export const ChatView = memo(function ChatView({
             messages.map((m) => (
               <div
                 key={m.id}
+                data-msg-role={m.role}
                 className={`flex gap-3 ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}
               >
                 {m.role === 'assistant' && (
@@ -2131,7 +2188,19 @@ export const ChatView = memo(function ChatView({
           </div>
         </div>
         {thread && messages.length > 0 && !loadingThread && showTranscriptJumps && (transcriptPosition.hasEarlier || transcriptPosition.hasLater) && (
-          <div className="absolute top-1/2 left-1/2 z-10 flex -translate-1/2 flex-col gap-1 rounded-xl border border-slate-700/35 bg-slate-950/45 p-0.5 shadow-sm [@media(max-height:375px)]:flex-row sm:inset-auto sm:right-3 sm:bottom-2 sm:translate-0 sm:flex-row sm:border-slate-700 sm:bg-slate-950 sm:shadow-lg">
+          <div
+            onPointerEnter={(e) => {
+              if (e.pointerType !== 'mouse') return
+              jumpsHovered.current = true
+              holdTranscriptJumps(null)
+            }}
+            onPointerLeave={(e) => {
+              if (e.pointerType !== 'mouse') return
+              jumpsHovered.current = false
+              holdTranscriptJumps(850)
+            }}
+            className="absolute top-1/2 left-1/2 z-10 flex -translate-1/2 flex-col gap-1 rounded-xl border border-slate-700/35 bg-slate-950/45 p-0.5 shadow-sm [@media(max-height:375px)]:flex-row sm:inset-auto sm:right-3 sm:bottom-2 sm:translate-0 sm:flex-row sm:border-slate-700 sm:bg-slate-950 sm:shadow-lg"
+          >
             <button
               type="button"
               aria-label="Jump to top"
@@ -2141,6 +2210,26 @@ export const ChatView = memo(function ChatView({
               className={`grid size-11 place-items-center rounded-lg text-slate-100 enabled:hover:bg-slate-800/35 disabled:opacity-35 sm:text-slate-300 sm:enabled:hover:bg-slate-800 ${FOCUS_RING}`}
             >
               <ArrowUpToLine className="size-5" />
+            </button>
+            <button
+              type="button"
+              aria-label="Previous message from you"
+              title="Previous message from you"
+              onClick={() => jumpMyMessage('prev')}
+              disabled={!transcriptPosition.hasPrevMine}
+              className={`grid size-11 place-items-center rounded-lg text-slate-100 enabled:hover:bg-slate-800/35 disabled:opacity-35 sm:text-slate-300 sm:enabled:hover:bg-slate-800 ${FOCUS_RING}`}
+            >
+              <ChevronUp className="size-5" />
+            </button>
+            <button
+              type="button"
+              aria-label="Next message from you"
+              title="Next message from you"
+              onClick={() => jumpMyMessage('next')}
+              disabled={!transcriptPosition.hasNextMine}
+              className={`grid size-11 place-items-center rounded-lg text-slate-100 enabled:hover:bg-slate-800/35 disabled:opacity-35 sm:text-slate-300 sm:enabled:hover:bg-slate-800 ${FOCUS_RING}`}
+            >
+              <ChevronDown className="size-5" />
             </button>
             <button
               type="button"
