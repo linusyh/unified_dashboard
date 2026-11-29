@@ -19,6 +19,7 @@ import {
 import { useEffect, useRef, useState } from 'react'
 import { api, wsUrl } from '../api/client'
 import type { AccentColor, TmuxSession } from '../types/api'
+import { TEXT_SIZE_EVENT, terminalFontSize } from '../utils/textSize'
 import {
   AGENT_GROUPS,
   openInChatBlocker,
@@ -393,7 +394,7 @@ export function TerminalView({
 
     const term = new XTerm({
       cursorBlink: true,
-      fontSize: 13,
+      fontSize: terminalFontSize(),
       fontFamily: 'JetBrains Mono, Fira Code, ui-monospace, SFMono-Regular, Menlo, monospace',
       theme: buildXtermTheme(accentColor),
       scrollback: 10000,
@@ -531,6 +532,17 @@ export function TerminalView({
       // ignore resize race on unmount
     }
   }
+  // Text size changed in the theme switcher (touch screens): every pooled terminal follows.
+  useEffect(() => {
+    const onTextSize = () => {
+      for (const entry of poolRef.current.values()) entry.term.options.fontSize = terminalFontSize()
+      fitActive()
+    }
+    window.addEventListener(TEXT_SIZE_EVENT, onTextSize)
+    return () => window.removeEventListener(TEXT_SIZE_EVENT, onTextSize)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
 
   useEffect(() => {
     const container = containerRef.current

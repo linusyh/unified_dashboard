@@ -31,6 +31,10 @@ All notable changes to the Agent Ops Dashboard. The format follows
   - Previews cannot make network requests or reach the dashboard: no same-origin access,
     and a Content-Security-Policy blocks fetch, WebSockets, frames and form posts. Artifacts
     inline their scripts and styles (https images and fonts still load).
+- **Text size on phones and tablets:** Compact (as before: chat 14px), Comfortable (16px)
+  and Large (18px), picked with the "A A A" control in the sidebar's theme area. Only text
+  grows (labels, tool rows, inputs and the terminal too), so the layout keeps its width.
+  Shown and applied on touch screens only; desktop is unchanged.
 - **Session cleanup** (System Health > Session cleanup): every tmux session with its idle
   time, creation time, what runs in it, whether it is attached, its chat thread, and the
   memory its whole process tree holds (RAM + swap, proportional so shared libraries are

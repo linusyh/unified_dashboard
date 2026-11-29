@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from 'react'
 import { wsUrl } from '../api/client'
 import type { AccentColor } from '../types/api'
 import { buildXtermTheme, MOBILE_KEYS } from './TerminalView'
+import { TEXT_SIZE_EVENT, terminalFontSize } from '../utils/textSize'
 
 const ACCENTS: AccentColor[] = ['green', 'orange', 'purple', 'cyan']
 
@@ -31,7 +32,7 @@ export function ThreadTerminal({ sessionName, autoFocus = true }: { sessionName:
     setStatus('connecting')
     const term = new XTerm({
       cursorBlink: true,
-      fontSize: 13,
+      fontSize: terminalFontSize(),
       fontFamily: 'JetBrains Mono, Fira Code, ui-monospace, SFMono-Regular, Menlo, monospace',
       theme: buildXtermTheme(currentAccent()),
       scrollback: 10000,
@@ -94,10 +95,22 @@ export function ThreadTerminal({ sessionName, autoFocus = true }: { sessionName:
       if (rows !== term.rows || cols !== term.cols) sendResize()
     })
     obs.observe(host)
+    // Text size changed in the theme switcher (touch screens): resize the font and refit.
+    const onTextSize = () => {
+      term.options.fontSize = terminalFontSize()
+      try {
+        fit.fit()
+      } catch {
+        return
+      }
+      sendResize()
+    }
+    window.addEventListener(TEXT_SIZE_EVENT, onTextSize)
     if (autoFocus && !window.matchMedia('(pointer: coarse)').matches) term.focus()
 
     return () => {
       obs.disconnect()
+      window.removeEventListener(TEXT_SIZE_EVENT, onTextSize)
       socket.onopen = socket.onmessage = socket.onclose = null
       socket.close()
       input.dispose()

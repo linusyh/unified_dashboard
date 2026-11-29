@@ -169,3 +169,38 @@
 .md-body .katex {
   font-size: 1.03em;
 }
+
+/*
+ * Touch-screen text sizes (sidebar theme switcher; utils/textSize.ts). Compact is the
+ * default (no overrides). Only font sizes change: Tailwind's text-* utilities read the
+ * --text-* variables, and the fixed text-[Npx] sizes are overridden one by one.
+ */
+@media (hover: none) and (pointer: coarse) {
+  :root[data-text-size="comfortable"] {
+    --text-xs: 0.84375rem; /* 13.5px (12) */
+    --text-sm: 1rem; /* 16px (14) */
+    --text-base: 1.0625rem; /* 17px (16) */
+  }
+  :root[data-text-size="comfortable"] .text-\[9px\] { font-size: 11px; }
+  :root[data-text-size="comfortable"] .text-\[10px\] { font-size: 12px; }
+  :root[data-text-size="comfortable"] .text-\[11px\] { font-size: 13px; }
+  :root[data-text-size="comfortable"] .text-\[12px\],
+  :root[data-text-size="comfortable"] .text-\[12\.5px\] { font-size: 14px; }
+
+  :root[data-text-size="large"] {
+    --text-xs: 0.9375rem; /* 15px (12) */
+    --text-sm: 1.125rem; /* 18px (14) */
+    --text-base: 1.1875rem; /* 19px (16) */
+    --text-lg: 1.3125rem; /* 21px (18) */
+  }
+  :root[data-text-size="large"] .text-\[9px\] { font-size: 12.5px; }
+  :root[data-text-size="large"] .text-\[10px\] { font-size: 13.5px; }
+  :root[data-text-size="large"] .text-\[11px\] { font-size: 14.5px; }
+  :root[data-text-size="large"] .text-\[12px\],
+  :root[data-text-size="large"] .text-\[12\.5px\] { font-size: 16px; }
+  :root[data-text-size="large"] input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"]),
+  :root[data-text-size="large"] textarea,
+  :root[data-text-size="large"] select {
+    font-size: 18px;
+  }
+}

@@ -31,6 +31,7 @@ import { useEffect, useRef } from 'react'
 import { usePingLatency } from '../hooks/usePingLatency'
 import type { AccentColor, NavTab, TailscaleStatus, ThemeMode } from '../types/api'
 import type { SectionedTab } from '../utils/route'
+import { TEXT_SIZES, type TextSize } from '../utils/textSize'
 
 interface SidebarProps {
   activeTab: NavTab
@@ -59,6 +60,8 @@ interface SidebarProps {
   onChangeThemeMode: (mode: ThemeMode) => void
   accentColor: AccentColor
   onChangeAccentColor: (accent: AccentColor) => void
+  textSize: TextSize
+  onChangeTextSize: (size: TextSize) => void
 }
 
 const ACCENT_SWATCHES: Array<{ id: AccentColor; label: string; dot: string }> = [
@@ -131,6 +134,8 @@ export function Sidebar({
   onChangeThemeMode,
   accentColor,
   onChangeAccentColor,
+  textSize,
+  onChangeTextSize,
 }: SidebarProps) {
   const pingMs = usePingLatency()
   const mobileDialogRef = useRef<HTMLDialogElement>(null)
@@ -385,6 +390,28 @@ export function Sidebar({
             >
               <Sun className="h-3 w-3" />
             </button>
+          </div>
+        </div>
+
+        {/* Text size: touch screens only (desktop sizes never change) */}
+        <div className="hidden items-center justify-between rounded-lg border border-slate-800/70 bg-slate-900/70 px-2.5 py-1.5 [@media(hover:none)_and_(pointer:coarse)]:flex">
+          <span className="text-slate-400">Text size</span>
+          <div role="radiogroup" aria-label="Text size" className="inline-flex items-center rounded-md border border-slate-800 bg-slate-950 p-0.5">
+            {TEXT_SIZES.map((t) => (
+              <button
+                key={t.id}
+                role="radio"
+                aria-checked={textSize === t.id}
+                aria-label={t.label}
+                title={t.label}
+                onClick={() => onChangeTextSize(t.id)}
+                className={`grid h-9 w-10 place-items-center rounded font-semibold leading-none transition-colors ${
+                  textSize === t.id ? 'bg-slate-800 text-slate-100' : 'text-slate-500 hover:text-slate-300'
+                }`}
+              >
+                <span style={{ fontSize: t.id === 'compact' ? 12 : t.id === 'comfortable' ? 15 : 18 }}>A</span>
+              </button>
+            ))}
           </div>
         </div>
 

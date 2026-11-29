@@ -32,6 +32,7 @@ import type {
 import type { DomTargetInfo } from './utils/domCommentTarget'
 import { OPEN_ARTIFACT_EVENT } from './utils/openArtifact'
 import { OPEN_PATH_EVENT } from './utils/openPath'
+import { savedTextSize, TEXT_SIZE_EVENT, TEXT_SIZE_KEY, type TextSize } from './utils/textSize'
 import {
   buildPath,
   normalizeSection,
@@ -85,6 +86,18 @@ export default function App() {
     const saved = localStorage.getItem('aod-accent-color')
     return saved === 'green' || saved === 'orange' || saved === 'purple' || saved === 'cyan' ? saved : 'green'
   })
+
+  // Touch-screen text size (theme switcher; CSS in index.css applies it on touch screens only).
+  const [textSize, setTextSize] = useState<TextSize>(savedTextSize)
+  useEffect(() => {
+    document.documentElement.dataset.textSize = textSize
+    try {
+      localStorage.setItem(TEXT_SIZE_KEY, textSize)
+    } catch {
+      /* ignore */
+    }
+    window.dispatchEvent(new Event(TEXT_SIZE_EVENT)) // open terminals pick up the new size
+  }, [textSize])
 
   useEffect(() => {
     const root = document.documentElement
@@ -510,6 +523,8 @@ export default function App() {
         themeMode={themeMode}
         onChangeThemeMode={setThemeMode}
         accentColor={accentColor}
+        textSize={textSize}
+        onChangeTextSize={setTextSize}
         onChangeAccentColor={setAccentColor}
       />
 
