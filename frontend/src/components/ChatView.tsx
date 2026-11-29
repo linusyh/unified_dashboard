@@ -292,6 +292,8 @@ export const ChatView = memo(function ChatView({
   // "@" mention picker: open while the caret sits right after an "@word" token in the composer.
   const [mention, setMention] = useState<{ start: number; query: string } | null>(null)
   const [mentionIndex, setMentionIndex] = useState(0)
+  // A message typed while the agent is busy; sent when the running turn finishes.
+  const [queued, setQueued] = useState<{ threadId: string; prompt: string; contextIds: string[] } | null>(null)
   const composerRef = useRef<HTMLTextAreaElement>(null)
   const [copiedAction, setCopiedAction] = useState<string | null>(null)
   const [openMenu, setOpenMenu] = useState<{ msgId: string; kind: 'copy' | 'fork' } | null>(null)
@@ -872,22 +874,48 @@ export const ChatView = memo(function ChatView({
     onSelectThread(threadId)
   }
 
-  const sendPrompt = () => {
-    const trimmed = prompt.trim()
-    if (!trimmed || running || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return
+  const sendNow = (text: string, contextIds: string[]) => {
+    if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return false
     followTranscript.current = true
     setError(null)
-    wsRef.current.send(
-      JSON.stringify({
-        type: 'send',
-        prompt: trimmed,
-        context_thread_ids: attachedContextIds,
-      }),
-    )
+    wsRef.current.send(JSON.stringify({ type: 'send', prompt: text, context_thread_ids: contextIds }))
+    return true
+  }
+
+  /** Send, or while a turn is running, queue the message to go out when it finishes. */
+  const sendPrompt = () => {
+    const trimmed = prompt.trim()
+    if (!trimmed || !wsReady || !activeThreadId) return
+    if (running) {
+      if (queued) return // one queued message at a time; edit or cancel it first
+      setQueued({ threadId: activeThreadId, prompt: trimmed, contextIds: attachedContextIds })
+    } else if (!sendNow(trimmed, attachedContextIds)) {
+      return
+    }
     setPrompt('')
     setAttachedContextIds([])
     setMention(null)
   }
+
+  /** Put a queued message back in the composer (to edit it, or after Stop). */
+  const unqueue = () => {
+    if (!queued) return
+    setPrompt((p) => (p.trim() ? `${queued.prompt}\n${p}` : queued.prompt))
+    setAttachedContextIds((ids) => [...new Set([...queued.contextIds, ...ids])])
+    setQueued(null)
+  }
+
+  // A queued message goes out as soon as the turn ends (and only on the thread it was typed in).
+  useEffect(() => {
+    if (!queued) return
+    if (queued.threadId !== activeThreadId) {
+      setQueued(null)
+      return
+    }
+    if (running || !wsReady) return
+    if (sendNow(queued.prompt, queued.contextIds)) setQueued(null)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [queued, running, wsReady, activeThreadId])
 
   /** Track an "@query" token ending at the caret (start of text or after whitespace). */
   const updateMention = (value: string, caret: number | null) => {
@@ -932,6 +960,7 @@ export const ChatView = memo(function ChatView({
   }
 
   const cancelTurn = () => {
+    unqueue() // Stop hands a queued message back for editing instead of sending it
     if (wsRef.current?.readyState === WebSocket.OPEN) {
       wsRef.current.send(JSON.stringify({ type: 'cancel' }))
     } else if (activeThreadId) {
@@ -2187,6 +2216,24 @@ export const ChatView = memo(function ChatView({
 
             </div>
 
+            {queued && (
+              <div className="flex items-center gap-2 rounded-lg border border-cyan-500/30 bg-cyan-500/10 px-2.5 py-1.5 text-xs text-cyan-100">
+                <Hourglass className="h-3.5 w-3.5 shrink-0 text-cyan-300" />
+                <span className="shrink-0 text-cyan-300">Sends when this turn ends:</span>
+                <span className="min-w-0 flex-1 truncate text-slate-200">{queued.prompt}</span>
+                <button type="button" onClick={unqueue} className="shrink-0 text-cyan-300 hover:text-white">
+                  Edit
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setQueued(null)}
+                  className="shrink-0 text-slate-400 hover:text-white"
+                  aria-label="Discard queued message"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
             <div className="relative flex items-end gap-2">
               {mention && (
                 <div
@@ -2307,9 +2354,20 @@ export const ChatView = memo(function ChatView({
                     ? `Message ${thread.harness_id}… (type @ to attach another thread)`
                     : 'Connecting to chat stream...'
                 }
-                disabled={!wsReady || running}
+                disabled={!wsReady}
                 className="min-w-0 flex-1 resize-none rounded-xl bg-slate-950 border border-slate-800 px-3 py-2 text-base md:text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-500 disabled:opacity-60"
               />
+              {running && prompt.trim() && !queued && (
+                <button
+                  disabled={!wsReady}
+                  onClick={sendPrompt}
+                  title="Send this when the current turn finishes"
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-500/40 px-4 py-2.5 text-xs font-semibold text-cyan-100 h-[44px] disabled:opacity-40"
+                >
+                  <Hourglass className="h-3.5 w-3.5" />
+                  Queue
+                </button>
+              )}
               {running ? (
                 <button
                   onClick={cancelTurn}
