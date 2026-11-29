@@ -628,7 +628,7 @@ def _start_background_turn(
             final_status = "cancelled" if was_cancelled else ("error" if err_msg else "complete")
             empty = not (run.content_parts or run.reasoning_parts or run.tool_events)
             _retire_run(run)
-            if superseded and empty and not err_msg:
+            if superseded and empty and not err_msg and not was_cancelled:
                 # The harness answered this message together with the next one (Claude Code
                 # merges queued messages into one turn): no reply bubble of its own.
                 chat_store.delete_message(asst_msg["id"])

@@ -395,7 +395,7 @@ def test_stop_interrupts_only_the_current_turn(sandbox) -> None:
         await asyncio.sleep(0.4)
         await engine.interrupt(sess)
         a, b = await asyncio.gather(first, second)
-        assert a[-1]["type"] in ("cancelled", "superseded") and "ECHO" not in _text(a)
+        assert a[-1]["type"] == "cancelled" and "ECHO" not in _text(a)
         assert _text(b) == "ECHO: after stop" and b[-1]["type"] != "cancelled"
 
     asyncio.run(go())
@@ -655,3 +655,51 @@ def test_router_mid_turn_sends_reach_the_tui_queue(sandbox, monkeypatch, watchdo
             ("user", "c MERGE"),
             ("assistant", "ECHO: b MERGE | c MERGE"),
         ]
+
+
+def test_router_stop_with_a_queued_message(sandbox, monkeypatch, watchdog) -> None:
+    """Stop marks the current turn cancelled (its bubble stays) and the queued message still runs."""
+    from fastapi.testclient import TestClient
+
+    import app.engines as engines_mod
+    from app.main import app
+
+    engine = _claude(sandbox)
+    monkeypatch.setitem(engines_mod._instances, "claude", engine)
+    with TestClient(app) as c:
+        thread = c.post(
+            "/api/chat/threads",
+            json={"harness_id": "claude", "workspace_path": str(sandbox["work"]), "engine": "live"},
+        ).json()["thread"]
+        sandbox["threads"].append(thread["id"])
+        with c.websocket_connect(f"/ws/chat/{thread['id']}") as ws:
+            assert ws.receive_json()["type"] == "sync"
+            ws.send_json({"type": "send", "prompt": "first SLOW"})
+            ids: list[str] = []
+            completed: dict[str, dict[str, Any]] = {}
+            removed: list[str] = []
+            stage = 0
+            for _ in range(2000):
+                evt = ws.receive_json()
+                if evt["type"] == "turn_started":
+                    ids.append(evt["assistant_message"]["id"])
+                elif evt["type"] == "pane_preview" and stage == 0:
+                    stage = 1
+                    ws.send_json({"type": "send", "prompt": "after stop"})
+                elif evt["type"] == "queued" and stage == 1:
+                    stage = 2
+                    ws.send_json({"type": "cancel"})
+                elif evt["type"] == "message_removed":
+                    removed.append(evt["message_id"])
+                elif evt["type"] == "turn_completed":
+                    completed[evt["message_id"]] = evt
+                    if len(completed) == 2:
+                        break
+            first, second = ids
+            assert completed[first]["status"] == "cancelled" and not removed
+            assert completed[second]["status"] == "complete"
+        msgs = c.get(f"/api/chat/threads/{thread['id']}").json()["thread"]["messages"]
+        assert [(m["role"], m["status"]) for m in msgs] == [
+            ("user", "complete"), ("assistant", "cancelled"), ("user", "complete"), ("assistant", "complete"),
+        ]
+        assert msgs[-1]["content"] == "ECHO: after stop"

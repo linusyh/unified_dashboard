@@ -910,7 +910,11 @@ class TmuxHostedEngine(SessionEngine):
                 usage = tracker.usage_event()
                 if usage:
                     yield usage
-                yield {"type": "superseded"}
+                if sub.interrupted or tracker.interrupted_marker:
+                    # Stopped, and the TUI went straight on to the queued message: still a cancel.
+                    yield {"type": "cancelled"}
+                else:
+                    yield {"type": "superseded"}
                 return
             st = await self._status(host)
             now = time.monotonic()
