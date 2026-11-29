@@ -37,6 +37,14 @@ To stop publishing later:
 tailscale serve --https=443 off
 ```
 
+### Remote Desktop
+
+Open **Desktop → Open Desktop** in the dashboard to start a separate GNOME session. Sign in to Guacamole with your gateway account, then use your Linux account at the GNOME login screen.
+
+The gateway runs from [scripts/desktop/compose.yaml](scripts/desktop/compose.yaml) and reads its user mapping from `~/.config/agent-ops/desktop/`. On this host, the generated gateway password is in that directory's `gateway-password` file. Tailscale Serve routes `/guacamole/` to the loopback gateway. The GNOME Remote Desktop systemd service uses a loopback-only IP allow list.
+
+On a fresh installation, run `bash scripts/desktop/build-guacd.sh` before `docker compose -f scripts/desktop/compose.yaml up -d`. The local image backports Apache's RDP Wave2 audio support so GNOME can send sound to the browser.
+
 ## Architecture
 - **Backend (`/backend`)**: Python 3.13 + FastAPI + WebSockets (`psutil`, `nvidia-smi`, `docker-py`, pluggable Harness Adapters, Linux PTY + `tmux` bridge).
 - **Frontend (`/frontend`)**: React 19 + TypeScript + Vite + Tailwind CSS v4 + `@xterm/xterm` (desktop-first multi-pane layout, mobile-capable drawer + touch terminal modifiers).
