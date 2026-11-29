@@ -328,8 +328,7 @@ export default function App() {
     setBannerError(null)
     try {
       const res = await api.createChatThread({
-        harness_id: harnessId,
-        workspace_path: '/home/leenux/work/personal_dashboard',
+        harness_id: harnessId, // workspace: the backend's default (AOD_DEFAULT_CWD)
       })
       await refreshThreads()
       openChatThread(res.thread.id)

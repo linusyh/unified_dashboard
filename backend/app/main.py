@@ -84,6 +84,8 @@ async def health(request: Request) -> dict:
         "tailscale_user": request.headers.get("Tailscale-User-Login"),
         # Lets `shared-brain` find the backend that owns its data dir (live vs a sandbox).
         "data_dir": str(settings.data_dir),
+        # Default working directory for new chats (AOD_DEFAULT_CWD; home directory otherwise).
+        "default_cwd": settings.default_cwd,
     }
 
 

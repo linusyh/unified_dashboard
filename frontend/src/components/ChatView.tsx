@@ -242,7 +242,20 @@ export const ChatView = memo(function ChatView({
   const [listCollapsed, setListCollapsed] = useState(readListCollapsed)
 
   const [newHarness, setNewHarness] = useState<string>('claude')
-  const [newWorkspace, setNewWorkspace] = useState<string>('/home/leenux/work/personal_dashboard')
+  // Prefilled from the backend's default working directory (AOD_DEFAULT_CWD, else home).
+  const [newWorkspace, setNewWorkspace] = useState<string>('')
+  useEffect(() => {
+    let cancelled = false
+    api
+      .health()
+      .then((h) => {
+        if (!cancelled && h.default_cwd) setNewWorkspace((cur) => cur || h.default_cwd || '')
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [])
   const [newModel, setNewModel] = useState<string>('')
   const [creating, setCreating] = useState(false)
   const [newEngine, setNewEngine] = useState<ChatEngine>('legacy')
@@ -1116,6 +1129,7 @@ export const ChatView = memo(function ChatView({
                 data-lpignore="true"
                 data-form-type="other"
                 value={newWorkspace}
+                placeholder="Default working directory"
                 onChange={(e) => setNewWorkspace(e.target.value)}
                 className="w-full rounded-md bg-slate-900 border border-slate-800 px-2 py-1.5 text-xs font-mono text-slate-200 focus:outline-none focus:border-cyan-500"
               />

@@ -8,8 +8,8 @@
 [38;5;230mYes. The shared‑brain MCP server lists all live agents that can receive messages. Running the command shows the current agents:[39m
 
 
-[38;5;230m- 56d9545d0ad1  [codex, idle]  UI Work  (cwd=/home/leenux/work/personal_dashboard)[39m
-[38;5;230m- 0f396232e640  [codex, idle]  Explain UI resume capability  (cwd=/home/leenux/work/personal_dashboard)[39m
+[38;5;230m- 56d9545d0ad1  [codex, idle]  UI Work  (cwd=/home/user/work/personal_dashboard)[39m
+[38;5;230m- 0f396232e640  [codex, idle]  Explain UI resume capability  (cwd=/home/user/work/personal_dashboard)[39m
 
 
 [38;5;230mThese are two Codex agents in the same workspace, currently idle and ready to receive messages. If you want to message one, use:[39m
