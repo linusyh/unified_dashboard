@@ -966,6 +966,12 @@ class TmuxHostedEngine(SessionEngine):
         """Paste (after the draft guard) and press Enter."""
         ansi = await capture_pane(host.pane_id)
         box = self.parse_box(ansi or "")
+        deadline = time.monotonic() + 1.5
+        while box is None and time.monotonic() < deadline:
+            # A busy TUI redraws its box (spinner/status in the rule): give it a moment.
+            await asyncio.sleep(0.1)
+            ansi = await capture_pane(host.pane_id)
+            box = self.parse_box(ansi or "")
         if box is None:
             raise HostError("The agent's terminal is showing a dialog; answer it in the terminal first.")
         if box.has_draft:
