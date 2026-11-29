@@ -191,6 +191,12 @@ export const api = {
       { method: 'POST' },
     ),
   chatEngines: () => fetchJson<ChatEnginesResponse>('/api/chat/engines'),
+  /** Press one key (tmux name: Up, Down, Enter, Escape, 1-9...) in a dialog the agent's terminal shows. */
+  answerTerminalDialog: (threadId: string, key: string) =>
+    fetchJson<{ ok: boolean; state: string; summary: string }>(
+      `/api/chat/threads/${encodeURIComponent(threadId)}/dialog-key`,
+      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key }) },
+    ),
   nativeSessions: (params: { harness_id?: string; workspace?: string; limit?: number } = {}) => {
     const usp = new URLSearchParams()
     if (params.harness_id) usp.set('harness_id', params.harness_id)

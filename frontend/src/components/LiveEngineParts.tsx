@@ -1,4 +1,16 @@
-import { AlertTriangle, CheckCircle2, History, Loader2, Search, ShieldAlert, ShieldCheck, ShieldX, X, Zap } from 'lucide-react'
+import {
+  AlertTriangle,
+  CheckCircle2,
+  History,
+  Loader2,
+  Search,
+  ShieldAlert,
+  ShieldCheck,
+  ShieldX,
+  Terminal,
+  X,
+  Zap,
+} from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { api, errorText } from '../api/client'
 import type { ChatEngine, EngineCapabilities, NativeSessionInfo, PendingPermission } from '../types/api'
@@ -461,6 +473,116 @@ export function ResumeSessionPicker({
           </>
         )}
       </div>
+    </div>
+  )
+}
+
+/** Numbered choices ("❯ 1. Yes", "2) No") in a terminal dialog; pressing the digit picks one. */
+function numberedChoices(summary: string): { key: string; label: string }[] {
+  const seen = new Set<string>()
+  const out: { key: string; label: string }[] = []
+  for (const line of summary.split('\n')) {
+    const m = /^\s*(?:[❯›>]\s*)?([1-9])[.)]\s+(.+?)\s*$/.exec(line)
+    if (m && !seen.has(m[1])) {
+      seen.add(m[1])
+      out.push({ key: m[1], label: m[2] })
+    }
+  }
+  return out
+}
+
+const DIALOG_KEYS: { key: string; label: string; aria: string }[] = [
+  { key: 'Up', label: '↑', aria: 'Up arrow' },
+  { key: 'Down', label: '↓', aria: 'Down arrow' },
+  { key: 'Enter', label: 'Enter', aria: 'Enter' },
+  { key: 'Escape', label: 'Esc', aria: 'Escape' },
+]
+
+/**
+ * A dialog the hosted agent TUI is showing (folder trust, tool permission, picker), mirrored
+ * into the chat. The message waits behind it; the keys here answer it without opening the terminal.
+ */
+export function TerminalDialogCard({
+  threadId,
+  harnessLabel,
+  summary,
+  onOpenTerminal,
+}: {
+  threadId: string
+  harnessLabel: string
+  summary: string
+  onOpenTerminal: () => void
+}) {
+  const [sending, setSending] = useState<string | null>(null)
+  const [err, setErr] = useState<string | null>(null)
+  const choices = useMemo(() => numberedChoices(summary), [summary])
+
+  const press = async (key: string) => {
+    setSending(key)
+    setErr(null)
+    try {
+      await api.answerTerminalDialog(threadId, key)
+    } catch (e) {
+      setErr(errorText(e))
+    } finally {
+      setSending(null)
+    }
+  }
+
+  const btn =
+    'inline-flex min-h-8 items-center justify-center rounded-lg border px-2.5 text-xs font-medium transition-colors focus:outline-none focus-visible:ring-2 disabled:opacity-50'
+  return (
+    <div
+      role="group"
+      aria-label={`${harnessLabel} is waiting for an answer in its terminal`}
+      className="space-y-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-2.5 text-xs text-amber-100"
+    >
+      <div className="flex items-center gap-2">
+        <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-300" />
+        <span className="min-w-0 flex-1 font-medium">
+          {harnessLabel} is waiting for an answer in its terminal. Your message is sent once it's answered.
+        </span>
+      </div>
+      {summary && (
+        <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-md border border-slate-800 bg-slate-950/80 p-2 font-mono text-[11px] leading-snug text-slate-200">
+          {summary}
+        </pre>
+      )}
+      <div className="flex flex-wrap items-center gap-1.5">
+        {choices.map((c) => (
+          <button
+            key={c.key}
+            type="button"
+            disabled={sending !== null}
+            onClick={() => void press(c.key)}
+            className={`${btn} border-amber-500/40 bg-amber-500/15 text-amber-50 hover:bg-amber-500/25 focus-visible:ring-amber-400`}
+          >
+            {sending === c.key ? <Loader2 className="mr-1 h-3 w-3 animate-spin" /> : null}
+            {c.key}. {c.label.length > 40 ? `${c.label.slice(0, 40)}…` : c.label}
+          </button>
+        ))}
+        {DIALOG_KEYS.map((k) => (
+          <button
+            key={k.key}
+            type="button"
+            aria-label={k.aria}
+            disabled={sending !== null}
+            onClick={() => void press(k.key)}
+            className={`${btn} min-w-8 border-slate-700 bg-slate-900 text-slate-200 hover:bg-slate-800 focus-visible:ring-cyan-400`}
+          >
+            {sending === k.key ? <Loader2 className="h-3 w-3 animate-spin" /> : k.label}
+          </button>
+        ))}
+        <button
+          type="button"
+          onClick={onOpenTerminal}
+          className={`${btn} ml-auto gap-1 border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800 focus-visible:ring-cyan-400`}
+        >
+          <Terminal className="h-3.5 w-3.5" />
+          Open terminal
+        </button>
+      </div>
+      {err && <p className="text-rose-300">{err}</p>}
     </div>
   )
 }
