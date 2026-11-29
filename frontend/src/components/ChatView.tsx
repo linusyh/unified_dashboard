@@ -21,6 +21,7 @@ import {
   Link2,
   Loader2,
   Menu,
+  MessageSquare,
   MessageSquarePlus,
   MoreHorizontal,
   PanelLeftClose,
@@ -58,6 +59,7 @@ import {
   ResumeSessionPicker,
   TerminalDialogCard,
 } from './LiveEngineParts'
+import { ThreadTerminal } from './ThreadTerminal'
 import { AgentEnvelopeView, AgentInboxButton, parseAgentEnvelope } from './AgentMessaging'
 import { MarkdownMessage } from './MarkdownMessage'
 import { HarnessIcon } from './HarnessIcon'
@@ -86,6 +88,8 @@ const HARNESS_BADGE: Record<string, string> = {
 // 'owned': the terminal now holds the session until the next chat send). Module-level so the
 // note survives ChatView unmounting while the user is on the Terminal tab.
 const terminalHandoffs = new Map<string, 'shared' | 'owned'>()
+/** Threads showing their terminal instead of the chat transcript: thread id -> tmux session name. */
+const terminalViews = new Map<string, string>()
 
 // Desktop thread-list collapse state, remembered across reloads.
 const LIST_COLLAPSED_KEY = 'aod.chat.threadListCollapsed'
@@ -107,6 +111,12 @@ function writeListCollapsed(collapsed: boolean) {
 }
 
 const FOCUS_RING = 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500/60'
+
+function viewSwitchClass(on: boolean): string {
+  return `inline-flex min-h-7 flex-1 items-center justify-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${FOCUS_RING} ${
+    on ? 'bg-cyan-500/20 text-cyan-100' : 'text-slate-400 hover:text-slate-100'
+  }`
+}
 
 // Chat header actions share one look so none reads as dimmed or disabled by accident.
 const HEADER_BTN_BASE = `inline-flex min-h-11 items-center gap-2 rounded-lg border px-2.5 py-1.5 text-sm font-medium transition-colors max-sm:w-full max-sm:justify-start max-sm:border-transparent sm:min-h-0 sm:gap-1.5 sm:text-xs ${FOCUS_RING}`
@@ -268,6 +278,8 @@ export const ChatView = memo(function ChatView({
   const [showResumePicker, setShowResumePicker] = useState(false)
   const [switchingEngine, setSwitchingEngine] = useState(false)
   const [handoffMode, setHandoffMode] = useState<'shared' | 'owned' | null>(null)
+  /** tmux session shown in place of the transcript (the thread's terminal view), or null for chat. */
+  const [terminalView, setTerminalView] = useState<string | null>(null)
 
   const [thread, setThread] = useState<ChatThread | null>(null)
   const [agentMsgTick, setAgentMsgTick] = useState(0)
@@ -356,6 +368,7 @@ export const ChatView = memo(function ChatView({
 
   useEffect(() => {
     setHandoffMode(activeThreadId ? terminalHandoffs.get(activeThreadId) ?? null : null)
+    setTerminalView(activeThreadId ? terminalViews.get(activeThreadId) ?? null : null)
   }, [activeThreadId])
 
   const setCollapsed = (value: boolean) => {
@@ -992,7 +1005,8 @@ export const ChatView = memo(function ChatView({
     }
   }
 
-  const handleDropToTerminal = async () => {
+  /** Show the thread's own terminal in place of the chat (same session, nothing restarts). */
+  const openTerminalView = async () => {
     if (!thread) return
     setDroppingTerminal(true)
     setError(null)
@@ -1003,12 +1017,22 @@ export const ChatView = memo(function ChatView({
         terminalHandoffs.set(thread.id, mode)
         setHandoffMode(mode)
       }
-      onAttachTerminalSession(res.session.name)
+      terminalViews.set(thread.id, res.session.name)
+      setTerminalView(res.session.name)
     } catch (err) {
       setError(errorText(err))
     } finally {
       setDroppingTerminal(false)
     }
+  }
+
+  /** Back to the chat; turns typed in the terminal are pulled into the transcript. */
+  const showChatView = () => {
+    if (!thread || !terminalView) return
+    terminalViews.delete(thread.id)
+    setTerminalView(null)
+    if (!running) void handleSyncThread()
+    requestAnimationFrame(() => jumpTranscript('bottom'))
   }
 
   const threadIsLive = thread?.engine === 'live'
@@ -1530,40 +1554,49 @@ export const ChatView = memo(function ChatView({
         <RefreshCw className={`h-3.5 w-3.5 ${syncing ? 'animate-spin text-cyan-400' : 'text-slate-400'}`} />
         <span className="sm:max-md:hidden">Sync</span>
       </button>
-      <button
-        disabled={droppingTerminal || terminalBlocked}
-        onClick={handleDropToTerminal}
-        aria-label={running && terminalMidTurnOk ? 'Attach live terminal' : 'Drop to Terminal'}
-        aria-describedby={terminalBlocked ? 'drop-terminal-hint' : undefined}
-        className={
-          terminalBlocked
-            ? `${HEADER_BTN_BASE} border-dashed border-slate-700 bg-transparent text-slate-500 cursor-not-allowed`
-            : running
-              ? `${HEADER_BTN_BASE} bg-emerald-500/10 hover:bg-emerald-500/20 border-emerald-500/40 text-emerald-200 disabled:opacity-60`
-              : HEADER_BTN
-        }
-        title={
-          terminalMidTurnOk
-            ? 'Attach an interactive tmux terminal to this same live session (chat and terminal share one writer).'
-            : threadIsLive && !running
-              ? 'Hand this live session to an interactive tmux terminal. Sending a message here takes it back.'
-              : running
-                ? 'A turn is still running. Wait for it to finish (or press Stop) before dropping to the terminal, or the session would get two writers.'
-                : 'Resume this exact session inside an interactive tmux terminal. Sending from chat again closes the terminal CLI and imports its turns.'
-        }
+      <div
+        role="group"
+        aria-label="Thread view"
+        className="inline-flex shrink-0 items-center rounded-lg border border-slate-700 bg-slate-900 p-0.5 max-sm:w-full"
       >
-        {terminalBlocked ? (
-          <Hourglass className="h-3.5 w-3.5 text-slate-500" />
-        ) : (
-          <Terminal className={`h-3.5 w-3.5 ${running ? 'text-emerald-300' : 'text-cyan-400'}`} />
-        )}
-        <span>
-          {droppingTerminal ? 'Opening...' : running && terminalMidTurnOk ? 'Attach live' : 'Drop to Terminal'}
-        </span>
-        {running && terminalMidTurnOk && !droppingTerminal && (
-          <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" aria-hidden="true" />
-        )}
-      </button>
+        <button
+          type="button"
+          aria-pressed={!terminalView}
+          onClick={showChatView}
+          className={viewSwitchClass(!terminalView)}
+          title="Chat view of this thread"
+        >
+          <MessageSquare className="h-3.5 w-3.5" />
+          Chat
+        </button>
+        <button
+          type="button"
+          aria-pressed={Boolean(terminalView)}
+          disabled={!terminalView && (droppingTerminal || terminalBlocked)}
+          onClick={() => void (terminalView ? undefined : openTerminalView())}
+          aria-describedby={terminalBlocked && !terminalView ? 'drop-terminal-hint' : undefined}
+          className={viewSwitchClass(Boolean(terminalView))}
+          title={
+            terminalMidTurnOk
+              ? "This thread's live terminal: the same session as the chat, usable at any time."
+              : running
+                ? 'A turn is still running. Wait for it to finish (or press Stop): the terminal would be a second writer.'
+                : "Continue this exact session in its terminal. Sending from the chat again takes it back."
+          }
+        >
+          {droppingTerminal ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+          ) : terminalBlocked && !terminalView ? (
+            <Hourglass className="h-3.5 w-3.5" />
+          ) : (
+            <Terminal className="h-3.5 w-3.5" />
+          )}
+          Terminal
+          {running && terminalMidTurnOk && !terminalView && (
+            <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" aria-hidden="true" />
+          )}
+        </button>
+      </div>
     </>
   ) : null
 
@@ -1719,7 +1752,7 @@ export const ChatView = memo(function ChatView({
                 </div>
                 {terminalBlocked && (
                   <p className="px-1 text-[11px] text-amber-300/90 sm:hidden">
-                    Wait for this turn to finish or press Stop to use the terminal.
+                    Wait for this turn to finish or press Stop to switch to the terminal.
                   </p>
                 )}
                 {running && terminalMidTurnOk && (
@@ -1746,48 +1779,40 @@ export const ChatView = memo(function ChatView({
             className="hidden items-center justify-end gap-1.5 px-4 pb-2 text-[11px] text-amber-300/90 sm:-mt-1 sm:flex"
           >
             <Hourglass className="h-3 w-3 shrink-0" />
-            <span>Drop to Terminal: wait for this turn to finish (or press Stop).</span>
+            <span>Terminal: wait for this turn to finish (or press Stop).</span>
           </div>
         )}
         {thread && running && terminalMidTurnOk && (
           <div className="hidden items-center justify-end gap-1.5 px-4 pb-2 text-[11px] text-emerald-300/90 sm:-mt-1 sm:flex">
             <Terminal className="h-3 w-3 shrink-0" />
-            <span>Safe to attach a terminal mid-turn: it shares this live session.</span>
+            <span>The terminal shares this live session: switch any time.</span>
           </div>
         )}
         </div>
 
-        {thread && threadIsLive && handoffMode === 'shared' && (
-          <div className="mx-4 mt-2 flex items-center justify-between gap-2 text-[11px] text-slate-400">
-            <span className="inline-flex items-center gap-1.5">
-              <Terminal className="h-3 w-3 text-cyan-400" />
-              Terminal attached to the same live session
-            </span>
-            <button
-              onClick={() => {
-                terminalHandoffs.delete(thread.id)
-                setHandoffMode(null)
-              }}
-              aria-label="Dismiss terminal note"
-              className="rounded p-0.5 text-slate-500 hover:text-slate-200 hover:bg-slate-800"
-            >
-              <X className="h-3 w-3" />
-            </button>
-          </div>
-        )}
-        {thread && threadIsLive && handoffMode === 'owned' && (
+        {thread && threadIsLive && handoffMode === 'owned' && !terminalView && (
           <div
             role="status"
             className="mx-4 mt-3 flex items-center gap-2 rounded-lg bg-amber-500/10 border border-amber-500/30 px-3 py-2 text-xs text-amber-200"
           >
             <Terminal className="h-3.5 w-3.5 shrink-0 text-amber-300" />
-            This session is open in the terminal. Sending a message here takes it back.
+            This session was continued in the terminal. Sending a message here takes it back.
           </div>
         )}
 
         {error && (
           <div className="mx-4 mt-3 flex items-start justify-between gap-2 rounded-lg bg-rose-500/10 border border-rose-500/30 px-3 py-2 text-xs text-rose-200">
-            <span className="min-w-0 break-words">{error}</span>
+            <span className="min-w-0 flex-1 break-words">{error}</span>
+            {thread && !terminalView && !terminalBlocked && (
+              <button
+                type="button"
+                onClick={() => void openTerminalView()}
+                className="shrink-0 inline-flex items-center gap-1 rounded-md border border-rose-400/40 px-2 py-0.5 text-rose-100 hover:bg-rose-500/20"
+              >
+                <Terminal className="h-3 w-3" />
+                Continue in terminal
+              </button>
+            )}
             <button
               onClick={() => setError(null)}
               aria-label="Dismiss error"
@@ -1798,6 +1823,39 @@ export const ChatView = memo(function ChatView({
           </div>
         )}
 
+        {thread && terminalView ? (
+          <div className="flex min-h-0 flex-1 flex-col border-t border-slate-800/80">
+            <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 px-3 py-1.5 text-[11px] text-slate-400">
+              <span className="inline-flex min-w-0 flex-1 items-center gap-1.5">
+                <Terminal className="h-3 w-3 shrink-0 text-cyan-400" />
+                <span className="truncate">
+                  {terminalMidTurnOk
+                    ? 'Same live session as the chat. Switch back any time.'
+                    : 'Continuing this session in its CLI. Back in the chat, sending a message takes it back.'}
+                </span>
+              </span>
+              <button
+                type="button"
+                onClick={() => onAttachTerminalSession(terminalView)}
+                className="shrink-0 text-slate-400 underline-offset-2 hover:text-slate-100 hover:underline"
+              >
+                Open on Terminal page
+              </button>
+              <button
+                type="button"
+                onClick={showChatView}
+                className="shrink-0 inline-flex items-center gap-1 rounded-md border border-slate-700 px-2 py-0.5 text-slate-200 hover:bg-slate-800"
+              >
+                <MessageSquare className="h-3 w-3" />
+                Back to chat
+              </button>
+            </div>
+            <div className="min-h-0 flex-1">
+              <ThreadTerminal key={terminalView} sessionName={terminalView} />
+            </div>
+          </div>
+        ) : (
+        <>
         {/* Messages */}
         <div className="relative min-h-0 flex-1">
         <div
@@ -1814,7 +1872,7 @@ export const ChatView = memo(function ChatView({
               <Bot className="h-10 w-10 text-cyan-400/70" />
               <div className="text-base font-semibold text-slate-100">Unified Multi-Harness Chat</div>
               <p className="text-xs text-slate-400 max-w-md leading-relaxed">
-                Converse with <strong>Claude Code</strong>, <strong>Codex CLI</strong>, and <strong>Antigravity</strong> in one place—with streaming output, collapsible tool cards, and a one-click <strong>Drop to Terminal</strong> fallback that resumes your exact session in tmux.
+                Converse with <strong>Claude Code</strong>, <strong>Codex CLI</strong>, and <strong>Antigravity</strong> in one place—with streaming output, collapsible tool cards, and a <strong>Terminal</strong> view of every thread: the same session in its CLI, one click away.
               </p>
               <button
                 onClick={startNewChat}
@@ -2043,8 +2101,18 @@ export const ChatView = memo(function ChatView({
                   ) : null}
 
                   {m.error && (
-                    <div className="rounded-lg bg-rose-500/10 border border-rose-500/30 px-3 py-2 text-xs text-rose-200">
-                      {m.error}
+                    <div className="flex flex-wrap items-center gap-2 rounded-lg bg-rose-500/10 border border-rose-500/30 px-3 py-2 text-xs text-rose-200">
+                      <span className="min-w-0 flex-1 break-words">{m.error}</span>
+                      {m.id === messages[messages.length - 1]?.id && !terminalBlocked && (
+                        <button
+                          type="button"
+                          onClick={() => void openTerminalView()}
+                          className="shrink-0 inline-flex items-center gap-1 rounded-md border border-rose-400/40 px-2 py-0.5 text-rose-100 hover:bg-rose-500/20"
+                        >
+                          <Terminal className="h-3 w-3" />
+                          Continue in terminal
+                        </button>
+                      )}
                     </div>
                   )}
                   {m.status === 'cancelled' && (
@@ -2186,7 +2254,7 @@ export const ChatView = memo(function ChatView({
                         }
                         updateActiveThreadSettings({ model: e.target.value })
                       }}
-                      title="Model override for this thread (applies to next turn & Drop to Terminal)"
+                      title="Model override for this thread (applies to the next turn and the terminal)"
                       className="bg-transparent text-[11px] font-medium text-slate-200 focus:outline-none max-w-[160px] truncate cursor-pointer"
                     >
                       <option value="">Model: Default</option>
@@ -2228,7 +2296,7 @@ export const ChatView = memo(function ChatView({
                     aria-label="Permission mode selector"
                     value={thread.permission_mode || 'auto'}
                     onChange={(e) => updateActiveThreadSettings({ permission_mode: e.target.value })}
-                    title="Permission mode applied to both Unified Chat and Drop to Terminal"
+                    title="Permission mode applied to both the chat and the terminal"
                     className="bg-transparent text-[11px] font-medium text-slate-200 focus:outline-none cursor-pointer"
                   >
                     <option value="auto">Perm: Auto</option>
@@ -2243,10 +2311,9 @@ export const ChatView = memo(function ChatView({
 
             {terminalDialog !== null && thread && (
               <TerminalDialogCard
-                threadId={thread.id}
                 harnessLabel={shortHarnessLabel(thread.harness_id)}
                 summary={terminalDialog}
-                onOpenTerminal={() => void handleDropToTerminal()}
+                onOpenTerminal={() => void openTerminalView()}
               />
             )}
             {queued && (
@@ -2428,6 +2495,8 @@ export const ChatView = memo(function ChatView({
               )}
             </div>
           </div>
+        )}
+        </>
         )}
       </div>
     </div>
