@@ -286,7 +286,10 @@ export const ChatView = memo(function ChatView({
   const [droppingTerminal, setDroppingTerminal] = useState(false)
   const [syncing, setSyncing] = useState(false)
   const [attachedContextIds, setAttachedContextIds] = useState<string[]>([])
-  const [showContextPicker, setShowContextPicker] = useState(false)
+  // "@" mention picker: open while the caret sits right after an "@word" token in the composer.
+  const [mention, setMention] = useState<{ start: number; query: string } | null>(null)
+  const [mentionIndex, setMentionIndex] = useState(0)
+  const composerRef = useRef<HTMLTextAreaElement>(null)
   const [copiedAction, setCopiedAction] = useState<string | null>(null)
   const [openMenu, setOpenMenu] = useState<{ msgId: string; kind: 'copy' | 'fork' } | null>(null)
   const [forkingMsgId, setForkingMsgId] = useState<string | null>(null)
@@ -880,13 +883,49 @@ export const ChatView = memo(function ChatView({
     )
     setPrompt('')
     setAttachedContextIds([])
-    setShowContextPicker(false)
+    setMention(null)
   }
 
-  const attachContextThread = (tid: string) => {
-    if (!tid || tid === activeThreadId) return
-    setAttachedContextIds((prev) => (prev.includes(tid) ? prev : [...prev, tid]))
-    setShowContextPicker(false)
+  /** Track an "@query" token ending at the caret (start of text or after whitespace). */
+  const updateMention = (value: string, caret: number | null) => {
+    const before = value.slice(0, caret ?? value.length)
+    const m = before.match(/(^|\s)@([^\s@()]*)$/)
+    if (!m) {
+      setMention(null)
+      return
+    }
+    const start = before.length - m[2].length - 1
+    if (mention?.start !== start) setMentionIndex(0)
+    setMention({ start, query: m[2] })
+  }
+
+  const mentionMatches = (() => {
+    if (!mention) return []
+    const q = mention.query.toLowerCase()
+    return threads
+      .filter((t) => t.id !== activeThreadId && !t.archived)
+      .filter(
+        (t) =>
+          !q ||
+          t.title.toLowerCase().includes(q) ||
+          t.harness_id.toLowerCase().includes(q) ||
+          t.id.toLowerCase().startsWith(q),
+      )
+      .slice(0, 8)
+  })()
+
+  /** Attach a thread as context and remove the "@query" text that picked it. */
+  const pickMention = (tid: string) => {
+    if (!mention) return
+    const el = composerRef.current
+    const at = mention.start
+    setPrompt(prompt.slice(0, at) + prompt.slice(at + 1 + mention.query.length))
+    setMention(null)
+    if (tid !== activeThreadId) setAttachedContextIds((prev) => (prev.includes(tid) ? prev : [...prev, tid]))
+    requestAnimationFrame(() => {
+      el?.focus()
+      el?.setSelectionRange(at, at)
+    })
   }
 
   const cancelTurn = () => {
@@ -1997,22 +2036,13 @@ export const ChatView = memo(function ChatView({
         {/* Composer */}
         {thread && (
           <div className="shrink-0 p-2 sm:p-3 border-t border-slate-800/80 bg-slate-900/70 space-y-2">
-            {/* Composer toolbar: Attach Context + Model / Effort / Permission selectors.
+            {/* Composer toolbar: attached context chips + Model / Effort / Permission selectors.
                 On phones it folds behind the single options button next to the input. */}
             <div
               id="chat-composer-options"
               className={`${composerOptionsOpen ? 'flex' : 'hidden'} sm:flex flex-wrap items-center justify-between gap-2 relative`}
             >
               <div className="flex flex-wrap items-center gap-1.5">
-                <button
-                  onClick={() => setShowContextPicker((v) => !v)}
-                  className="inline-flex items-center gap-1 rounded-md bg-slate-950 hover:bg-slate-800 border border-slate-800 px-2 py-1 text-[11px] text-slate-300"
-                  title="Attach context brief from another harness thread"
-                >
-                  <AtSign className="h-3 w-3 text-cyan-400" />
-                  Attach Context
-                </button>
-
                 {pastedRefCount > 0 && (
                   <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 border border-emerald-500/35 px-2.5 py-0.5 text-[11px] text-emerald-300">
                     <Link2 className="h-3 w-3" />
@@ -2151,34 +2181,51 @@ export const ChatView = memo(function ChatView({
                 </label>
               </div>
 
-              {showContextPicker && (
-                <div className="absolute bottom-8 left-0 z-30 w-80 max-w-[calc(100vw-48px)] rounded-xl bg-slate-950 border border-slate-700 shadow-2xl p-2 space-y-1 max-h-56 overflow-y-auto">
-                  <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                    Attach Cross-Harness Thread Brief
-                  </div>
-                  {threads.filter((t) => t.id !== activeThreadId).length === 0 ? (
-                    <div className="px-2 py-2 text-xs text-slate-500">No other threads available yet.</div>
-                  ) : (
-                    threads
-                      .filter((t) => t.id !== activeThreadId)
-                      .map((t) => (
-                        <button
-                          key={t.id}
-                          onClick={() => attachContextThread(t.id)}
-                          className="w-full flex items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs hover:bg-slate-800/80"
-                        >
-                          <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] uppercase text-cyan-300 shrink-0">
-                            {shortHarnessLabel(t.harness_id)}
-                          </span>
-                          <span className="truncate text-slate-200">{t.title}</span>
-                        </button>
-                      ))
-                  )}
-                </div>
-              )}
             </div>
 
-            <div className="flex items-end gap-2">
+            <div className="relative flex items-end gap-2">
+              {mention && (
+                <div
+                  id="chat-mention-picker"
+                  role="listbox"
+                  aria-label="Attach another thread as context"
+                  className="absolute bottom-full left-0 z-30 mb-2 w-80 max-w-[calc(100vw-24px)] space-y-0.5 rounded-xl border border-slate-700 bg-slate-950 p-1.5 shadow-2xl"
+                >
+                  <div className="flex items-center gap-1 px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                    <AtSign className="h-3 w-3 text-cyan-400" />
+                    Attach a thread as context
+                  </div>
+                  {mentionMatches.length === 0 ? (
+                    <div className="px-2 py-1.5 text-xs text-slate-500">
+                      {mention.query ? `No threads match "${mention.query}".` : 'No other threads yet.'}
+                    </div>
+                  ) : (
+                    mentionMatches.map((t, i) => (
+                      <button
+                        key={t.id}
+                        type="button"
+                        role="option"
+                        aria-selected={i === mentionIndex}
+                        onMouseDown={(e) => e.preventDefault()}
+                        onMouseEnter={() => setMentionIndex(i)}
+                        onClick={() => pickMention(t.id)}
+                        className={`flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs ${
+                          i === mentionIndex ? 'bg-slate-800 text-white' : 'text-slate-200 hover:bg-slate-800/70'
+                        }`}
+                      >
+                        <span className="shrink-0 rounded bg-slate-800 px-1.5 py-0.5 text-[10px] uppercase text-cyan-300">
+                          {shortHarnessLabel(t.harness_id)}
+                        </span>
+                        <span className="truncate">{t.title}</span>
+                        <span className="ml-auto shrink-0 font-mono text-[10px] text-slate-500">{t.id.slice(0, 6)}</span>
+                      </button>
+                    ))
+                  )}
+                  <div className="hidden px-2 pt-1 text-[10px] text-slate-500 sm:block">
+                    ↑↓ to choose · Enter or Tab to attach · Esc to close
+                  </div>
+                </div>
+              )}
               <button
                 onClick={() => setComposerOptionsOpen((v) => !v)}
                 className={`sm:hidden relative inline-flex h-[44px] w-11 shrink-0 items-center justify-center rounded-xl border ${
@@ -2206,9 +2253,37 @@ export const ChatView = memo(function ChatView({
                 data-lpignore="true"
                 data-bwignore="true"
                 data-form-type="other"
+                ref={composerRef}
                 value={prompt}
-                onChange={(e) => setPrompt(e.target.value)}
+                onChange={(e) => {
+                  setPrompt(e.target.value)
+                  updateMention(e.target.value, e.target.selectionStart)
+                }}
+                onSelect={(e) => updateMention(e.currentTarget.value, e.currentTarget.selectionStart)}
+                onBlur={() => setMention(null)}
+                aria-controls={mention ? 'chat-mention-picker' : undefined}
+                aria-expanded={Boolean(mention)}
                 onKeyDown={(e) => {
+                  if (mention && !e.nativeEvent.isComposing) {
+                    if (e.key === 'Escape') {
+                      e.preventDefault()
+                      setMention(null)
+                      return
+                    }
+                    if (mentionMatches.length > 0) {
+                      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                        e.preventDefault()
+                        const n = mentionMatches.length
+                        setMentionIndex((i) => (e.key === 'ArrowDown' ? (i + 1) % n : (i - 1 + n) % n))
+                        return
+                      }
+                      if ((e.key === 'Enter' && !e.shiftKey) || e.key === 'Tab') {
+                        e.preventDefault()
+                        pickMention(mentionMatches[Math.min(mentionIndex, mentionMatches.length - 1)].id)
+                        return
+                      }
+                    }
+                  }
                   if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && !window.matchMedia('(pointer: coarse)').matches) {
                     e.preventDefault()
                     sendPrompt()
@@ -2216,7 +2291,7 @@ export const ChatView = memo(function ChatView({
                 }}
                 placeholder={
                   wsReady
-                    ? `Message ${thread.harness_id}…`
+                    ? `Message ${thread.harness_id}… (type @ to attach another thread)`
                     : 'Connecting to chat stream...'
                 }
                 disabled={!wsReady || running}
