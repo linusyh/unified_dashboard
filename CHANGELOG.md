@@ -7,6 +7,12 @@ All notable changes to the Agent Ops Dashboard. The format follows
 ## [Unreleased]
 
 ### Added
+- **References show as links.** A user message's `@ref(...)` shows as a chip with the
+  referenced thread's title and message id, and clicking it opens that thread. The context the
+  dashboard injected for the agent (`<shared_context_handoff>`, a fork's
+  `<forked_conversation_history>`) is no longer shown; it came back as a giant block whenever the
+  native transcript resynced. Threads attached whole show as chips too. Claude Code's
+  `<pasted_content>` tags are hidden in these messages. Stored text is unchanged.
 - **Context compaction is labelled.** Claude Code writes its compaction summary as a `user`
   record flagged `isCompactSummary`. The dashboard now imports it as a `system` message with the
   trigger and token counts from the preceding `compact_boundary` record. Chat shows a collapsed

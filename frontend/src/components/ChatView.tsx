@@ -40,6 +40,7 @@ import {
   X,
   XCircle,
 } from 'lucide-react'
+import { splitUserMessage, type MessageRef } from '../utils/handoff'
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { api, errorText, wsUrl } from '../api/client'
 import type {
@@ -400,6 +401,24 @@ function ReasoningBlock({ text }: { text: string }) {
   )
 }
 
+/** An `@ref(...)` in a user message, shown as a link to the referenced thread. */
+function RefChip({ r, onOpenThread }: { r: MessageRef; onOpenThread?: (threadId: string) => void }) {
+  const label = r.title || `thread ${r.threadId.slice(0, 6)}`
+  const what = r.msgId ? (r.mode === 'context' ? 'message + brief' : 'message') : 'thread brief'
+  return (
+    <button
+      type="button"
+      onClick={() => onOpenThread?.(r.threadId)}
+      title={`Referenced ${what}: ${r.harness ? `${r.harness} · ` : ''}thread ${r.threadId}${r.msgId ? ` · msg ${r.msgId}` : ''}`}
+      className="mx-0.5 inline-flex max-w-full items-center gap-1 rounded-md border border-cyan-500/30 bg-cyan-500/10 px-1.5 py-px align-baseline text-[12px] text-cyan-200 hover:bg-cyan-500/20 hover:text-cyan-100"
+    >
+      <Link2 className="h-3 w-3 shrink-0" />
+      <span className="truncate">{label}</span>
+      {r.msgId && <span className="shrink-0 font-mono text-[10px] text-cyan-300/70">#{r.msgId.slice(0, 6)}</span>}
+    </button>
+  )
+}
+
 function MessageContent({
   content,
   role,
@@ -407,13 +426,23 @@ function MessageContent({
   onOpenThread,
 }: {
   content: string
-  role: 'user' | 'assistant'
+  role: ChatMessage['role']
   streaming: boolean
   onOpenThread?: (threadId: string) => void
 }) {
   if (role === 'user') {
     const envelope = parseAgentEnvelope(content)
     if (envelope) return <AgentEnvelopeView envelope={envelope} onOpenThread={onOpenThread} />
+    const segments = splitUserMessage(content)
+    if (segments) {
+      return (
+        <div className="text-sm leading-relaxed text-slate-100 whitespace-pre-wrap break-words">
+          {segments.map((seg, i) =>
+            seg.kind === 'text' ? seg.text : <RefChip key={i} r={seg.ref} onOpenThread={onOpenThread} />,
+          )}
+        </div>
+      )
+    }
     return <div className="text-sm leading-relaxed text-slate-100 whitespace-pre-wrap break-words">{content}</div>
   }
   return <MarkdownMessage content={content} streaming={streaming} />
