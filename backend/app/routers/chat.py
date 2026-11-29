@@ -10,7 +10,6 @@ from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel
 
 from app.engines import EngineSession, SessionEngine, get_engine
-from app.engines.tmux_host import HostError
 from app.services.brain_svc import brain_service
 from app.services.chat_runner import (
     ChatRunHandle,
@@ -774,33 +773,6 @@ async def stop_hosted_session(thread_id: str) -> dict:
     if _set_awaiting(thread_id, {"active": False}):
         _broadcast_to_thread(thread_id, {"type": "awaiting_terminal", "active": False, "summary": ""})
     return {"ok": True, "stopped": stopped}
-
-
-class DialogKeyRequest(BaseModel):
-    key: str
-
-
-@router.post("/api/chat/threads/{thread_id}/dialog-key")
-async def answer_terminal_dialog(thread_id: str, req: DialogKeyRequest) -> dict:
-    """Press one key in a dialog the hosted TUI shows (trust or permission prompt, picker), so
-    it can be answered from the chat. The updated dialog (or its end) is broadcast."""
-    thread = chat_store.get_thread(thread_id)
-    if thread is None:
-        raise HTTPException(status_code=404, detail="Thread not found")
-    engine = _live_engine(thread)
-    if not _hosted(engine):
-        raise HTTPException(status_code=400, detail="This thread has no hosted agent session.")
-    try:
-        st = await engine.answer_dialog(_engine_session(thread), req.key)  # type: ignore[union-attr]
-    except HostError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    if st.state == "waiting":
-        evt = {"type": "awaiting_terminal", "active": True, "summary": st.summary}
-    else:
-        evt = {"type": "awaiting_terminal", "active": False, "summary": ""}
-    if _set_awaiting(thread_id, evt):
-        _broadcast_to_thread(thread_id, evt)
-    return {"ok": True, "state": st.state, "summary": st.summary if st.state == "waiting" else ""}
 
 
 @router.get("/api/chat/hosted-status/{thread_id}")

@@ -83,7 +83,7 @@ const ACCENT_HEX: Record<AccentColor, string> = {
   cyan: '#22d3ee',
 }
 
-function buildXtermTheme(accent: AccentColor) {
+export function buildXtermTheme(accent: AccentColor) {
   return {
     background: '#050507',
     foreground: '#f4f4f6',
@@ -100,7 +100,7 @@ function buildXtermTheme(accent: AccentColor) {
   }
 }
 
-const MOBILE_KEYS: Array<{ label: string; seq: string }> = [
+export const MOBILE_KEYS: Array<{ label: string; seq: string }> = [
   { label: 'Esc', seq: '\x1b' },
   { label: 'Tab', seq: '\t' },
   { label: 'Ctrl+C', seq: '\x03' },
