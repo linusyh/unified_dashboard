@@ -56,6 +56,11 @@ All notable changes to the Agent Ops Dashboard. The format follows
   only on phone-sized screens.
 
 ### Fixed
+- Multi-line messages to a hosted agent arrive as one message even when its terminal has
+  bracketed paste switched off at that moment. Before, tmux pasted each newline as Enter:
+  seen with Antigravity, which got only the first line, and the rest stayed in its input
+  box. The engine now waits for bracketed paste, then falls back to typing the message
+  with Ctrl-J between lines (Hermes, where Ctrl-J submits, gets a clear error instead).
 - Opening a thread always shows its latest message. Before, a long thread could open at the
   top: the one-time jump to the bottom ran before late content (Markdown, code, diagrams)
   had laid out, or while the conversation was still hidden behind the phone thread list.

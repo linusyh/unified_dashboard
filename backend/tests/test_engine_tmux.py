@@ -237,6 +237,24 @@ def test_multiline_paste_is_one_message(sandbox, flavor) -> None:
 
 
 @pytest.mark.parametrize("flavor", ["claude", "agy"])
+def test_multiline_without_bracketed_paste(sandbox, flavor) -> None:
+    """A TUI with bracketed paste off would get each newline as Enter (first line submitted
+    alone, the rest left in the box); the engine types it with soft newlines instead."""
+    engine = _claude(sandbox) if flavor == "claude" else _agy(sandbox)
+    engine.extra_env = {**engine.extra_env, "AOD_FAKE_NO_BRACKETED": "1"}
+    sess = _session(sandbox)
+
+    async def go():
+        ev = await _collect(engine.send_turn(sess, "line one\nline two"))
+        assert not [e for e in ev if e["type"] == "error"], ev
+        assert "ECHO: line one | line two" in _text(ev)
+        hist = await engine.load_history(sess.provider_session_id)
+        assert [m["content"] for m in hist if m["role"] == "user"] == ["line one\nline two"]
+
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("flavor", ["claude", "agy"])
 def test_draft_guard(sandbox, flavor) -> None:
     engine = _claude(sandbox) if flavor == "claude" else _agy(sandbox)
     sess = _session(sandbox)

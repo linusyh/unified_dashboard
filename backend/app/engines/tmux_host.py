@@ -30,6 +30,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import logging
 import os
 import re
 import shlex
@@ -47,6 +48,8 @@ from typing import Any
 from app.services.tmux_pty import _clean_shell_env
 
 from .base import EngineCapabilities, EngineSession, SessionEngine
+
+log = logging.getLogger(__name__)
 
 THREAD_OPT = "@aod_thread"
 HARNESS_OPT = "@aod_harness"
@@ -164,6 +167,22 @@ async def paste_text(target: str, text: str) -> None:
     if code != 0:
         await run_tmux(["delete-buffer", "-b", buf])
         raise HostError(f"tmux paste-buffer failed: {err}")
+
+
+async def bracketed_paste_on(target: str) -> bool:
+    """Whether the pane's program has bracketed paste enabled (DECSET 2004). Without it tmux
+    pastes each newline as a plain Enter, which submits the first line on its own."""
+    code, out, _ = await run_tmux(["display-message", "-p", "-t", target, "#{bracket_paste_flag}"])
+    return code != 0 or out.strip() != "0"  # unknown: assume on (the old behaviour)
+
+
+async def type_text(target: str, text: str, newline_key: str) -> None:
+    """Type `text` literally, pressing `newline_key` (a soft newline) between lines."""
+    for i, line in enumerate(text.split("\n")):
+        if i:
+            await send_keys(target, newline_key)
+        if line:
+            await send_keys(target, "-l", line)
 
 
 async def send_keys(target: str, *keys: str) -> None:
@@ -541,6 +560,9 @@ class TmuxHostedEngine(SessionEngine):
     thread_env = True
     tui_names: tuple[str, ...] = ()
     prompt_chars: tuple[str, ...] = ("❯",)
+    # Key that inserts a newline without submitting, used when bracketed paste is off.
+    # None = no such key (the engine refuses multi-line messages until paste is back on).
+    soft_newline_key: str | None = "C-j"
 
     # Tunables (tests shrink them).
     session_prefix = ""  # tests use "aod-tmuxtest-"
@@ -1009,7 +1031,7 @@ class TmuxHostedEngine(SessionEngine):
                 f"Your terminal has an unsent draft ({box.text[:80]!r}). Send or clear it in the terminal first."
             )
         text = prompt.replace("\r\n", "\n").rstrip("\n")
-        await paste_text(host.pane_id, text)
+        await self._insert(host, text)
         deadline = time.monotonic() + 3.0
         while time.monotonic() < deadline:
             await asyncio.sleep(0.1)
@@ -1021,6 +1043,28 @@ class TmuxHostedEngine(SessionEngine):
             raise HostError("The pasted message did not show up in the agent's input box.")
         await asyncio.sleep(0.15)
         await send_keys(host.pane_id, *self.submit_keys(ansi, box))
+
+    async def _insert(self, host: Host, text: str) -> None:
+        """Put `text` in the input box as one draft. Bracketed paste when the TUI has it on;
+        a TUI sometimes has it off for a moment (seen with Antigravity: only the first line of
+        a two-line message was submitted, the second was left in the box), so wait for it,
+        then fall back to typing with the TUI's soft-newline key."""
+        if "\n" not in text:
+            await paste_text(host.pane_id, text)
+            return
+        deadline = time.monotonic() + 2.0
+        while not await bracketed_paste_on(host.pane_id):
+            if time.monotonic() >= deadline:
+                if self.soft_newline_key is None:
+                    raise HostError(
+                        "The agent's terminal isn't accepting multi-line pastes right now; "
+                        "send it again in a moment, or as one line."
+                    )
+                log.warning("bracketed paste is off in %s: typing the message instead", host.pane_id)
+                await type_text(host.pane_id, text, self.soft_newline_key)
+                return
+            await asyncio.sleep(0.1)
+        await paste_text(host.pane_id, text)
 
     async def interrupt(self, session: EngineSession) -> None:
         self._mark_interrupted(session.thread_id)

@@ -281,6 +281,8 @@ class HermesTmuxEngine(TmuxHostedEngine):
     harness_id = "hermes"
     tui_names = ("hermes",)
     prompt_chars = (PROMPT,)
+    # prompt_toolkit: Ctrl-J is Enter (submits), so no typed fallback for multi-line text.
+    soft_newline_key = None
     thread_env = False  # tools run in the gateway, which may inherit the first pane's env
     startup_grace = 15.0  # loading + attaching to the gateway takes a few seconds
     idle_grace = 2.0

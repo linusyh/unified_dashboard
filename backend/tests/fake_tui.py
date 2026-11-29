@@ -246,7 +246,9 @@ def main() -> None:
     signal.signal(signal.SIGTERM, _bye)
     signal.signal(signal.SIGHUP, _bye)
     tty.setraw(fd)
-    sys.stdout.write("\x1b[?2004h")
+    # AOD_FAKE_NO_BRACKETED=1: never enable bracketed paste, so tmux pastes newlines as Enter.
+    if not os.environ.get("AOD_FAKE_NO_BRACKETED"):
+        sys.stdout.write("\x1b[?2004h")
     st.draw()
     pending = b""
     in_paste = False
