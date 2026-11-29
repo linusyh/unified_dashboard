@@ -219,7 +219,8 @@ const WORKING_VERBS = [
   'Thinking', 'Inventing', 'Pondering', 'Tinkering', 'Brewing', 'Untangling', 'Scheming', 'Noodling',
   'Assembling', 'Conjuring', 'Mulling', 'Crafting', 'Puzzling', 'Wrangling', 'Percolating', 'Sketching',
 ]
-const WORKING_GLYPHS = ['·', '✢', '✳', '✶', '✻', '✽', '✻', '✶', '✳', '✢']
+// None of these has an emoji form (✳ U+2733 does: iOS drew it as a green emoji tile).
+const WORKING_GLYPHS = ['·', '✢', '✶', '✻', '✽', '✻', '✶', '✢']
 
 function formatElapsed(s: number): string {
   if (s < 60) return `${s}s`
@@ -231,7 +232,7 @@ function formatElapsed(s: number): string {
 function WorkingIndicator({ since, waiting }: { since: number; waiting: boolean }) {
   const [tick, setTick] = useState(0)
   useEffect(() => {
-    const id = window.setInterval(() => setTick((t) => t + 1), 150)
+    const id = window.setInterval(() => setTick((t) => t + 1), 280)
     return () => window.clearInterval(id)
   }, [])
   // created_at is in seconds; start the verb list at a random place per turn.
