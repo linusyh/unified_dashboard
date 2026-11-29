@@ -67,6 +67,8 @@ class ClaudeTurnTracker(TurnTracker):
         self.usage: dict[str, tuple[int, int]] = {}
 
     def feed(self, rec: dict[str, Any]) -> list[dict[str, Any]]:
+        if self.superseded:
+            return []
         uid = rec.get("uuid")
         if uid:
             if uid in self.seen:
@@ -77,8 +79,12 @@ class ClaudeTurnTracker(TurnTracker):
         rtype = rec.get("type")
         if rtype == "attachment":
             att = rec.get("attachment") or {}
-            if att.get("type") == "queued_command" and prompt_matches(self.prompt, str(att.get("prompt") or "")):
-                self.landed = True
+            if att.get("type") == "queued_command":
+                queued_text = str(att.get("prompt") or "")
+                if self.check_superseded(queued_text):
+                    return []  # absorbed mid-turn: the rest of this turn answers the later message
+                if prompt_matches(self.prompt, queued_text):
+                    self.landed = True
             return []
         if rtype == "system":
             if rec.get("subtype") == "turn_duration" and self.landed:
@@ -114,6 +120,8 @@ class ClaudeTurnTracker(TurnTracker):
                     self.interrupted_marker = self.ended = True
                 return out
             if text.startswith(_NON_PROMPT_PREFIXES):
+                return out
+            if self.check_superseded(text):
                 return out
             if prompt_matches(self.prompt, text) or (not self.queued and not self.landed):
                 self.landed = True

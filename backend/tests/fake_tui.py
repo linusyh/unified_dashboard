@@ -10,7 +10,9 @@ harness's own transcript (+ Claude's live-session registry) into a sandbox:
           an flock on $AOD_FAKE_AGY_DIR/presence/<id>.lock (id created on first submit)
 
 Prompt keywords: SLOW -> the turn takes 2.5 s; ASK -> a permission dialog (keys "1"/Enter
-approve, Escape cancels); TOOL -> a tool call + result.
+approve, Escape cancels); TOOL -> a tool call + result. Queued messages run one per turn,
+except that (claude) queued messages containing MERGE are all taken into one turn, as Claude
+Code does: one user record each, one reply.
 """
 
 from __future__ import annotations
@@ -139,15 +141,17 @@ class State:
             return
         self.start_turn(text)
 
-    def start_turn(self, text: str) -> None:
+    def start_turn(self, text: str, *more: str) -> None:
         if FLAVOR == "agy" and not self.sid:
             self.sid = str(uuid.uuid4())
             self.take_lock()
-        self.history.append(f"{PROMPT} {text}")
-        if FLAVOR == "claude":
-            self.append({"type": "user", "message": {"role": "user", "content": text}})
-        else:
-            self.append({"type": "USER_INPUT", "content": f"<USER_REQUEST>\n{text}\n</USER_REQUEST>"})
+        for t in (text, *more):
+            self.history.append(f"{PROMPT} {t}")
+            if FLAVOR == "claude":
+                self.append({"type": "user", "message": {"role": "user", "content": t}})
+            else:
+                self.append({"type": "USER_INPUT", "content": f"<USER_REQUEST>\n{t}\n</USER_REQUEST>"})
+        text = "\n".join((text, *more))
         self.current = text
         self.busy = True
         self.write_registry("busy")
@@ -188,7 +192,10 @@ class State:
     def end_turn(self) -> None:
         self.busy = self.waiting = False
         self.write_registry("idle")
-        if self.queue:
+        if FLAVOR == "claude" and any("MERGE" in q for q in self.queue):
+            batch, self.queue = self.queue, []
+            self.start_turn(*batch)
+        elif self.queue:
             self.start_turn(self.queue.pop(0))
 
     # ----- drawing -----------------------------------------------------------------------

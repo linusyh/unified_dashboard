@@ -57,6 +57,8 @@ class AgyTurnTracker(TurnTracker):
         self.open_tools: list[str] = []
 
     def feed(self, rec: dict[str, Any]) -> list[dict[str, Any]]:
+        if self.superseded:
+            return []
         key = (rec.get("step_index"), rec.get("type"), rec.get("status"))
         if rec.get("step_index") is not None:
             if key in self.seen:
@@ -66,6 +68,8 @@ class AgyTurnTracker(TurnTracker):
         out: list[dict[str, Any]] = []
         if rtype == "USER_INPUT":
             text = _unwrap_agy_user_content(str(rec.get("content") or ""))
+            if self.check_superseded(text):
+                return out
             if not self.landed and (prompt_matches(self.prompt, text) or not self.queued):
                 self.landed = True
             return out

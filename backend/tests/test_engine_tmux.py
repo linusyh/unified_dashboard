@@ -328,6 +328,79 @@ def test_message_while_busy_is_queued(sandbox) -> None:
     asyncio.run(go())
 
 
+async def _wait_busy(engine, sess) -> None:
+    for _ in range(100):
+        if (await engine.hosted_status(sess)).state == "busy":
+            return
+        await asyncio.sleep(0.05)
+    raise AssertionError("fake TUI never became busy")
+
+
+def test_web_messages_sent_mid_turn_each_get_their_own_reply(sandbox) -> None:
+    """No taking turns: messages sent while a turn runs go straight to the TUI's own queue, and
+    each dashboard turn ends where the next one's message lands."""
+    engine = _claude(sandbox)
+    sess = _session(sandbox)
+
+    async def go():
+        await _collect(engine.send_turn(sess, "warm up"))
+        first = asyncio.create_task(_collect(engine.send_turn(sess, "first SLOW")))
+        await _wait_busy(engine, sess)
+        second = asyncio.create_task(_collect(engine.send_turn(sess, "second")))
+        await asyncio.sleep(0.3)
+        third = asyncio.create_task(_collect(engine.send_turn(sess, "third")))
+        a, b, c = await asyncio.gather(first, second, third)
+        assert _text(a) == "ECHO: first SLOW", a
+        assert _text(b) == "ECHO: second", b
+        assert _text(c) == "ECHO: third", c
+        assert a[-1]["type"] == "superseded"
+        for ev in (b, c):
+            kinds = [e["type"] for e in ev]
+            assert "queued" in kinds and "dequeued" in kinds and "error" not in kinds
+            assert kinds.index("dequeued") < kinds.index("text_delta")
+            assert "pane_preview" not in kinds[: kinds.index("dequeued")]  # no other turn's output
+        assert not engine._subs  # bookkeeping is cleaned up
+
+    asyncio.run(go())
+
+
+def test_queued_messages_merged_into_one_turn(sandbox) -> None:
+    """Claude Code takes all queued messages into one turn: the reply belongs to the last one,
+    the earlier one ends superseded with no reply of its own."""
+    engine = _claude(sandbox)
+    sess = _session(sandbox)
+
+    async def go():
+        first = asyncio.create_task(_collect(engine.send_turn(sess, "first SLOW")))
+        await _wait_busy(engine, sess)
+        second = asyncio.create_task(_collect(engine.send_turn(sess, "b MERGE")))
+        await asyncio.sleep(0.3)
+        third = asyncio.create_task(_collect(engine.send_turn(sess, "c MERGE")))
+        a, b, c = await asyncio.gather(first, second, third)
+        assert _text(a) == "ECHO: first SLOW"
+        assert _text(b) == "" and b[-1]["type"] == "superseded"
+        assert _text(c) == "ECHO: b MERGE | c MERGE"
+
+    asyncio.run(go())
+
+
+def test_stop_interrupts_only_the_current_turn(sandbox) -> None:
+    engine = _claude(sandbox)
+    sess = _session(sandbox)
+
+    async def go():
+        first = asyncio.create_task(_collect(engine.send_turn(sess, "first SLOW")))
+        await _wait_busy(engine, sess)
+        second = asyncio.create_task(_collect(engine.send_turn(sess, "after stop")))
+        await asyncio.sleep(0.4)
+        await engine.interrupt(sess)
+        a, b = await asyncio.gather(first, second)
+        assert a[-1]["type"] in ("cancelled", "superseded") and "ECHO" not in _text(a)
+        assert _text(b) == "ECHO: after stop" and b[-1]["type"] != "cancelled"
+
+    asyncio.run(go())
+
+
 def test_interrupt_sends_escape(sandbox) -> None:
     engine = _claude(sandbox)
     sess = _session(sandbox)
@@ -526,3 +599,59 @@ def test_router_watcher_syncs_terminal_turn(sandbox, monkeypatch, watchdog) -> N
         assert stopped == {"ok": True, "stopped": True}
         # deleting a thread never stops its session
         assert c.delete(f"/api/chat/threads/{thread['id']}").status_code == 200
+
+
+def test_router_mid_turn_sends_reach_the_tui_queue(sandbox, monkeypatch, watchdog) -> None:
+    """Through the WebSocket: sends during a turn are accepted, queued in the TUI, and a message
+    the harness answered together with a later one loses its empty reply bubble."""
+    from fastapi.testclient import TestClient
+
+    import app.engines as engines_mod
+    from app.main import app
+
+    engine = _claude(sandbox)
+    monkeypatch.setitem(engines_mod._instances, "claude", engine)
+    with TestClient(app) as c:
+        thread = c.post(
+            "/api/chat/threads",
+            json={"harness_id": "claude", "workspace_path": str(sandbox["work"]), "engine": "live"},
+        ).json()["thread"]
+        sandbox["threads"].append(thread["id"])
+        with c.websocket_connect(f"/ws/chat/{thread['id']}") as ws:
+            assert ws.receive_json()["type"] == "sync"
+            ws.send_json({"type": "send", "prompt": "first SLOW"})
+            ids: list[str] = []
+            texts: dict[str, str] = {}
+            completed: dict[str, dict[str, Any]] = {}
+            removed: list[str] = []
+            sent_more = False
+            for _ in range(2000):
+                evt = ws.receive_json()
+                if evt["type"] == "turn_started":
+                    ids.append(evt["assistant_message"]["id"])
+                elif evt["type"] == "pane_preview" and not sent_more:
+                    sent_more = True  # the first turn is visibly running: type two more
+                    ws.send_json({"type": "send", "prompt": "b MERGE"})
+                    ws.send_json({"type": "send", "prompt": "c MERGE"})
+                elif evt["type"] == "text_delta":
+                    texts[evt["message_id"]] = texts.get(evt["message_id"], "") + evt["text"]
+                elif evt["type"] == "message_removed":
+                    removed.append(evt["message_id"])
+                elif evt["type"] == "turn_completed":
+                    completed[evt["message_id"]] = evt
+                    if len(completed) == 3:
+                        break
+            assert len(ids) == 3, ids
+            first, second, third = ids
+            assert texts.get(first) == "ECHO: first SLOW"
+            assert removed == [second] and second not in texts
+            assert texts.get(third) == "ECHO: b MERGE | c MERGE"
+            assert completed[third]["thread"]["status"] == "idle"
+        msgs = c.get(f"/api/chat/threads/{thread['id']}").json()["thread"]["messages"]
+        assert [(m["role"], m["content"]) for m in msgs] == [
+            ("user", "first SLOW"),
+            ("assistant", "ECHO: first SLOW"),
+            ("user", "b MERGE"),
+            ("user", "c MERGE"),
+            ("assistant", "ECHO: b MERGE | c MERGE"),
+        ]

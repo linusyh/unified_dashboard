@@ -39,7 +39,7 @@ import subprocess
 import time
 import uuid
 from abc import abstractmethod
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -451,19 +451,33 @@ def prompt_matches(prompt: str, text: str) -> bool:
 
 
 class TurnTracker:
-    """Turns new transcript records into the engine event contract for one dashboard turn."""
+    """Turns new transcript records into the engine event contract for one dashboard turn.
+
+    Several dashboard turns can be in flight on one session: messages sent while the agent is
+    busy are queued by the TUI itself. A turn's reply ends where a *later* dashboard message
+    lands in the transcript (`superseded`); what follows belongs to that message's turn.
+    """
 
     def __init__(self, prompt: str, queued: bool) -> None:
         self.prompt = prompt
         self.queued = queued
         self.landed = False
         self.ended = False
+        self.superseded = False
         self.interrupted_marker = False
         self.input_tokens = 0
         self.output_tokens = 0
+        # Prompts of dashboard turns submitted after this one (set by the engine).
+        self.later_prompts: Callable[[], list[str]] = lambda: []
 
     @abstractmethod
     def feed(self, rec: dict[str, Any]) -> list[dict[str, Any]]: ...
+
+    def check_superseded(self, text: str) -> bool:
+        """A user prompt record after ours landed: is it a later dashboard turn's message?"""
+        if self.landed and not self.superseded and any(prompt_matches(p, text) for p in self.later_prompts()):
+            self.superseded = self.ended = True
+        return self.superseded
 
     def usage_event(self) -> dict[str, Any] | None:
         if not (self.input_tokens or self.output_tokens):
@@ -488,6 +502,15 @@ class Host:
     pid: int | None = None  # the TUI process
     provider_session_id: str | None = None
     started_at: float = field(default_factory=time.monotonic)
+
+
+@dataclass
+class Submission:
+    """One dashboard turn on a hosted session (several can be queued in the TUI at once)."""
+
+    seq: int
+    prompt: str
+    interrupted: bool = False
 
 
 @dataclass
@@ -532,8 +555,11 @@ class TmuxHostedEngine(SessionEngine):
     def __init__(self) -> None:
         self._hosts: dict[str, Host] = {}
         self._known_session_ids: dict[str, str] = {}  # thread_id -> tmux "$N"
-        self._interrupts: dict[str, bool] = {}
+        # In-flight dashboard turns per thread, oldest first; Stop interrupts the oldest.
+        self._subs: dict[str, list[Submission]] = {}
+        self._sub_seq = 0
         self._locks: dict[str, asyncio.Lock] = {}
+        self._submit_locks: dict[str, asyncio.Lock] = {}
         self.extra_env: dict[str, str] = {}
 
     # ----- subclass hooks --------------------------------------------------------------
@@ -773,9 +799,31 @@ class TmuxHostedEngine(SessionEngine):
         return (str(path), st.st_size, st.st_mtime_ns)
 
     # ----- turns -----------------------------------------------------------------------
+    def _mark_interrupted(self, thread_id: str, everything: bool = False) -> None:
+        """Stop ends the *current* turn (the oldest in flight); queued ones still run, as in the TUI."""
+        subs = self._subs.get(thread_id) or []
+        for sub in subs if everything else subs[:1]:
+            sub.interrupted = True
+
     async def send_turn(self, session: EngineSession, prompt: str) -> AsyncIterator[dict[str, Any]]:  # type: ignore[override]
         tid = session.thread_id
-        self._interrupts[tid] = False
+        self._sub_seq += 1
+        sub = Submission(seq=self._sub_seq, prompt=prompt)
+        subs = self._subs.setdefault(tid, [])
+        subs.append(sub)
+        try:
+            async for evt in self._send_turn(session, prompt, sub):
+                yield evt
+        finally:
+            if sub in subs:
+                subs.remove(sub)
+            if not subs:
+                self._subs.pop(tid, None)
+
+    async def _send_turn(  # noqa: C901
+        self, session: EngineSession, prompt: str, sub: Submission
+    ) -> AsyncIterator[dict[str, Any]]:
+        tid = session.thread_id
         try:
             async with self._lock(tid):
                 host = await self._locate(session)
@@ -788,50 +836,54 @@ class TmuxHostedEngine(SessionEngine):
             session.provider_session_id = host.provider_session_id
             yield {"type": "session_bound", "provider_session_id": host.provider_session_id}
 
-        # 1. wait until the TUI can take input (a dialog -> tell the web, wait for the user)
-        awaiting = ""
-        deadline = time.monotonic() + self.ready_timeout
-        while True:
-            st = await self._status(host)
-            if st.state == "stopped":
-                yield {"type": "error", "message": f"The {self.harness_id} session exited before the message was sent."}
-                return
-            if st.can_paste:
-                break
-            if st.draft:
-                yield {
-                    "type": "error",
-                    "message": "Your terminal has an unsent draft in the agent's input box "
-                    f"({st.draft[:80]!r}). Send or clear it in the terminal, then try again.",
-                }
-                return
-            if st.state == "waiting" and st.summary != awaiting:
-                awaiting = st.summary
-                yield {"type": "awaiting_terminal", "active": True, "summary": st.summary}
-            if self._interrupts.get(tid):
-                yield {"type": "cancelled"}
-                return
-            if time.monotonic() > deadline:
-                yield {"type": "error", "message": "The agent's terminal never became ready for input."}
-                return
-            await asyncio.sleep(self.poll_interval)
-        if awaiting:
-            yield {"type": "awaiting_terminal", "active": False, "summary": ""}
+        async with self._submit_locks.setdefault(tid, asyncio.Lock()):
+            # 1. wait until the TUI can take input (a dialog -> tell the web, wait for the user)
+            awaiting = ""
+            deadline = time.monotonic() + self.ready_timeout
+            while True:
+                st = await self._status(host)
+                if st.state == "stopped":
+                    yield {"type": "error", "message": f"The {self.harness_id} session exited before the message was sent."}
+                    return
+                if st.can_paste:
+                    break
+                if st.draft:
+                    yield {
+                        "type": "error",
+                        "message": "Your terminal has an unsent draft in the agent's input box "
+                        f"({st.draft[:80]!r}). Send or clear it in the terminal, then try again.",
+                    }
+                    return
+                if st.state == "waiting" and st.summary != awaiting:
+                    awaiting = st.summary
+                    yield {"type": "awaiting_terminal", "active": True, "summary": st.summary}
+                if sub.interrupted:
+                    yield {"type": "cancelled"}
+                    return
+                if time.monotonic() > deadline:
+                    yield {"type": "error", "message": "The agent's terminal never became ready for input."}
+                    return
+                await asyncio.sleep(self.poll_interval)
+            if awaiting:
+                yield {"type": "awaiting_terminal", "active": False, "summary": ""}
 
-        # 2. submit
-        queued = st.state == "busy"
-        sid = host.provider_session_id or session.provider_session_id
-        tail = self.open_tail(sid)
-        try:
-            await self._submit(host, prompt)
-        except HostError as exc:
-            yield {"type": "error", "message": str(exc)}
-            return
-        if queued:
-            yield {"type": "queued", "message": "The agent is busy; your message is queued in its terminal."}
+            # 2. submit (queued by the TUI if it is busy, or behind our own earlier turns)
+            earlier = [o for o in self._subs.get(tid, []) if o.seq < sub.seq]
+            queued = st.state == "busy" or bool(earlier)
+            sid = host.provider_session_id or session.provider_session_id
+            tail = self.open_tail(sid)
+            try:
+                await self._submit(host, prompt)
+            except HostError as exc:
+                yield {"type": "error", "message": str(exc)}
+                return
+            if queued:
+                yield {"type": "queued", "message": "The agent is busy; your message is queued in its terminal."}
 
         # 3. follow the transcript until the TUI is idle again and the turn has landed
         tracker = self.make_tracker(prompt, queued)
+        tracker.later_prompts = lambda: [o.prompt for o in self._subs.get(tid, []) if o.seq > sub.seq]
+        was_landed = False
         idle_since: float | None = None
         land_idle = 0.0
         last_preview = 0.0
@@ -849,13 +901,24 @@ class TmuxHostedEngine(SessionEngine):
             for rec in tail.read_new():
                 for evt in tracker.feed(rec):
                     yield evt
+            if tracker.landed and not was_landed:
+                was_landed = True
+                if queued:
+                    yield {"type": "dequeued"}  # the TUI picked the queued message up
+            if tracker.superseded:
+                # A later dashboard message landed: the rest of the output answers that one.
+                usage = tracker.usage_event()
+                if usage:
+                    yield usage
+                yield {"type": "superseded"}
+                return
             st = await self._status(host)
             now = time.monotonic()
             if st.state == "stopped":
                 for rec in tail.read_new():
                     for evt in tracker.feed(rec):
                         yield evt
-                if self._interrupts.get(tid):
+                if sub.interrupted:
                     yield {"type": "cancelled"}
                 else:
                     yield {"type": "error", "message": f"The {self.harness_id} session exited during the turn."}
@@ -867,7 +930,7 @@ class TmuxHostedEngine(SessionEngine):
             elif awaiting:
                 awaiting = ""
                 yield {"type": "awaiting_terminal", "active": False, "summary": ""}
-            if st.state == "busy" and st.preview and now - last_preview >= self.preview_interval:
+            if st.state == "busy" and tracker.landed and st.preview and now - last_preview >= self.preview_interval:
                 if st.preview != last_preview_text:
                     last_preview_text = st.preview
                     yield {"type": "pane_preview", "text": st.preview}
@@ -879,7 +942,7 @@ class TmuxHostedEngine(SessionEngine):
             if not tracker.landed:
                 land_idle = land_idle + self.poll_interval if st.state == "idle" else 0.0
                 if land_idle > self.land_timeout:
-                    if self._interrupts.get(tid):
+                    if sub.interrupted:
                         yield {"type": "cancelled"}
                         return
                     yield {"type": "error", "message": "The message never reached the agent's transcript."}
@@ -894,7 +957,7 @@ class TmuxHostedEngine(SessionEngine):
                 usage = tracker.usage_event()
                 if usage:
                     yield usage
-                if self._interrupts.get(tid) or tracker.interrupted_marker:
+                if sub.interrupted or tracker.interrupted_marker:
                     yield {"type": "cancelled"}
                 return
             await asyncio.sleep(self.poll_interval)
@@ -924,7 +987,7 @@ class TmuxHostedEngine(SessionEngine):
         await send_keys(host.pane_id, *self.submit_keys(ansi, box))
 
     async def interrupt(self, session: EngineSession) -> None:
-        self._interrupts[session.thread_id] = True
+        self._mark_interrupted(session.thread_id)
         try:
             host = await self._locate(session)
         except HostError:
@@ -942,7 +1005,7 @@ class TmuxHostedEngine(SessionEngine):
         host = await self._locate(session)
         if host is None or host.pid is None:
             return False
-        self._interrupts[session.thread_id] = True
+        self._mark_interrupted(session.thread_id, everything=True)
         pid = host.pid
         for sig, wait_s in ((signal.SIGTERM, self.stop_timeout), (signal.SIGKILL, 2.0)):
             try:

@@ -27,6 +27,9 @@ router and frontend need no translation layer:
     {"type": "usage", "cost_usd": float, "input_tokens": int, "output_tokens": int}
     {"type": "error", "message": str}
     {"type": "cancelled"}
+    {"type": "queued", "message": str}      # hosted TUIs: the harness queued it behind a running turn
+    {"type": "dequeued"}                    # ... and has now picked it up
+    {"type": "superseded"}                  # a later queued message landed; output from here is its reply
 
 The iterator MUST return promptly when the harness reports the turn complete (its own
 completion event), regardless of whether any process or pipe is still open.

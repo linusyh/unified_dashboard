@@ -216,6 +216,8 @@ export interface ChatMessage {
   status: 'streaming' | 'complete' | 'error' | 'cancelled'
   error: string | null
   created_at: number
+  /** Sent while another turn was running; waiting for the harness to pick it up. */
+  queued?: boolean
 }
 
 export type PermissionMode = 'auto' | 'acceptEdits' | 'plan' | 'bypass'
