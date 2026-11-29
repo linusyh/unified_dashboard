@@ -40,6 +40,10 @@ All notable changes to the Agent Ops Dashboard. The format follows
   - Docker: Containers, Images, Volumes (`/docker/images`, …)
 - Shared Brain > Context & MCP: the Local MCP Server panel spans the full width under the
   thread index.
+- **A narrow chat pane uses the phone layout.** Header actions go under the hamburger and
+  the composer's model / effort / permission options fold away whenever the thread pane
+  itself is narrower than 40rem (split panes, the thread list beside a small window), not
+  only on phone-sized screens.
 
 ## [0.3.7] - 2026-11-29
 

@@ -1,6 +1,13 @@
 @import "tailwindcss";
 @import "@xterm/xterm/css/xterm.css";
 
+/* Container sizes for the chat thread pane: @chat: / @max-chat: compact the layout when the
+   pane (not the screen) is narrow, so split panes get the phone layout too. */
+@theme {
+  --container-chat: 40rem;
+  --container-chatwide: 48rem;
+}
+
 /* Neutral near-black dark theme (default) — removes blue slate cast */
 :root,
 :root[data-theme="dark"] {

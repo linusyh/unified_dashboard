@@ -125,8 +125,8 @@ function viewSwitchClass(on: boolean): string {
 }
 
 // Chat header actions share one look so none reads as dimmed or disabled by accident.
-const HEADER_BTN_BASE = `inline-flex min-h-11 items-center gap-2 rounded-lg border px-2.5 py-1.5 text-sm font-medium transition-colors max-sm:w-full max-sm:justify-start max-sm:border-transparent sm:min-h-0 sm:gap-1.5 sm:text-xs ${FOCUS_RING}`
-const HEADER_BTN = `${HEADER_BTN_BASE} hover:bg-slate-800 border-slate-800 text-slate-300 hover:text-slate-100 disabled:opacity-60 disabled:cursor-not-allowed sm:bg-slate-900`
+const HEADER_BTN_BASE = `inline-flex min-h-11 items-center gap-2 rounded-lg border px-2.5 py-1.5 text-sm font-medium transition-colors @max-chat:w-full @max-chat:justify-start @max-chat:border-transparent @chat:min-h-0 @chat:gap-1.5 @chat:text-xs ${FOCUS_RING}`
+const HEADER_BTN = `${HEADER_BTN_BASE} hover:bg-slate-800 border-slate-800 text-slate-300 hover:text-slate-100 disabled:opacity-60 disabled:cursor-not-allowed @chat:bg-slate-900`
 
 /** The assistant message a sync snapshot's pending permissions belong to (the streaming one). */
 function pendingPermissionTarget(msgs: ChatMessage[]): string | null {
@@ -1587,7 +1587,8 @@ const ChatPanel = memo(function ChatPanel({
     (thread?.effort ? 1 : 0) +
     (thread && (thread.permission_mode || 'auto') !== 'auto' ? 1 : 0)
 
-  // Header details and actions: inline from sm up; behind the hamburger on phones.
+  // Header details and actions: inline when the thread pane is at least 40rem wide; behind the
+  // hamburger when it is narrower (phones, narrow split panes). @chat: is a container query on the pane.
   const headerDetails = thread ? (
     <>
       <span className="inline-flex min-w-0 max-w-[260px] items-center gap-1">
@@ -1623,7 +1624,7 @@ const ChatPanel = memo(function ChatPanel({
 
   const headerActions = thread ? (
     <>
-      <button onClick={() => startHeaderRename(thread.title)} className={`${HEADER_BTN} sm:hidden`}>
+      <button onClick={() => startHeaderRename(thread.title)} className={`${HEADER_BTN} @chat:hidden`}>
         <Pencil className="h-3.5 w-3.5" />
         Rename
       </button>
@@ -1657,7 +1658,7 @@ const ChatPanel = memo(function ChatPanel({
         ) : (
           <Archive className="h-3.5 w-3.5 text-slate-400" />
         )}
-        <span className="sm:max-md:hidden">{thread.archived ? 'Unarchive' : 'Archive'}</span>
+        <span className="@chat:@max-chatwide:hidden">{thread.archived ? 'Unarchive' : 'Archive'}</span>
       </button>
       <button
         disabled={syncing}
@@ -1666,12 +1667,12 @@ const ChatPanel = memo(function ChatPanel({
         title="Sync messages from harness native transcript (includes turns sent in CLI terminal)"
       >
         <RefreshCw className={`h-3.5 w-3.5 ${syncing ? 'animate-spin text-cyan-400' : 'text-slate-400'}`} />
-        <span className="sm:max-md:hidden">Sync</span>
+        <span className="@chat:@max-chatwide:hidden">Sync</span>
       </button>
       <div
         role="group"
         aria-label="Thread view"
-        className="inline-flex shrink-0 items-center rounded-lg border border-slate-700 bg-slate-900 p-0.5 max-sm:w-full"
+        className="inline-flex shrink-0 items-center rounded-lg border border-slate-700 bg-slate-900 p-0.5 @max-chat:w-full"
       >
         <button
           type="button"
@@ -1749,12 +1750,12 @@ const ChatPanel = memo(function ChatPanel({
 
       {mode !== 'list' && (
       <div
-        className={`${mode === 'pane' || !showMobileList ? 'flex' : 'hidden'} lg:flex flex-1 flex-col min-w-0 bg-slate-950/60 relative`}
+        className={`${mode === 'pane' || !showMobileList ? 'flex' : 'hidden'} lg:flex flex-1 flex-col min-w-0 bg-slate-950/60 relative @container`}
       >
         {/* Header */}
         <div className="border-b border-slate-800/80 bg-slate-900/70">
-        <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 px-2 py-2 sm:px-4 sm:py-3">
-          <div className="flex items-center gap-2 sm:gap-2.5 min-w-0 flex-1 basis-56">
+        <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 px-2 py-2 @chat:px-4 @chat:py-3">
+          <div className="flex items-center gap-2 @chat:gap-2.5 min-w-0 flex-1 basis-56">
             <button
               onClick={onShowThreadList}
               className={`lg:hidden min-h-11 min-w-11 shrink-0 inline-flex items-center justify-center gap-1 rounded-lg border border-slate-800 bg-slate-900 hover:bg-slate-800 px-2 py-1.5 text-xs text-slate-300 hover:text-slate-100 transition-colors ${FOCUS_RING}`}
@@ -1762,7 +1763,7 @@ const ChatPanel = memo(function ChatPanel({
               title="Back to thread list"
             >
               <ArrowLeft className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Threads</span>
+              <span className="hidden @chat:inline">Threads</span>
             </button>
             {thread ? (
               <div className="min-w-0">
@@ -1817,7 +1818,7 @@ const ChatPanel = memo(function ChatPanel({
                           }}
                           aria-expanded={mobileInfoOpen}
                           aria-controls={`${uid}-chat-mobile-thread-info`}
-                          className={`flex min-h-11 w-full items-center gap-1 rounded text-left sm:hidden ${FOCUS_RING}`}
+                          className={`flex min-h-11 w-full items-center gap-1 rounded text-left @chat:hidden ${FOCUS_RING}`}
                         >
                           <span className="truncate">{thread.title}</span>
                           <ChevronDown className={`size-3 shrink-0 text-slate-400 ${mobileInfoOpen ? 'rotate-180' : ''}`} />
@@ -1825,7 +1826,7 @@ const ChatPanel = memo(function ChatPanel({
                         <span
                           onDoubleClick={() => startHeaderRename(thread.title)}
                           title="Double-click or click pencil to rename"
-                          className="hidden cursor-text sm:inline"
+                          className="hidden cursor-text @chat:inline"
                         >
                           {thread.title}
                         </span>
@@ -1833,7 +1834,7 @@ const ChatPanel = memo(function ChatPanel({
                       <button
                         onClick={() => startHeaderRename(thread.title)}
                         title="Rename thread"
-                        className="hidden rounded p-1 text-slate-500 hover:bg-slate-800 hover:text-cyan-300 transition-colors shrink-0 sm:block"
+                        className="hidden rounded p-1 text-slate-500 hover:bg-slate-800 hover:text-cyan-300 transition-colors shrink-0 @chat:block"
                       >
                         <Pencil className="h-3 w-3" />
                       </button>
@@ -1845,7 +1846,7 @@ const ChatPanel = memo(function ChatPanel({
                     </div>
                   )}
                 </div>
-                <div className="mt-0.5 hidden sm:flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-slate-400 font-mono">
+                <div className="mt-0.5 hidden @chat:flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-slate-400 font-mono">
                   {headerDetails}
                 </div>
               </div>
@@ -1855,13 +1856,13 @@ const ChatPanel = memo(function ChatPanel({
           </div>
 
           {thread && (
-            <div ref={mobileActionsRef} className="relative ml-auto min-w-0 max-w-full sm:static">
+            <div ref={mobileActionsRef} className="relative ml-auto min-w-0 max-w-full @chat:static">
               <button
                 onClick={() => {
                   setMobileInfoOpen(false)
                   setMobileActionsOpen((open) => !open)
                 }}
-                className={`grid size-11 place-items-center rounded-lg border border-slate-800 bg-slate-900 text-slate-300 hover:bg-slate-800 sm:hidden ${FOCUS_RING}`}
+                className={`grid size-11 place-items-center rounded-lg border border-slate-800 bg-slate-900 text-slate-300 hover:bg-slate-800 @chat:hidden ${FOCUS_RING}`}
                 aria-label={mobileActionsOpen ? 'Hide thread actions' : 'Show thread actions'}
                 aria-expanded={mobileActionsOpen}
                 aria-controls={`${uid}-chat-mobile-header-panel`}
@@ -1870,30 +1871,30 @@ const ChatPanel = memo(function ChatPanel({
               </button>
               <div
                 id={`${uid}-chat-mobile-header-panel`}
-                className={`${mobileActionsOpen ? 'flex' : 'hidden'} max-sm:absolute max-sm:right-0 max-sm:top-full max-sm:z-30 max-sm:mt-1 max-sm:w-56 max-sm:max-h-[calc(var(--dashboard-height,100dvh)-7rem)] max-sm:max-w-[calc(100vw-1rem)] max-sm:flex-col max-sm:gap-2 max-sm:overflow-y-auto max-sm:rounded-xl max-sm:border max-sm:border-slate-700 max-sm:bg-slate-950 max-sm:p-2 max-sm:shadow-xl sm:flex`}
+                className={`${mobileActionsOpen ? 'flex' : 'hidden'} @max-chat:absolute @max-chat:right-0 @max-chat:top-full @max-chat:z-30 @max-chat:mt-1 @max-chat:w-56 @max-chat:max-h-[calc(var(--dashboard-height,100dvh)-7rem)] @max-chat:max-w-[calc(100vw-1rem)] @max-chat:flex-col @max-chat:gap-2 @max-chat:overflow-y-auto @max-chat:rounded-xl @max-chat:border @max-chat:border-slate-700 @max-chat:bg-slate-950 @max-chat:p-2 @max-chat:shadow-xl @chat:flex`}
               >
-                <div className="flex flex-col gap-1 sm:flex-row sm:flex-wrap sm:items-center sm:gap-1.5 max-sm:[&_[role=radiogroup]]:w-full max-sm:[&_[role=radio]]:min-h-10 max-sm:[&_[role=radio]]:flex-1 max-sm:[&_[role=radio]]:justify-center max-sm:[&_[role=radio]]:text-sm">
+                <div className="flex flex-col gap-1 @chat:flex-row @chat:flex-wrap @chat:items-center @chat:gap-1.5 @max-chat:[&_[role=radiogroup]]:w-full @max-chat:[&_[role=radio]]:min-h-10 @max-chat:[&_[role=radio]]:flex-1 @max-chat:[&_[role=radio]]:justify-center @max-chat:[&_[role=radio]]:text-sm">
                   {headerActions}
                 </div>
                 {terminalBlocked && (
-                  <p className="px-1 text-[11px] text-amber-300/90 sm:hidden">
+                  <p className="px-1 text-[11px] text-amber-300/90 @chat:hidden">
                     Wait for this turn to finish or press Stop to switch to the terminal.
                   </p>
                 )}
                 {running && terminalMidTurnOk && (
-                  <p className="px-1 text-[11px] text-emerald-300/90 sm:hidden">
+                  <p className="px-1 text-[11px] text-emerald-300/90 @chat:hidden">
                     The terminal shares this running session.
                   </p>
                 )}
               </div>
             </div>
           )}
-          {paneControls && <div className="ml-auto shrink-0 sm:ml-0">{paneControls}</div>}
+          {paneControls && <div className="ml-auto shrink-0 @chat:ml-0">{paneControls}</div>}
         </div>
         {thread && (
           <div
             id={`${uid}-chat-mobile-thread-info`}
-            className={`${mobileInfoOpen ? 'flex' : 'hidden'} flex-wrap items-center gap-x-3 gap-y-1 border-t border-slate-800/80 px-3 py-2 font-mono text-[11px] text-slate-400 sm:hidden`}
+            className={`${mobileInfoOpen ? 'flex' : 'hidden'} flex-wrap items-center gap-x-3 gap-y-1 border-t border-slate-800/80 px-3 py-2 font-mono text-[11px] text-slate-400 @chat:hidden`}
           >
             {headerDetails}
           </div>
@@ -1902,14 +1903,14 @@ const ChatPanel = memo(function ChatPanel({
           <div
             id={`${uid}-drop-terminal-hint`}
             role="status"
-            className="hidden items-center justify-end gap-1.5 px-4 pb-2 text-[11px] text-amber-300/90 sm:-mt-1 sm:flex"
+            className="hidden items-center justify-end gap-1.5 px-4 pb-2 text-[11px] text-amber-300/90 @chat:-mt-1 @chat:flex"
           >
             <Hourglass className="h-3 w-3 shrink-0" />
             <span>Terminal: wait for this turn to finish (or press Stop).</span>
           </div>
         )}
         {thread && running && terminalMidTurnOk && (
-          <div className="hidden items-center justify-end gap-1.5 px-4 pb-2 text-[11px] text-emerald-300/90 sm:-mt-1 sm:flex">
+          <div className="hidden items-center justify-end gap-1.5 px-4 pb-2 text-[11px] text-emerald-300/90 @chat:-mt-1 @chat:flex">
             <Terminal className="h-3 w-3 shrink-0" />
             <span>The terminal shares this live session: switch any time.</span>
           </div>
@@ -1992,7 +1993,7 @@ const ChatPanel = memo(function ChatPanel({
           tabIndex={0}
           className="h-full overflow-y-auto overscroll-contain focus-visible:outline-cyan-500"
         >
-          <div ref={transcriptContentRef} className="flex min-h-full flex-col space-y-4 p-2.5 sm:p-4">
+          <div ref={transcriptContentRef} className="flex min-h-full flex-col space-y-4 p-2.5 @chat:p-4">
           {!thread ? (
             <div className="flex flex-1 flex-col items-center justify-center text-center gap-3 p-6">
               {mode === 'pane' ? (
@@ -2281,7 +2282,7 @@ const ChatPanel = memo(function ChatPanel({
             }}
             // Fades instead of vanishing; visibility flips only after the fade-out, so the buttons
             // stay tappable while fading and are unfocusable once gone.
-            className={`absolute top-1/2 left-1/2 z-10 grid -translate-1/2 grid-cols-2 gap-1 rounded-xl border border-slate-700/35 bg-slate-950/45 p-0.5 shadow-sm transition-[opacity,visibility] motion-reduce:transition-none sm:inset-auto sm:right-3 sm:bottom-2 sm:translate-0 sm:border-slate-700 sm:bg-slate-950 sm:shadow-lg ${
+            className={`absolute top-1/2 left-1/2 z-10 grid -translate-1/2 grid-cols-2 gap-1 rounded-xl border border-slate-700/35 bg-slate-950/45 p-0.5 shadow-sm transition-[opacity,visibility] motion-reduce:transition-none @chat:inset-auto @chat:right-3 @chat:bottom-2 @chat:translate-0 @chat:border-slate-700 @chat:bg-slate-950 @chat:shadow-lg ${
               showTranscriptJumps ? 'visible opacity-100 duration-150' : 'invisible opacity-0 duration-500'
             }`}
           >
@@ -2291,7 +2292,7 @@ const ChatPanel = memo(function ChatPanel({
               title="Jump to top"
               onClick={() => jumpTranscript('top', true)}
               disabled={!transcriptPosition.hasEarlier}
-              className={`grid size-11 place-items-center rounded-lg text-slate-100 enabled:hover:bg-slate-800/35 disabled:opacity-35 sm:text-slate-300 sm:enabled:hover:bg-slate-800 ${FOCUS_RING}`}
+              className={`grid size-11 place-items-center rounded-lg text-slate-100 enabled:hover:bg-slate-800/35 disabled:opacity-35 @chat:text-slate-300 @chat:enabled:hover:bg-slate-800 ${FOCUS_RING}`}
             >
               <ArrowUpToLine className="size-5" />
             </button>
@@ -2301,7 +2302,7 @@ const ChatPanel = memo(function ChatPanel({
               title="Previous message from you"
               onClick={() => jumpMyMessage('prev')}
               disabled={!transcriptPosition.hasPrevMine}
-              className={`grid size-11 place-items-center rounded-lg text-slate-100 enabled:hover:bg-slate-800/35 disabled:opacity-35 sm:text-slate-300 sm:enabled:hover:bg-slate-800 ${FOCUS_RING}`}
+              className={`grid size-11 place-items-center rounded-lg text-slate-100 enabled:hover:bg-slate-800/35 disabled:opacity-35 @chat:text-slate-300 @chat:enabled:hover:bg-slate-800 ${FOCUS_RING}`}
             >
               <ChevronUp className="size-5" />
             </button>
@@ -2311,7 +2312,7 @@ const ChatPanel = memo(function ChatPanel({
               title="Jump to bottom"
               onClick={() => jumpTranscript('bottom', true)}
               disabled={!transcriptPosition.hasLater}
-              className={`grid size-11 place-items-center rounded-lg text-slate-100 enabled:hover:bg-slate-800/35 disabled:opacity-35 sm:text-slate-300 sm:enabled:hover:bg-slate-800 ${FOCUS_RING}`}
+              className={`grid size-11 place-items-center rounded-lg text-slate-100 enabled:hover:bg-slate-800/35 disabled:opacity-35 @chat:text-slate-300 @chat:enabled:hover:bg-slate-800 ${FOCUS_RING}`}
             >
               <ArrowDownToLine className="size-5" />
             </button>
@@ -2321,7 +2322,7 @@ const ChatPanel = memo(function ChatPanel({
               title="Next message from you (the end after your last one)"
               onClick={() => jumpMyMessage('next')}
               disabled={!transcriptPosition.hasNextMine}
-              className={`grid size-11 place-items-center rounded-lg text-slate-100 enabled:hover:bg-slate-800/35 disabled:opacity-35 sm:text-slate-300 sm:enabled:hover:bg-slate-800 ${FOCUS_RING}`}
+              className={`grid size-11 place-items-center rounded-lg text-slate-100 enabled:hover:bg-slate-800/35 disabled:opacity-35 @chat:text-slate-300 @chat:enabled:hover:bg-slate-800 ${FOCUS_RING}`}
             >
               <ChevronDown className="size-5" />
             </button>
@@ -2331,12 +2332,12 @@ const ChatPanel = memo(function ChatPanel({
 
         {/* Composer */}
         {thread && (
-          <div className="shrink-0 p-2 sm:p-3 border-t border-slate-800/80 bg-slate-900/70 space-y-2">
+          <div className="shrink-0 p-2 @chat:p-3 border-t border-slate-800/80 bg-slate-900/70 space-y-2">
             {/* Composer toolbar: attached context chips + Model / Effort / Permission selectors.
                 On phones it folds behind the single options button next to the input. */}
             <div
               id={`${uid}-chat-composer-options`}
-              className={`${composerOptionsOpen ? 'flex' : 'hidden'} sm:flex flex-wrap items-center justify-between gap-2 relative`}
+              className={`${composerOptionsOpen ? 'flex' : 'hidden'} @chat:flex flex-wrap items-center justify-between gap-2 relative`}
             >
               <div className="flex flex-wrap items-center gap-1.5">
                 {pastedRefCount > 0 && (
@@ -2537,14 +2538,14 @@ const ChatPanel = memo(function ChatPanel({
                     ))}
                     </div>
                   )}
-                  <div className="hidden px-2 pt-1 text-[10px] text-slate-500 sm:block">
+                  <div className="hidden px-2 pt-1 text-[10px] text-slate-500 @chat:block">
                     ↑↓ to choose · Enter or Tab to attach · Esc to close
                   </div>
                 </div>
               )}
               <button
                 onClick={() => setComposerOptionsOpen((v) => !v)}
-                className={`sm:hidden relative inline-flex h-[44px] w-11 shrink-0 items-center justify-center rounded-xl border ${
+                className={`@chat:hidden relative inline-flex h-[44px] w-11 shrink-0 items-center justify-center rounded-xl border ${
                   composerOptionsOpen
                     ? 'border-cyan-500/60 bg-cyan-500/15 text-cyan-200'
                     : 'border-slate-800 bg-slate-950 text-slate-300'
