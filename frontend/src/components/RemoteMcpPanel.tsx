@@ -34,9 +34,93 @@ function CopyBlock({ label, text }: { label: string; text: string }) {
           {copied ? 'Copied' : 'Copy'}
         </button>
       </div>
-      <pre className="overflow-x-auto whitespace-pre rounded-md border border-slate-800 bg-slate-950 px-2.5 py-2 font-mono text-[11px] text-slate-200">
+      <pre className="whitespace-pre-wrap break-all rounded-md border border-slate-800 bg-slate-950 px-2.5 py-2 font-mono text-[11px] text-slate-200">
         {text}
       </pre>
+    </div>
+  )
+}
+
+const CLIENTS = [
+  { id: 'claude', label: 'Claude Code' },
+  { id: 'codex', label: 'Codex' },
+  { id: 'agy', label: 'Antigravity' },
+  { id: 'other', label: 'Other' },
+] as const
+type ClientId = (typeof CLIENTS)[number]['id']
+
+/** Step-by-step setup for the machine where the remote agent runs. */
+function ConnectGuide({ url, token }: { url: string; token: string | null }) {
+  const [client, setClient] = useState<ClientId>('claude')
+  const t = token ?? '<YOUR_TOKEN>'
+  const step = 'text-xs leading-relaxed text-slate-300'
+  return (
+    <div id="mcp-connect-guide" className="space-y-2.5 rounded-lg border border-slate-800 bg-slate-950/40 p-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Connect an agent</span>
+        <div role="tablist" aria-label="Agent CLI" className="inline-flex rounded-md border border-slate-800 bg-slate-950 p-0.5">
+          {CLIENTS.map((c) => (
+            <button
+              key={c.id}
+              role="tab"
+              type="button"
+              aria-selected={client === c.id}
+              onClick={() => setClient(c.id)}
+              className={`rounded px-2 py-0.5 text-[11px] font-medium ${client === c.id ? 'bg-cyan-500/20 text-cyan-100' : 'text-slate-400 hover:text-slate-200'}`}
+            >
+              {c.label}
+            </button>
+          ))}
+        </div>
+      </div>
+      <ol className="list-decimal space-y-2.5 pl-4 marker:text-slate-500">
+        <li className={step}>
+          {token ? 'Use the token you just created (already filled in below).' : 'Create a token above, then replace <YOUR_TOKEN> below with it.'}{' '}
+          The other machine must be signed in to your tailnet.
+        </li>
+        {client === 'claude' && (
+          <li className={step}>
+            On that machine, run (user scope makes it available in every project):
+            <CopyBlock label="Terminal" text={`claude mcp add --scope user --transport http shared-brain ${url} --header "Authorization: Bearer ${t}"`} />
+          </li>
+        )}
+        {client === 'codex' && (
+          <>
+            <li className={step}>
+              Codex reads the token from an environment variable. Add it to that machine's shell profile (for
+              example <code className="text-cyan-300">~/.zshrc</code>), then open a new terminal:
+              <CopyBlock label="Shell profile" text={`export SHARED_BRAIN_TOKEN="${t}"`} />
+            </li>
+            <li className={step}>
+              Register the server:
+              <CopyBlock label="Terminal" text={`codex mcp add shared-brain --url ${url} --bearer-token-env-var SHARED_BRAIN_TOKEN`} />
+            </li>
+          </>
+        )}
+        {client === 'agy' && (
+          <li className={step}>
+            On that machine, run (flags go before the name):
+            <CopyBlock label="Terminal" text={`agy mcp add --header "Authorization: Bearer ${t}" shared-brain ${url}`} />
+          </li>
+        )}
+        {client === 'other' && (
+          <li className={step}>
+            Any MCP client with Streamable HTTP support: point it at the URL with a bearer token, for example
+            <CopyBlock
+              label="JSON config"
+              text={JSON.stringify(
+                { mcpServers: { 'shared-brain': { type: 'http', url, headers: { Authorization: `Bearer ${t}` } } } },
+                null,
+                2,
+              )}
+            />
+          </li>
+        )}
+        <li className={step}>
+          Start a new session of the agent and ask it to use shared-brain, e.g. "search shared-brain for the Hermes thread".
+          The token's "last used" time below updates when it connects.
+        </li>
+      </ol>
     </div>
   )
 }
@@ -49,7 +133,9 @@ export function RemoteMcpPanel() {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [fresh, setFresh] = useState<{ token: string; record: McpToken } | null>(null)
-  const url = `${window.location.origin}/mcp`
+  const [dnsName, setDnsName] = useState<string | null>(null)
+  // Always the tailnet address (what the other machine uses), even when this page is opened locally.
+  const url = dnsName ? `https://${dnsName.replace(/\.$/, '')}/mcp` : `${window.location.origin}/mcp`
 
   const load = () =>
     api
@@ -59,6 +145,10 @@ export function RemoteMcpPanel() {
 
   useEffect(() => {
     void load()
+    api
+      .tailscaleStatus()
+      .then((ts) => setDnsName(ts.dns_name ?? null))
+      .catch(() => {})
   }, [])
 
   const create = async () => {
@@ -89,7 +179,7 @@ export function RemoteMcpPanel() {
   }
 
   return (
-    <div id="remote-mcp-panel" className="xl:col-span-2 space-y-4 rounded-xl border border-slate-800/80 bg-slate-900/75 p-4">
+    <div id="remote-mcp-panel" className="space-y-4 rounded-xl border border-slate-800/80 bg-slate-900/75 p-4">
       <div className="flex items-center gap-2">
         <Globe className="h-4 w-4 text-cyan-400" />
         <h2 className="text-sm font-semibold text-slate-100">Remote access</h2>
@@ -149,30 +239,16 @@ export function RemoteMcpPanel() {
       {fresh && (
         <div id="mcp-new-token" className="space-y-2.5 rounded-lg border border-amber-500/30 bg-amber-500/5 p-3">
           <p className="text-xs text-amber-200">
-            Token <strong>{fresh.record.name}</strong> ({fresh.record.scope}). Copy it now: it isn't shown again.
+            Token <strong>{fresh.record.name}</strong> ({fresh.record.scope}). Copy it now: it isn't shown again. The setup steps below already include it.
           </p>
           <CopyBlock label="Token" text={fresh.token} />
-          <CopyBlock
-            label="Claude Code"
-            text={`claude mcp add --transport http shared-brain ${url} --header "Authorization: Bearer ${fresh.token}"`}
-          />
-          <CopyBlock
-            label="Codex (~/.codex/config.toml, then export SHARED_BRAIN_TOKEN)"
-            text={`[mcp_servers.shared-brain]\nurl = "${url}"\nbearer_token_env_var = "SHARED_BRAIN_TOKEN"`}
-          />
-          <CopyBlock
-            label="Other MCP clients (JSON)"
-            text={JSON.stringify(
-              { mcpServers: { 'shared-brain': { type: 'http', url, headers: { Authorization: `Bearer ${fresh.token}` } } } },
-              null,
-              2,
-            )}
-          />
           <button type="button" onClick={() => setFresh(null)} className="text-[11px] text-slate-400 hover:text-slate-200">
             Done, hide it
           </button>
         </div>
       )}
+
+      <ConnectGuide url={url} token={fresh?.token ?? null} />
 
       <div className="space-y-1.5 border-t border-slate-800/80 pt-2">
         <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Tokens</div>

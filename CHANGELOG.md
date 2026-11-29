@@ -10,8 +10,9 @@ All notable changes to the Agent Ops Dashboard. The format follows
 - **Remote shared-brain MCP.** Agents on your other tailnet machines can use the
   shared-brain tools over HTTP at `/mcp` (MCP Streamable HTTP, JSON responses).
   - Each remote agent needs its own bearer token, created and revoked under Shared Brain >
-    Context & MCP > Remote access. Only a hash is stored, and the token is shown once with
-    ready-to-paste setup for Claude Code, Codex and generic MCP clients.
+    Context & MCP > Remote access. Only a hash is stored, and the token is shown once.
+    A "Connect an agent" guide gives the exact commands for Claude Code, Codex and
+    Antigravity (and a JSON config for other clients), with the tailnet address filled in.
   - `read` tokens can search and read threads, messages and memories.
   - `write` tokens can also save memories and message local agents. These messages are
     labelled "remote · <name>", rate-limited per token, and can only be followed by the

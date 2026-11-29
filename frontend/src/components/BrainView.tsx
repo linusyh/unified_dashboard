@@ -742,9 +742,9 @@ export function BrainView({ onOpenChatThread, onRefreshThreads }: BrainViewProps
 
       {/* ==================== 3. CONTEXT & MCP HUB ==================== */}
       {subTab === 'context' && (
-        <div className="grid grid-cols-1 gap-6 xl:grid-cols-5">
-          {/* Cross-Harness Thread Search & Handoff Briefs */}
-          <div className="xl:col-span-3 space-y-4">
+        <div className="space-y-6">
+          {/* Cross-Harness Thread Search & Handoff Briefs (full width) */}
+          <div className="space-y-4">
             <div className="rounded-xl bg-slate-900/75 border border-slate-800/80 p-4 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="text-sm font-semibold text-slate-100">Cross-Harness Thread Index &amp; Briefs</h2>
@@ -868,8 +868,10 @@ export function BrainView({ onOpenChatThread, onRefreshThreads }: BrainViewProps
             )}
           </div>
 
+          {/* MCP: local (stdio) and remote (HTTP) side by side */}
+          <div className="grid grid-cols-1 items-start gap-6 xl:grid-cols-2">
           {/* Local Shared-Brain MCP Server Panel */}
-          <div className="xl:col-span-2 rounded-xl bg-slate-900/75 border border-slate-800/80 p-4 space-y-4">
+          <div className="rounded-xl bg-slate-900/75 border border-slate-800/80 p-4 space-y-4">
             <div className="flex items-center gap-2">
               <Sparkles className="h-4 w-4 text-cyan-400" />
               <h2 className="text-sm font-semibold text-slate-100">Local Shared-Brain MCP Server</h2>
@@ -930,6 +932,7 @@ export function BrainView({ onOpenChatThread, onRefreshThreads }: BrainViewProps
           </div>
 
           <RemoteMcpPanel />
+          </div>
         </div>
       )}
     </div>
