@@ -256,7 +256,13 @@ def main() -> None:
                 elif ch == b"\r":
                     if st.buf.strip():
                         text, st.buf = st.buf, ""
-                        if st.busy and BUSY_MODE == "queue":
+                        if text.startswith("/") and not st.busy:
+                            # Slash commands run locally (no transcript row): log them for tests.
+                            with (HOME / "slash_commands.log").open("a") as fh:
+                                fh.write(text + "\n")
+                            st.history.append(f"❯ {text}")
+                            st.history.append("  ✓ ok")
+                        elif st.busy and BUSY_MODE == "queue":
                             st.queue.append(text)
                         elif st.busy:  # interrupt mode: redirect the running turn
                             st.interrupt()

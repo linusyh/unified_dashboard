@@ -706,3 +706,54 @@ def test_router_stop_with_a_queued_message(sandbox, monkeypatch, watchdog) -> No
             ("user", "complete"), ("assistant", "cancelled"), ("user", "complete"), ("assistant", "complete"),
         ]
         assert msgs[-1]["content"] == "ECHO: after stop"
+
+
+def test_model_change_restarts_idle_tui_on_the_same_session(sandbox) -> None:
+    """Model/effort/permission are TUI launch flags: a web-UI change restarts the idle TUI with
+    the new flags (resuming the same conversation) before the next turn."""
+    from app.engines.tmux_host import proc_argv
+
+    engine = _claude(sandbox)
+    sess = _session(sandbox)
+
+    async def go():
+        await _collect(engine.send_turn(sess, "first"))
+        pid1 = (await engine.hosted_status(sess)).pid
+        await _collect(engine.send_turn(sess, "same settings"))
+        assert (await engine.hosted_status(sess)).pid == pid1  # unchanged settings: no restart
+        sess.model, sess.effort = "sonnet", "high"
+        ev = await _collect(engine.send_turn(sess, "after the switch"))
+        assert _text(ev) == "ECHO: after the switch"
+        assert any(e["type"] == "pane_preview" and "new model" in e["text"] for e in ev)
+        st = await engine.hosted_status(sess)
+        assert st.pid != pid1
+        argv = proc_argv(st.pid)
+        assert argv[argv.index("--model") + 1] == "sonnet" and argv[argv.index("--effort") + 1] == "high"
+        assert "--resume" in argv
+        hist = await engine.load_history(sess.provider_session_id)
+        assert [m["content"] for m in hist if m["role"] == "user"] == ["first", "same settings", "after the switch"]
+
+    asyncio.run(go())
+
+
+def test_model_change_waits_for_the_running_turn(sandbox) -> None:
+    """Never restart mid-turn: a change made while busy applies at the first idle send."""
+    from app.engines.tmux_host import proc_argv
+
+    engine = _claude(sandbox)
+    sess = _session(sandbox)
+
+    async def go():
+        first = asyncio.create_task(_collect(engine.send_turn(sess, "first SLOW")))
+        await _wait_busy(engine, sess)
+        pid1 = (await engine.hosted_status(sess)).pid
+        sess.model = "haiku"
+        second = await _collect(engine.send_turn(sess, "queued meanwhile"))
+        a = await first
+        assert _text(a) == "ECHO: first SLOW" and _text(second) == "ECHO: queued meanwhile"
+        assert (await engine.hosted_status(sess)).pid == pid1  # not restarted under a turn
+        await _collect(engine.send_turn(sess, "now idle"))
+        st = await engine.hosted_status(sess)
+        assert st.pid != pid1 and proc_argv(st.pid)[proc_argv(st.pid).index("--model") + 1] == "haiku"
+
+    asyncio.run(go())

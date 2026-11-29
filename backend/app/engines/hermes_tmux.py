@@ -50,6 +50,7 @@ from .tmux_host import (
     MAX_BOX_LINES,
     MAX_FOOTER_LINES,
     Host,
+    HostError,
     HostedStatus,
     InputBox,
     PaneInfo,
@@ -427,6 +428,46 @@ class HermesTmuxEngine(TmuxHostedEngine):
         after = parse_hermes_box(ansi)
         if after is not None and after.has_draft and hermes_pane_state(ansi, after) == "idle":
             await send_keys(host.pane_id, "Enter")
+
+    # ----- model / effort / permission changes --------------------------------------------
+    def launch_applies_settings(self, session: EngineSession) -> bool:
+        # `--resume` refuses creation flags, so a resumed session runs with what it was created
+        # with (unknown here): only a brand-new session's flags are known.
+        return not session.provider_session_id
+
+    async def apply_settings(
+        self, session: EngineSession, host: Host, old: dict[str, str], new: dict[str, str]
+    ) -> Host:
+        """Hermes switches settings in place with its own slash commands (session scope), so
+        the REPL is never restarted: `/model`, `/reasoning`, `/yolo` (a toggle)."""
+        cmds: list[str] = []
+        if new["model"] != old.get("model", ""):
+            provider, model_id = hstore.split_model(new["model"])
+            if model_id:
+                cmds.append(f"/model {model_id}" + (f" --provider {provider}" if provider else "") + " --session")
+            else:
+                cmds.append("/model reset")
+        if new["effort"] != old.get("effort", "") and new["effort"] in ("low", "medium", "high", "xhigh", "max"):
+            cmds.append(f"/reasoning {new['effort']}")
+        if (new["permission_mode"] == "bypass") != (old.get("permission_mode") == "bypass"):
+            cmds.append("/yolo")
+        for cmd in cmds:
+            await self._submit(host, cmd)
+            await self._wait_settled(host)
+        return host
+
+    async def _wait_settled(self, host: Host, timeout: float = 20.0) -> None:
+        """Wait for a slash command to finish: the prompt idle again with an empty box."""
+        deadline = time.monotonic() + timeout
+        await asyncio.sleep(self.poll_interval)
+        while time.monotonic() < deadline:
+            st = await self._status(host)
+            if st.state == "idle" and st.can_paste:
+                return
+            if st.state in ("waiting", "stopped"):
+                break
+            await asyncio.sleep(self.poll_interval)
+        raise HostError("Hermes did not accept the settings change; check its terminal.")
 
     async def interrupt(self, session: EngineSession) -> None:
         self._mark_interrupted(session.thread_id)

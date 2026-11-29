@@ -50,6 +50,9 @@ from .base import EngineCapabilities, EngineSession, SessionEngine
 
 THREAD_OPT = "@aod_thread"
 HARNESS_OPT = "@aod_harness"
+# The model / effort / permission mode the hosted TUI currently runs with (JSON), so a change
+# made in the web UI is applied before the next turn.
+SETTINGS_OPT = "@aod_settings"
 IDLE_SHELLS = {"bash", "zsh", "fish", "sh", "dash"}
 
 
@@ -743,6 +746,10 @@ class TmuxHostedEngine(SessionEngine):
             if pid is not None:
                 host = Host(tmux_sid, name, pane_id, pane_pid, pid, launch_sid, time.monotonic())
                 self._hosts[session.thread_id] = host
+                if self.launch_applies_settings(session):
+                    await self._record_settings(host, self.settings_of(session))
+                else:
+                    await run_tmux(["set-option", "-u", "-t", tmux_sid, SETTINGS_OPT])
                 return host
             await asyncio.sleep(0.1)
         tail = await capture_pane(pane_id, ansi=False)
@@ -837,6 +844,16 @@ class TmuxHostedEngine(SessionEngine):
             yield {"type": "session_bound", "provider_session_id": host.provider_session_id}
 
         async with self._submit_locks.setdefault(tid, asyncio.Lock()):
+            # 0. model / effort / permission changed in the web UI: apply them first (only
+            #    between turns: never with an earlier dashboard turn still in flight)
+            if not [o for o in self._subs.get(tid, []) if o.seq < sub.seq]:
+                try:
+                    host, changed = await self._sync_settings(session, host)
+                except HostError as exc:
+                    yield {"type": "error", "message": f"Could not apply the new settings: {exc}"}
+                    return
+                if changed:
+                    yield {"type": "pane_preview", "text": "Applied the new model / effort / permission settings."}
             # 1. wait until the TUI can take input (a dialog -> tell the web, wait for the user)
             awaiting = ""
             deadline = time.monotonic() + self.ready_timeout
@@ -1025,7 +1042,67 @@ class TmuxHostedEngine(SessionEngine):
         if host is None or host.pid is None:
             return False
         self._mark_interrupted(session.thread_id, everything=True)
+        return await self._terminate_tui(session, host)
+
+    # ----- model / effort / permission changes ----------------------------------------------
+    @staticmethod
+    def settings_of(session: EngineSession) -> dict[str, str]:
+        return {
+            "model": session.model or "",
+            "effort": session.effort or "",
+            "permission_mode": session.permission_mode or "auto",
+        }
+
+    def launch_applies_settings(self, session: EngineSession) -> bool:
+        """Whether the launch command carries the thread's settings (Hermes: new sessions only)."""
+        return True
+
+    async def _record_settings(self, host: Host, settings: dict[str, str]) -> None:
+        await run_tmux(["set-option", "-t", host.session_id, SETTINGS_OPT, json.dumps(settings, sort_keys=True)])
+
+    async def _recorded_settings(self, host: Host) -> dict[str, str] | None:
+        code, out, _ = await run_tmux(["show-options", "-qv", "-t", host.session_id, SETTINGS_OPT])
+        if code != 0 or not out.strip():
+            return None
+        try:
+            data = json.loads(out.strip())
+        except ValueError:
+            return None
+        return data if isinstance(data, dict) else None
+
+    async def apply_settings(
+        self, session: EngineSession, host: Host, old: dict[str, str], new: dict[str, str]
+    ) -> Host:
+        """Make the idle TUI run with `new`. Default: restart it on the same session with the
+        new launch flags (the conversation is resumed; nothing typed is lost — it is idle)."""
+        if host.provider_session_id and not session.provider_session_id:
+            session.provider_session_id = host.provider_session_id
+        await self._terminate_tui(session, host)
+        async with self._lock(session.thread_id):
+            return await self._start(session)
+
+    async def _sync_settings(self, session: EngineSession, host: Host) -> tuple[Host, bool]:
+        """Apply web-UI model/effort/permission changes before a turn, only while the TUI is
+        idle with an empty input box. Returns (host, changed)."""
+        wanted = self.settings_of(session)
+        recorded = await self._recorded_settings(host)
+        if recorded is None:
+            # Started before settings were tracked (or resumed without flags): assume current.
+            await self._record_settings(host, wanted)
+            return host, False
+        if recorded == wanted:
+            return host, False
+        st = await self._status(host)
+        if st.state != "idle" or st.draft:
+            return host, False  # never disturb a turn or the user's typing; retried next turn
+        host = await self.apply_settings(session, host, recorded, wanted)
+        await self._record_settings(host, wanted)
+        return host, True
+
+    async def _terminate_tui(self, session: EngineSession, host: Host) -> bool:
         pid = host.pid
+        if pid is None:
+            return False
         for sig, wait_s in ((signal.SIGTERM, self.stop_timeout), (signal.SIGKILL, 2.0)):
             try:
                 os.kill(pid, sig)
