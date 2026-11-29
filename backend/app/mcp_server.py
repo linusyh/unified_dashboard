@@ -5,6 +5,7 @@ import sys
 from typing import Any
 
 from app.config import settings
+from app.services.artifact_svc import artifact_service
 from app.services.brain_svc import brain_service
 
 
@@ -153,6 +154,81 @@ TOOLS = [
             "required": ["message_id"],
         },
     },
+    {
+        "name": "list_artifacts",
+        "description": "List interactive dashboard artifacts (HTML/SVG pages created by agents or users).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "Optional search term for title/description/tags"},
+                "kind": {"type": "string", "enum": ["html", "svg"], "description": "Optional kind filter"},
+                "thread_id": {"type": "string", "description": "Optional thread ID filter"},
+                "limit": {"type": "integer", "description": "Max results (default 30)"},
+            },
+        },
+    },
+    {
+        "name": "get_artifact",
+        "description": "Read an artifact's metadata, version list, and file contents (latest version or a specific version).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "artifact_id": {"type": "string", "description": "Artifact ID (e.g. art_...)"},
+                "version": {"type": "integer", "description": "Optional specific version number (default: latest)"},
+            },
+            "required": ["artifact_id"],
+        },
+    },
+    {
+        "name": "create_artifact",
+        "description": "Create a new interactive HTML or SVG artifact in the dashboard (v1). Returns the artifact ID and dashboard URL path.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "title": {"type": "string", "description": "Short descriptive title"},
+                "kind": {"type": "string", "enum": ["html", "svg"], "description": "Artifact kind (default html)"},
+                "files": {
+                    "type": "object",
+                    "additionalProperties": {"type": "string"},
+                    "description": "Map of relative file paths to contents (e.g. {'index.html': '<!doctype html>...'})",
+                },
+                "description": {"type": "string", "description": "Optional description"},
+                "entrypoint": {"type": "string", "description": "Optional entrypoint filename (default index.html / index.svg)"},
+                "summary": {"type": "string", "description": "Short note for v1"},
+                "author": {"type": "string", "description": "Agent or harness name"},
+                "thread_id": {"type": "string", "description": "Optional originating chat thread ID"},
+                "tags": {"type": "array", "items": {"type": "string"}, "description": "Optional tags"},
+            },
+            "required": ["title", "files"],
+        },
+    },
+    {
+        "name": "update_artifact",
+        "description": "Publish a new immutable version v(N+1) of an existing artifact. Clones unchanged files from the latest version and overlays provided files.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "artifact_id": {"type": "string", "description": "Artifact ID"},
+                "files": {
+                    "type": "object",
+                    "additionalProperties": {"type": "string"},
+                    "description": "Files to add or update",
+                },
+                "delete_files": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Optional relative file paths to remove in this version",
+                },
+                "entrypoint": {"type": "string", "description": "Optional new entrypoint"},
+                "summary": {"type": "string", "description": "Short changelog note for this version"},
+                "author": {"type": "string", "description": "Agent or harness name"},
+                "expected_version": {"type": "integer", "description": "Optional optimistic concurrency check against latest_version"},
+                "replace_all": {"type": "boolean", "description": "If true, replace all files instead of overlaying onto latest version"},
+                "thread_id": {"type": "string", "description": "Optional originating chat thread ID"},
+            },
+            "required": ["artifact_id", "files"],
+        },
+    },
 ]
 
 
@@ -282,6 +358,70 @@ def _execute_tool(name: str, args: dict[str, Any]) -> str:
 
         wait = max(0, min(int(args.get("wait_seconds") or 0), 600))
         return json.dumps(request("GET", f"/api/agents/messages/{args['message_id']}?wait={wait}", timeout=wait + 15)["message"], indent=2)
+
+    if name == "list_artifacts":
+        items = artifact_service.list_artifacts(
+            q=args.get("query"),
+            kind=args.get("kind"),
+            thread_id=args.get("thread_id"),
+            limit=int(args.get("limit") or 30),
+        )
+        return json.dumps(items, indent=2)
+
+    if name == "get_artifact":
+        art_id = str(args["artifact_id"])
+        if args.get("version") is not None:
+            ver = artifact_service.get_version(art_id, int(args["version"]), include_files=True)
+            return json.dumps(ver, indent=2)
+        art = artifact_service.get_artifact(art_id, include_files=True)
+        return json.dumps(art, indent=2)
+
+    if name == "create_artifact":
+        art = artifact_service.create_artifact(
+            title=str(args["title"]),
+            kind=str(args.get("kind") or "html"),
+            files=dict(args["files"]),
+            description=str(args.get("description") or ""),
+            entrypoint=args.get("entrypoint"),
+            summary=str(args.get("summary") or "Initial version"),
+            author=str(args.get("author") or "Agent (MCP)"),
+            author_harness=str(args.get("author") or "mcp"),
+            thread_id=args.get("thread_id"),
+            tags=list(args.get("tags") or []),
+        )
+        return json.dumps(
+            {
+                "id": art["id"],
+                "title": art["title"],
+                "kind": art["kind"],
+                "version": art["latest_version"],
+                "path": f"/artifacts/{art['id']}",
+            },
+            indent=2,
+        )
+
+    if name == "update_artifact":
+        res = artifact_service.create_version(
+            str(args["artifact_id"]),
+            files=dict(args.get("files") or {}),
+            delete_files=list(args.get("delete_files") or []),
+            entrypoint=args.get("entrypoint"),
+            summary=str(args.get("summary") or ""),
+            author=str(args.get("author") or "Agent (MCP)"),
+            expected_version=int(args["expected_version"]) if args.get("expected_version") is not None else None,
+            replace_all=bool(args.get("replace_all", False)),
+            thread_id=args.get("thread_id"),
+        )
+        art = res["artifact"]
+        return json.dumps(
+            {
+                "id": art["id"],
+                "version": art["latest_version"],
+                "created": res["created"],
+                "path": f"/artifacts/{art['id']}",
+            },
+            indent=2,
+        )
 
     raise ValueError(f"Unknown tool: {name}")
 

@@ -1,4 +1,16 @@
-import type { CleanupInventory, CleanupResult, FileContent, FileEntry, FileListing, McpToken, McpTokenScope } from '../types/api'
+import type {
+  ArtifactDetail,
+  ArtifactKind,
+  ArtifactSummary,
+  ArtifactVersion,
+  CleanupInventory,
+  CleanupResult,
+  FileContent,
+  FileEntry,
+  FileListing,
+  McpToken,
+  McpTokenScope,
+} from '../types/api'
 import type {
   AgentMessage,
   BrainMemory,
@@ -423,6 +435,80 @@ export const api = {
     fetchJson<{ ok: boolean; harness_id: string; config_path: string; status: McpStatusResponse }>(
       `/api/brain/mcp/register/${encodeURIComponent(harnessId)}`,
       { method: 'POST' },
+    ),
+
+  // Agent Artifacts (versioned interactive HTML/SVG pages)
+  artifacts: (params?: { q?: string; kind?: string; thread_id?: string; include_archived?: boolean }) => {
+    const usp = new URLSearchParams()
+    if (params?.q) usp.set('q', params.q)
+    if (params?.kind && params.kind !== 'all') usp.set('kind', params.kind)
+    if (params?.thread_id) usp.set('thread_id', params.thread_id)
+    if (params?.include_archived) usp.set('include_archived', 'true')
+    const qs = usp.toString()
+    return fetchJson<{ artifacts: ArtifactSummary[] }>(qs ? `/api/artifacts?${qs}` : '/api/artifacts')
+  },
+  getArtifact: (id: string) => fetchJson<{ artifact: ArtifactDetail }>(`/api/artifacts/${encodeURIComponent(id)}`),
+  getArtifactVersion: (id: string, version: number) =>
+    fetchJson<{ version: ArtifactVersion }>(`/api/artifacts/${encodeURIComponent(id)}/versions/${version}`),
+  createArtifact: (payload: {
+    title: string
+    kind: ArtifactKind
+    files: Record<string, string>
+    description?: string
+    entrypoint?: string
+    summary?: string
+    author?: string
+    author_harness?: string
+    thread_id?: string
+    message_id?: string
+    tags?: string[]
+  }) =>
+    fetchJson<{ artifact: ArtifactDetail }>('/api/artifacts', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateArtifact: (
+    id: string,
+    payload: Partial<{
+      title: string
+      description: string
+      pinned: boolean
+      archived: boolean
+      tags: string[]
+    }>,
+  ) =>
+    fetchJson<{ artifact: ArtifactDetail }>(`/api/artifacts/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+  deleteArtifact: (id: string) =>
+    fetchJson<{ ok: boolean }>(`/api/artifacts/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  createArtifactVersion: (
+    id: string,
+    payload: {
+      files: Record<string, string>
+      delete_files?: string[]
+      entrypoint?: string
+      summary?: string
+      author?: string
+      expected_version?: number
+      replace_all?: boolean
+    },
+  ) =>
+    fetchJson<{ artifact: ArtifactDetail; version: ArtifactVersion; created: boolean }>(
+      `/api/artifacts/${encodeURIComponent(id)}/versions`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    ),
+  restoreArtifactVersion: (id: string, version: number, summary?: string) =>
+    fetchJson<{ artifact: ArtifactDetail; version: ArtifactVersion; created: boolean }>(
+      `/api/artifacts/${encodeURIComponent(id)}/restore/${version}`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ summary }),
+      },
     ),
 }
 

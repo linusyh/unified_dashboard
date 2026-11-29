@@ -1,6 +1,7 @@
 import { Menu, MessageSquare, MessageSquarePlus, PanelLeftOpen } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, wsUrl } from './api/client'
+import { ArtifactsView } from './components/ArtifactsView'
 import { BrainView } from './components/BrainView'
 import { ChatView } from './components/ChatView'
 import { CommentModeLayer } from './components/CommentModeLayer'
@@ -29,6 +30,7 @@ import type {
   UiComment,
 } from './types/api'
 import type { DomTargetInfo } from './utils/domCommentTarget'
+import { OPEN_ARTIFACT_EVENT } from './utils/openArtifact'
 import { OPEN_PATH_EVENT } from './utils/openPath'
 import {
   buildPath,
@@ -70,6 +72,7 @@ export default function App() {
   const sessionsRef = useRef<TmuxSession[]>([])
   const [threads, setThreads] = useState<ChatThread[]>([])
   const [activeThreadId, setActiveThreadId] = useState<string | null>(initialRoute.threadId)
+  const [activeArtifactId, setActiveArtifactId] = useState<string | null>(initialRoute.artifactId)
   const [chatListOpen, setChatListOpen] = useState(initialRoute.tab === 'chat' && !initialRoute.threadId)
   const [bannerError, setBannerError] = useState<string | null>(null)
 
@@ -125,8 +128,8 @@ export default function App() {
 
   useEffect(() => {
     // The list has its own history entry even when desktop has a selected thread.
-    replacePath(buildPath(activeTab, chatListOpen ? null : activeThreadId, activeSession, section))
-  }, [activeTab, activeThreadId, activeSession, chatListOpen, section])
+    replacePath(buildPath(activeTab, chatListOpen ? null : activeThreadId, activeSession, section, activeArtifactId))
+  }, [activeTab, activeThreadId, activeSession, chatListOpen, section, activeArtifactId])
 
   useEffect(() => {
     const onPopState = () => {
@@ -136,6 +139,9 @@ export default function App() {
       if (route.tab === 'chat') {
         setChatListOpen(!route.threadId)
         if (route.threadId) setActiveThreadId(route.threadId)
+      }
+      if (route.tab === 'artifacts') {
+        setActiveArtifactId(route.artifactId)
       }
       if (route.session) {
         setRouteSession(route.session)
@@ -151,7 +157,11 @@ export default function App() {
     // session on first open, and the URL is then filled in with replaceState.
     const showChatList = tab === 'chat' && window.matchMedia('(width < 64rem)').matches
     if (tab === 'chat') setChatListOpen(showChatList)
-    pushPath(tab === 'terminal' ? '/terminal' : buildPath(tab, showChatList ? null : activeThreadId, activeSession))
+    pushPath(
+      tab === 'terminal'
+        ? '/terminal'
+        : buildPath(tab, showChatList ? null : activeThreadId, activeSession, null, activeArtifactId),
+    )
     setSection(normalizeSection(tab, null))
     setActiveTab(tab)
   }
@@ -168,6 +178,19 @@ export default function App() {
     }
     window.addEventListener(OPEN_PATH_EVENT, onOpen)
     return () => window.removeEventListener(OPEN_PATH_EVENT, onOpen)
+  }, [])
+
+  useEffect(() => {
+    const onOpenArtifact = (e: Event) => {
+      const artifactId = (e as CustomEvent<string>).detail
+      if (!artifactId) return
+      setActiveArtifactId(artifactId)
+      pushPath(buildPath('artifacts', null, null, null, artifactId))
+      setSection(null)
+      setActiveTab('artifacts')
+    }
+    window.addEventListener(OPEN_ARTIFACT_EVENT, onOpenArtifact)
+    return () => window.removeEventListener(OPEN_ARTIFACT_EVENT, onOpenArtifact)
   }, [])
 
   const navigateSection = (tab: NavTab, next: string) => {
@@ -572,7 +595,7 @@ export default function App() {
         <main className={`min-h-0 flex-1 overflow-y-auto ${
           isWorkspace ? `${activeTab === 'chat' ? 'sm:p-2' : 'p-2'} md:p-3` : 'p-3 sm:p-4 md:p-6'
         }`}>
-          <div className={isWorkspace ? 'flex h-full flex-col' : activeTab === 'files' ? 'flex h-full flex-col' : 'mx-auto max-w-7xl'}>
+          <div className={isWorkspace ? 'flex h-full flex-col' : activeTab === 'files' || activeTab === 'artifacts' ? 'flex h-full flex-col' : 'mx-auto max-w-7xl'}>
             {bannerError && (
               <div className="mb-4 flex shrink-0 items-center justify-between rounded-lg bg-rose-500/10 border border-rose-500/30 px-4 py-2.5 text-xs text-rose-200">
                 <span className="min-w-0 wrap-anywhere">{bannerError}</span>
@@ -605,6 +628,18 @@ export default function App() {
                 onSelectThread={selectThread}
                 onRefreshThreads={refreshThreads}
                 onAttachTerminalSession={attachSession}
+              />
+            )}
+            {activeTab === 'artifacts' && (
+              <ArtifactsView
+                activeArtifactId={activeArtifactId}
+                onSelectArtifact={(id) => {
+                  setActiveArtifactId(id)
+                  if (activeTab === 'artifacts') {
+                    pushPath(buildPath('artifacts', null, null, null, id))
+                  }
+                }}
+                onOpenChatThread={openChatThread}
               />
             )}
             {activeTab === 'brain' && (
