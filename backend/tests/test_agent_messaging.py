@@ -27,10 +27,10 @@ def _thread(c, tmp_path, accept: bool = True, title: str = "t") -> dict[str, Any
         json={"harness_id": "claude", "workspace_path": str(tmp_path), "engine": "live", "title": title},
     )
     tid = res.json()["thread"]["id"]
-    if accept:
-        assert c.patch(f"/api/chat/threads/{tid}", json={"accept_agent_messages": True}).json()["thread"][
+    if not accept:  # the inbox is on by default
+        assert c.patch(f"/api/chat/threads/{tid}", json={"accept_agent_messages": False}).json()["thread"][
             "accept_agent_messages"
-        ]
+        ] is False
     return c.get(f"/api/chat/threads/{tid}").json()["thread"]
 
 
@@ -40,6 +40,15 @@ def _send(c, to: str, body: str, **kw) -> Any:
 
 def _wait(c, mid: str, secs: float = 10) -> dict[str, Any]:
     return c.get(f"/api/agents/messages/{mid}?wait={secs}").json()["message"]
+
+
+def test_new_threads_have_inbox_on_by_default(c, tmp_path):
+    assert _thread(c, tmp_path)["accept_agent_messages"] is True
+    res = c.post(
+        "/api/chat/threads",
+        json={"harness_id": "claude", "workspace_path": str(tmp_path), "accept_agent_messages": False},
+    )
+    assert res.json()["thread"]["accept_agent_messages"] is False
 
 
 def test_target_must_opt_in(c, tmp_path):

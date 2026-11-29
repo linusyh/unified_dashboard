@@ -149,6 +149,7 @@ class CreateThreadRequest(BaseModel):
     effort: str | None = None
     permission_mode: str = "auto"
     engine: str = "legacy"
+    accept_agent_messages: bool = True  # inbox on by default
 
 
 class AdoptSessionRequest(BaseModel):
@@ -696,6 +697,7 @@ async def create_thread(req: CreateThreadRequest) -> dict:
         effort=req.effort,
         permission_mode=req.permission_mode,
         engine=req.engine,
+        accept_agent_messages=req.accept_agent_messages,
     )
     return {"thread": thread}
 
