@@ -25,6 +25,7 @@ import type {
   McpStatusResponse,
 } from '../types/api'
 import { MarkdownMessage } from './MarkdownMessage'
+import { RemoteMcpPanel } from './RemoteMcpPanel'
 
 interface BrainViewProps {
   onOpenChatThread: (threadId: string) => void
@@ -875,7 +876,7 @@ export function BrainView({ onOpenChatThread, onRefreshThreads }: BrainViewProps
             </div>
 
             <p className="text-xs text-slate-400 leading-relaxed">
-              Exposes <strong>5 focused, prompt-cache-safe tools</strong> over stdio JSON-RPC so Antigravity, Claude, Codex, OpenCode, and Hermes can pull cross-harness context and read/write shared memory on demand.
+              Exposes <strong>focused, prompt-cache-safe tools</strong> over stdio JSON-RPC so Antigravity, Claude, Codex, OpenCode, and Hermes can pull cross-harness context and read/write shared memory on demand.
             </p>
 
             {mcpStatus && (
@@ -927,6 +928,8 @@ export function BrainView({ onOpenChatThread, onRefreshThreads }: BrainViewProps
               </>
             )}
           </div>
+
+          <RemoteMcpPanel />
         </div>
       )}
     </div>

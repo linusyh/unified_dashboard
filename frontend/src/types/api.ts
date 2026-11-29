@@ -436,3 +436,15 @@ export interface AgentMessage {
   delivered_at: number | null
   answered_at: number | null
 }
+
+/** Remote shared-brain MCP access token (the secret itself is only returned once, on creation). */
+export type McpTokenScope = 'read' | 'write'
+export interface McpToken {
+  id: string
+  name: string
+  scope: McpTokenScope
+  created_at: number
+  last_used_at: number | null
+  /** Last 4 characters of the token, to tell tokens apart. */
+  hint: string
+}

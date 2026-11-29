@@ -1,3 +1,4 @@
+import type { McpToken, McpTokenScope } from '../types/api'
 import type {
   AgentMessage,
   BrainMemory,
@@ -61,6 +62,14 @@ export function wsUrl(path: string): string {
 
 export const api = {
   health: () => fetchJson<HealthInfo>('/api/health'),
+  mcpTokens: () => fetchJson<{ tokens: McpToken[] }>('/api/mcp/tokens'),
+  createMcpToken: (name: string, scope: McpTokenScope) =>
+    fetchJson<{ token: string; record: McpToken }>('/api/mcp/tokens', {
+      method: 'POST',
+      body: JSON.stringify({ name, scope }),
+    }),
+  revokeMcpToken: (id: string) =>
+    fetchJson<{ ok: boolean }>(`/api/mcp/tokens/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   systemSnapshot: () => fetchJson<SystemSnapshot>('/api/system/snapshot'),
   tailscaleStatus: () => fetchJson<TailscaleStatus>('/api/system/tailscale'),
 

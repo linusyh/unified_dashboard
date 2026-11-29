@@ -15,6 +15,11 @@ export default defineConfig({
         target: `http://127.0.0.1:${backendPort}`,
         changeOrigin: true,
       },
+      // Remote shared-brain MCP (token-authenticated, see backend/app/routers/mcp_http.py)
+      '/mcp': {
+        target: `http://127.0.0.1:${backendPort}`,
+        changeOrigin: false,
+      },
       '/ws': {
         target: `ws://127.0.0.1:${backendPort}`,
         ws: true,

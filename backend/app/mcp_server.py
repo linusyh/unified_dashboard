@@ -4,10 +4,12 @@ import json
 import sys
 from typing import Any
 
+from app.config import settings
 from app.services.brain_svc import brain_service
 
 
 PROTOCOL_VERSION = "2024-11-05"
+SERVER_VERSION = settings.version
 
 TOOLS = [
     {
@@ -299,7 +301,7 @@ def handle_rpc_message(msg: dict[str, Any]) -> dict[str, Any] | None:
             "result": {
                 "protocolVersion": PROTOCOL_VERSION,
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name": "shared-brain", "version": "0.3.7"},
+                "serverInfo": {"name": "shared-brain", "version": SERVER_VERSION},
             },
         }
 

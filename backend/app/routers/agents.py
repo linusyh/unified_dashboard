@@ -338,6 +338,12 @@ async def whoami(req: SendAgentMessageRequest) -> dict:
 
 @router.post("/api/agents/messages")
 async def send_agent_message(req: SendAgentMessageRequest) -> dict:
+    return await create_agent_message(req)
+
+
+async def create_agent_message(req: SendAgentMessageRequest, remote_label: str | None = None) -> dict:
+    """Validate and queue an agent message. `remote_label` marks a sender outside this machine
+    (remote MCP): it is never matched to a local thread, so it can't use auto_reply."""
     target = chat_store.get_thread(req.to_thread_id)
     if target is None or target.get("archived"):
         raise HTTPException(status_code=404, detail=f"No active thread {req.to_thread_id!r}. List agents with `shared-brain agents`.")
@@ -355,7 +361,10 @@ async def send_agent_message(req: SendAgentMessageRequest) -> dict:
     if len(body) > MAX_BODY_CHARS:
         raise HTTPException(status_code=413, detail=f"Message is longer than {MAX_BODY_CHARS} characters.")
 
-    sender, harness = resolve_sender(req)
+    if remote_label is not None:
+        sender, harness = None, "remote"
+    else:
+        sender, harness = resolve_sender(req)
     if sender is not None and sender["id"] == target["id"]:
         raise HTTPException(status_code=400, detail="An agent can't message its own thread.")
     if req.auto_reply and sender is None:
@@ -385,7 +394,7 @@ async def send_agent_message(req: SendAgentMessageRequest) -> dict:
         body=body,
         from_thread_id=sender["id"] if sender else None,
         from_harness=harness,
-        from_label=_label(sender, harness),
+        from_label=remote_label if remote_label is not None else _label(sender, harness),
         hop=hop,
         auto_reply=req.auto_reply,
     )
