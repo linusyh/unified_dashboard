@@ -56,6 +56,7 @@ import {
   PermissionCard,
   type PermissionCardState,
   ResumeSessionPicker,
+  TerminalDialogCard,
 } from './LiveEngineParts'
 import { AgentEnvelopeView, AgentInboxButton, parseAgentEnvelope } from './AgentMessaging'
 import { MarkdownMessage } from './MarkdownMessage'
@@ -144,6 +145,9 @@ function permissionsFromSnapshot(
   }
   return next
 }
+
+/** `sync` snapshots of hosted-TUI threads carry the dialog the terminal is showing, if any. */
+type ThreadWithDialog = ChatThread & { awaiting_terminal?: { active: boolean; summary?: string } | null }
 
 function shortHarnessLabel(id: string): string {
   if (id === 'antigravity') return 'AGY'
@@ -299,6 +303,8 @@ export const ChatView = memo(function ChatView({
   const [running, setRunning] = useState(false)
   const [wsReady, setWsReady] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  /** A dialog the hosted agent TUI shows (trust/permission prompt): its screen text, or null. */
+  const [terminalDialog, setTerminalDialog] = useState<string | null>(null)
   const [droppingTerminal, setDroppingTerminal] = useState(false)
   const [syncing, setSyncing] = useState(false)
   const [attachedContextIds, setAttachedContextIds] = useState<string[]>([])
@@ -530,6 +536,7 @@ export const ChatView = memo(function ChatView({
     setError(null)
     setOpenMenu(null)
     setPermCards({})
+    setTerminalDialog(null)
 
     // Immediately switch header & cached messages (0 ms perceived latency)
     const cached = threadCacheRef.current.get(activeThreadId)
@@ -609,11 +616,15 @@ export const ChatView = memo(function ChatView({
           setPermCards((prev) =>
             permissionsFromSnapshot(prev, data.thread.messages ?? [], data.thread.pending_permissions),
           )
+          const dialog = (data.thread as ThreadWithDialog).awaiting_terminal
+          setTerminalDialog(dialog?.active ? dialog.summary || '' : null)
           if (firstSync) {
             requestAnimationFrame(() => {
               if (!cancelled && followTranscript.current) jumpTranscript('bottom')
             })
           }
+        } else if (data.type === 'awaiting_terminal') {
+          setTerminalDialog(data.active ? String(data.summary ?? '') : null)
         } else if (data.type === 'agent_message') {
           setAgentMsgTick((n) => n + 1)
         } else if (data.type === 'turn_started') {
@@ -2230,6 +2241,14 @@ export const ChatView = memo(function ChatView({
 
             </div>
 
+            {terminalDialog !== null && thread && (
+              <TerminalDialogCard
+                threadId={thread.id}
+                harnessLabel={shortHarnessLabel(thread.harness_id)}
+                summary={terminalDialog}
+                onOpenTerminal={() => void handleDropToTerminal()}
+              />
+            )}
             {queued && (
               <div className="flex items-center gap-2 rounded-lg border border-cyan-500/30 bg-cyan-500/10 px-2.5 py-1.5 text-xs text-cyan-100">
                 <Hourglass className="h-3.5 w-3.5 shrink-0 text-cyan-300" />

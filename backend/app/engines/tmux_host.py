@@ -490,6 +490,10 @@ class Host:
     started_at: float = field(default_factory=time.monotonic)
 
 
+# Keys a user may press in a hosted TUI's dialog from the chat (tmux send-keys names).
+DIALOG_KEYS = frozenset({"Up", "Down", "Left", "Right", "Enter", "Escape", "Tab", "Space", *"123456789"})
+
+
 @dataclass
 class HostedStatus:
     state: str  # stopped | starting | idle | busy | waiting
@@ -521,6 +525,7 @@ class TmuxHostedEngine(SessionEngine):
     poll_interval = 0.3
     startup_grace = 8.0  # no input box this long after launch = a dialog (trust prompt...)
     ready_timeout = 600.0  # how long a turn waits for the user to clear a dialog
+    dialog_settle = 0.4  # seconds for the TUI to redraw after a dialog key
     land_timeout = 20.0  # idle seconds allowed for a pasted prompt to reach the transcript
     idle_grace = 3.0  # idle this long without an end marker = turn done
     preview_interval = 1.5
@@ -935,6 +940,22 @@ class TmuxHostedEngine(SessionEngine):
         if st.state in ("busy", "waiting"):
             # One Escape only: a double Escape opens Claude's rewind picker.
             await send_keys(host.pane_id, "Escape")
+
+    async def answer_dialog(self, session: EngineSession, key: str) -> HostedStatus:
+        """Press one key in a dialog the TUI is showing (trust prompt, permission prompt, picker)
+        and return the status once it redraws. Refused unless the TUI is in a dialog, so a key
+        can never land in the agent's input box."""
+        if key not in DIALOG_KEYS:
+            raise HostError(f"Key {key!r} is not allowed in a dialog.")
+        host = await self._locate(session)
+        if host is None:
+            raise HostError(f"The {self.harness_id} session is not running.")
+        st = await self._status(host)
+        if st.state != "waiting":
+            raise HostError("The agent is not showing a dialog right now.")
+        await send_keys(host.pane_id, key)
+        await asyncio.sleep(self.dialog_settle)
+        return await self._status(host)
 
     async def stop_session(self, session: EngineSession) -> bool:
         """End the hosted TUI gracefully: SIGTERM to the TUI process only (never typed

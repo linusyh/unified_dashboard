@@ -26,6 +26,7 @@ from app.engines.antigravity_tmux import AgyTurnTracker, AntigravityTmuxEngine
 from app.engines.base import EngineSession
 from app.engines.claude_tmux import ClaudeTmuxEngine, ClaudeTurnTracker
 from app.engines.tmux_host import (
+    HostError,
     JsonlTail,
     list_panes,
     parse_input_box,
@@ -277,8 +278,10 @@ def test_status_transitions_and_awaiting(sandbox) -> None:
             async for e in engine.send_turn(sess, "please ASK then SLOW"):
                 events.append(e)
                 if e["type"] == "awaiting_terminal" and e["active"]:
-                    st = await engine.hosted_status(sess)
-                    _tmux("send-keys", "-t", st.tmux_session_id, "1")  # approve in the "terminal"
+                    with pytest.raises(HostError):
+                        await engine.answer_dialog(sess, "C-c")  # not an allowed dialog key
+                    st = await engine.answer_dialog(sess, "1")  # approve from the chat
+                    assert st.state != "waiting"
 
         await asyncio.wait_for(turn(), 30)
         w.cancel()
@@ -288,6 +291,20 @@ def test_status_transitions_and_awaiting(sandbox) -> None:
         assert any(e["type"] == "awaiting_terminal" and not e["active"] for e in events)
         assert "pane_preview" in kinds
         assert "ECHO: please ASK then SLOW" in _text(events)
+
+    asyncio.run(go())
+
+
+def test_answer_dialog_refused_outside_a_dialog(sandbox) -> None:
+    """With the input box showing, a dialog key must never be typed into it."""
+    engine = _claude(sandbox)
+    sess = _session(sandbox)
+
+    async def go():
+        await engine.ensure_hosted(sess)
+        await _wait_ready(engine, sess)
+        with pytest.raises(HostError, match="not showing a dialog"):
+            await engine.answer_dialog(sess, "Enter")
 
     asyncio.run(go())
 
@@ -520,7 +537,16 @@ def test_router_watcher_syncs_terminal_turn(sandbox, monkeypatch, watchdog) -> N
                     break
             snap = c.get(f"/api/chat/threads/{thread['id']}").json()["thread"]
             assert snap["awaiting_terminal"]["active"] is True
-            _tmux("send-keys", "-t", tmux_id, "1")
+            # answered from the chat: the dialog clears for every viewer
+            url = f"/api/chat/threads/{thread['id']}/dialog-key"
+            assert c.post(url, json={"key": "C-c"}).status_code == 409
+            res = c.post(url, json={"key": "1"})
+            assert res.status_code == 200 and res.json()["state"] != "waiting", res.text
+            for _ in range(300):
+                evt = ws.receive_json()
+                if evt["type"] == "awaiting_terminal" and not evt["active"]:
+                    break
+            assert c.get(f"/api/chat/threads/{thread['id']}").json()["thread"]["awaiting_terminal"] is None
 
         stopped = c.post(f"/api/chat/threads/{thread['id']}/stop-session").json()
         assert stopped == {"ok": True, "stopped": True}
