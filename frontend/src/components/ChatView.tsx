@@ -2208,7 +2208,7 @@ export const ChatView = memo(function ChatView({
           )}
           </div>
         </div>
-        {thread && messages.length > 0 && !loadingThread && showTranscriptJumps && (transcriptPosition.hasEarlier || transcriptPosition.hasLater) && (
+        {thread && messages.length > 0 && !loadingThread && (transcriptPosition.hasEarlier || transcriptPosition.hasLater) && (
           <div
             onPointerEnter={(e) => {
               if (e.pointerType !== 'mouse') return
@@ -2220,7 +2220,11 @@ export const ChatView = memo(function ChatView({
               jumpsHovered.current = false
               holdTranscriptJumps(850)
             }}
-            className="absolute top-1/2 left-1/2 z-10 grid -translate-1/2 grid-cols-2 gap-1 rounded-xl border border-slate-700/35 bg-slate-950/45 p-0.5 shadow-sm sm:inset-auto sm:right-3 sm:bottom-2 sm:translate-0 sm:border-slate-700 sm:bg-slate-950 sm:shadow-lg"
+            // Fades instead of vanishing; visibility flips only after the fade-out, so the buttons
+            // stay tappable while fading and are unfocusable once gone.
+            className={`absolute top-1/2 left-1/2 z-10 grid -translate-1/2 grid-cols-2 gap-1 rounded-xl border border-slate-700/35 bg-slate-950/45 p-0.5 shadow-sm transition-[opacity,visibility] motion-reduce:transition-none sm:inset-auto sm:right-3 sm:bottom-2 sm:translate-0 sm:border-slate-700 sm:bg-slate-950 sm:shadow-lg ${
+              showTranscriptJumps ? 'visible opacity-100 duration-150' : 'invisible opacity-0 duration-500'
+            }`}
           >
             <button
               type="button"
