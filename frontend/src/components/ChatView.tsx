@@ -36,7 +36,6 @@ import {
   Square,
   Terminal,
   Trash2,
-  User,
   Wrench,
   X,
   XCircle,
@@ -54,7 +53,6 @@ import type {
   PendingPermission,
 } from '../types/api'
 import {
-  LegacyBadge,
   SwitchToLiveButton,
   PermissionCard,
   type PermissionCardState,
@@ -1327,10 +1325,14 @@ const ChatPanel = memo(function ChatPanel({
               key={f}
               onClick={() => setFilterHarness(f)}
               aria-pressed={filterHarness === f}
-              className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] capitalize shrink-0 transition-colors ${
-                filterHarness === f
-                  ? 'bg-slate-800 text-slate-100 font-medium'
-                  : 'text-slate-400 hover:text-slate-200'
+              className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] capitalize shrink-0 transition ${
+                f === 'all'
+                  ? filterHarness === f
+                    ? 'border-slate-700 bg-slate-800 text-slate-100 font-medium'
+                    : 'border-transparent text-slate-400 hover:text-slate-200'
+                  : `${HARNESS_BADGE[f] ?? 'bg-slate-800 text-slate-300 border-slate-700'} ${
+                      filterHarness === f ? 'font-medium ring-1 ring-current' : 'opacity-60 hover:opacity-100'
+                    }`
               }`}
             >
               {f !== 'all' && <HarnessIcon harness={f} />}
@@ -1447,7 +1449,7 @@ const ChatPanel = memo(function ChatPanel({
                     openThread(t.id)
                   }
                 }}
-                className={`group relative touch-pan-y touch-pinch-zoom overflow-hidden rounded-lg p-2.5 cursor-pointer border transition-colors select-none [--thread-action-width:9rem] lg:touch-auto ${FOCUS_RING} ${
+                className={`group relative touch-pan-y touch-pinch-zoom overflow-hidden rounded-lg px-2.5 py-1.5 cursor-pointer border transition-colors select-none [--thread-action-width:9rem] lg:touch-auto ${FOCUS_RING} ${
                   actionsRevealed ? '[--thread-reveal:var(--thread-action-width)]' : '[--thread-reveal:0px]'
                 } ${
                   active
@@ -1456,45 +1458,19 @@ const ChatPanel = memo(function ChatPanel({
                 }`}
               >
                 <div className="min-w-0 transition-transform group-data-[swiping]:transition-none motion-reduce:transition-none max-lg:-translate-x-[var(--thread-reveal)]">
-                  <div className="flex min-h-11 flex-wrap items-center gap-1.5 lg:min-h-0 lg:flex-nowrap lg:pr-16">
+                  <div className="flex min-h-11 items-center gap-2 lg:min-h-0 lg:group-hover:pr-16 lg:group-focus-within:pr-16">
                     <span
-                      className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium uppercase border ${
+                      title={shortHarnessLabel(t.harness_id)}
+                      className={`grid size-6 shrink-0 place-items-center rounded-md border ${
                         HARNESS_BADGE[t.harness_id] ?? 'bg-slate-800 text-slate-300 border-slate-700'
                       }`}
                     >
-                      <HarnessIcon harness={t.harness_id} className="h-2.5 w-2.5" />
-                      {shortHarnessLabel(t.harness_id)}
+                      <HarnessIcon harness={t.harness_id} className="h-3.5 w-3.5" />
+                      <span className="sr-only">{shortHarnessLabel(t.harness_id)}</span>
                     </span>
-                    {t.forked_from_thread_id && (
-                      <span
-                        title="Forked branch thread"
-                        className="inline-flex items-center gap-0.5 rounded bg-slate-800/80 border border-slate-700/70 px-1 py-0.5 text-[9px] text-slate-400"
-                      >
-                        <GitFork className="h-2.5 w-2.5" />
-                      </span>
-                    )}
-                    {t.engine === 'legacy' && <LegacyBadge />}
-                    {t.status === 'running' && (
-                      <span className="h-1.5 w-1.5 rounded-full bg-cyan-400 animate-pulse" />
-                    )}
-                    {!isRenamingThis && (
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation()
-                          setRevealedThreadId(actionsRevealed ? null : t.id)
-                        }}
-                        aria-label={`${actionsRevealed ? 'Hide' : 'Show'} actions for ${t.title}`}
-                        aria-expanded={actionsRevealed}
-                        aria-controls={actionId}
-                        className="ml-auto grid size-11 place-items-center rounded-md text-slate-400 hover:bg-slate-800 hover:text-slate-100 lg:hidden"
-                      >
-                        <MoreHorizontal className="size-5" />
-                      </button>
-                    )}
-                  </div>
-                  {isRenamingThis ? (
+                    {isRenamingThis ? (
                     <div
-                      className="mt-1 flex items-center gap-1"
+                      className="flex min-w-0 flex-1 items-center gap-1"
                       onClick={(e) => e.stopPropagation()}
                     >
                       <input
@@ -1514,12 +1490,35 @@ const ChatPanel = memo(function ChatPanel({
                         className="w-full min-w-0 rounded bg-slate-950 border border-cyan-500/60 px-1.5 py-0.5 text-xs text-slate-100 focus:outline-none"
                       />
                     </div>
-                  ) : (
-                    <div className="mt-1 line-clamp-2 wrap-anywhere text-base leading-snug font-semibold text-slate-100 lg:line-clamp-1 lg:text-sm" title={t.title}>
-                      {t.title}
-                    </div>
-                  )}
-                  <div className="text-[10px] font-mono text-slate-500 truncate">{t.workspace_path}</div>
+                    ) : (
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-sm leading-snug font-semibold text-slate-100" title={t.title}>
+                          {t.title}
+                        </div>
+                        <div className="truncate font-mono text-[10px] text-slate-500">{t.workspace_path}</div>
+                      </div>
+                    )}
+                    {t.forked_from_thread_id && (
+                      <GitFork className="h-3 w-3 shrink-0 text-slate-500" aria-label="Forked branch thread" />
+                    )}
+                    {t.status === 'running' && (
+                      <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-cyan-400 animate-pulse" aria-label="Running" />
+                    )}
+                    {!isRenamingThis && (
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          setRevealedThreadId(actionsRevealed ? null : t.id)
+                        }}
+                        aria-label={`${actionsRevealed ? 'Hide' : 'Show'} actions for ${t.title}`}
+                        aria-expanded={actionsRevealed}
+                        aria-controls={actionId}
+                        className="ml-auto grid size-11 place-items-center rounded-md text-slate-400 hover:bg-slate-800 hover:text-slate-100 lg:hidden"
+                      >
+                        <MoreHorizontal className="size-5" />
+                      </button>
+                    )}
+                  </div>
                 </div>
                 {!isRenamingThis && (
                   <div
@@ -2039,18 +2038,13 @@ const ChatPanel = memo(function ChatPanel({
               <div
                 key={m.id}
                 data-msg-role={m.role}
-                className={`flex gap-3 ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}
+                className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}
               >
-                {m.role === 'assistant' && (
-                  <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-cyan-500/15 border border-cyan-500/30 text-cyan-300 mt-0.5">
-                    <Bot className="h-4 w-4" />
-                  </div>
-                )}
 
                 <div
-                  className={`max-w-[85%] lg:max-w-[78%] space-y-2 ${
+                  className={`space-y-2 ${
                     m.role === 'user'
-                      ? 'rounded-2xl rounded-tr-sm bg-cyan-500/15 border border-cyan-500/30 px-4 py-2.5'
+                      ? 'max-w-[85%] lg:max-w-[78%] rounded-2xl rounded-tr-sm bg-cyan-500/15 border border-cyan-500/30 px-4 py-2.5'
                       : 'flex-1 min-w-0'
                   }`}
                 >
@@ -2268,11 +2262,6 @@ const ChatPanel = memo(function ChatPanel({
                   )}
                 </div>
 
-                {m.role === 'user' && (
-                  <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-slate-800 border border-slate-700 text-slate-300 mt-0.5">
-                    <User className="h-4 w-4" />
-                  </div>
-                )}
               </div>
             ))
           )}
