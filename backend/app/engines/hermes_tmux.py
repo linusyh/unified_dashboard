@@ -42,6 +42,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from app import procinfo
 from app.services.tmux_pty import _clean_shell_env
 
 from . import hermes as hstore
@@ -63,7 +64,6 @@ from .tmux_host import (
     pane_excerpt,
     pid_alive,
     proc_argv,
-    proc_stat,
     prompt_matches,
     send_keys,
     strip_ansi,
@@ -227,10 +227,7 @@ class HermesTurnTracker(TurnTracker):
 
 
 def _comm(pid: int) -> str:
-    try:
-        return Path(f"/proc/{pid}/comm").read_text().strip()
-    except OSError:
-        return ""
+    return procinfo.comm(pid)
 
 
 def is_hermes_cli(pid: int) -> bool:
@@ -249,32 +246,12 @@ def is_hermes_cli(pid: int) -> bool:
     return pid_alive(pid)
 
 
-def _boot_time() -> float:
-    try:
-        for line in Path("/proc/stat").read_text().splitlines():
-            if line.startswith("btime "):
-                return float(line.split()[1])
-    except OSError:
-        pass
-    return 0.0
-
-
 def proc_start_epoch(pid: int) -> float | None:
-    st = proc_stat(pid)
-    if st is None:
-        return None
-    return _boot_time() + st[2] / os.sysconf("SC_CLK_TCK")
+    return procinfo.start_epoch(pid)
 
 
 def proc_tty(pid: int) -> str | None:
-    for fd in (0, 1, 2):
-        try:
-            target = os.readlink(f"/proc/{pid}/fd/{fd}")
-        except OSError:
-            continue
-        if target.startswith("/dev/pts/") or target.startswith("/dev/tty"):
-            return target
-    return None
+    return procinfo.tty(pid)
 
 
 class HermesTmuxEngine(TmuxHostedEngine):
@@ -358,17 +335,10 @@ class HermesTmuxEngine(TmuxHostedEngine):
                     return sid
         if started is None:
             return None
-        try:
-            cwd = os.readlink(f"/proc/{pid}/cwd")
-        except OSError:
-            cwd = None
-        return hstore.newest_session_since(started - 1.0, cwd, self.home)
+        return hstore.newest_session_since(started - 1.0, procinfo.cwd(pid), self.home)
 
     def find_session_tui(self, provider_session_id: str) -> tuple[int | None, str | None]:
-        for entry in Path("/proc").iterdir():
-            if not entry.name.isdigit():
-                continue
-            pid = int(entry.name)
+        for pid in procinfo.all_pids():
             if is_hermes_cli(pid) and self.session_id_of_pid(pid) == provider_session_id:
                 return pid, None
         return None, None

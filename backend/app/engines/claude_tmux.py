@@ -28,6 +28,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from app import procinfo
 from app.services.tmux_pty import _clean_shell_env
 
 from .base import EngineSession, NativeSession
@@ -54,7 +55,6 @@ from .tmux_host import (
     parse_input_box,
     pid_alive,
     proc_argv,
-    proc_stat,
     prompt_matches,
 )
 
@@ -212,9 +212,7 @@ class ClaudeTmuxEngine(TmuxHostedEngine):
             return None
         if not isinstance(data, dict):
             return None
-        st = proc_stat(pid)
-        start = str(data.get("procStart") or "")
-        if st is None or (start.isdigit() and int(start) != st[2]):
+        if not procinfo.start_matches(pid, str(data.get("procStart") or "")):
             return None  # stale entry, pid reused
         return data
 

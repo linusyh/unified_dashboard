@@ -20,7 +20,7 @@ Single-writer protocol: agy's TUI takes an exclusive `flock` on
 `~/.gemini/antigravity-cli/presence/<id>.lock` and warns "Conversation already open" when it
 finds it held. `agy acp` does not take that lock, so this engine takes it on the worker's
 behalf while the dashboard owns the session — a TUI opened by hand then warns instead of
-silently forking — and uses `/proc/locks` plus command lines to find other writers.
+silently forking — and uses the presence lock's holders (`procinfo.flock_holders`) plus command lines to find other writers.
 
 The TUI exits cleanly on SIGTERM (prints "Resume with ...", conversation intact); keystroke
 injection (`/exit`) is not used because it gets appended to whatever is in the composer.
@@ -46,6 +46,7 @@ from typing import Any
 
 import psutil
 
+from app import procinfo
 from app.services.tmux_pty import _clean_shell_env, _run_tmux, resolve_thread_tmux_name
 from app.services.transcript_sync import _agy_key, _unwrap_agy_user_content
 
@@ -921,9 +922,7 @@ class AntigravityEngine(SessionEngine):
         me = os.getpid()
         pids: set[int] = set()
         lock = self.data_dir / "presence" / f"{sid}.lock"
-        with contextlib.suppress(OSError):
-            st = lock.stat()
-            pids.update(_flock_holders(st.st_dev, st.st_ino))
+        pids.update(procinfo.flock_holders(lock))
         for proc in psutil.process_iter(["pid", "cmdline"]):
             try:
                 argv = proc.info.get("cmdline") or []
@@ -977,29 +976,6 @@ def _workspace_paths(uris: Any) -> list[str]:
         if isinstance(u, str) and u.startswith("file://"):
             out.append(os.path.normpath(u[len("file://") :]))
     return out
-
-
-def _flock_holders(dev: int, ino: int) -> set[int]:
-    """PIDs holding a lock on (dev, ino), from /proc/locks."""
-    holders: set[int] = set()
-    try:
-        text = Path("/proc/locks").read_text()
-    except OSError:
-        return holders
-    major, minor = os.major(dev), os.minor(dev)
-    for line in text.splitlines():
-        parts = line.split()
-        # "1: FLOCK  ADVISORY  WRITE 204256 00:20:2812539 0 EOF" (blocked waiters have "->")
-        if "->" in parts:
-            continue
-        try:
-            pid = int(parts[4])
-            dmaj, dmin, lino = parts[5].split(":")
-        except (IndexError, ValueError):
-            continue
-        if int(lino) == ino and int(dmaj, 16) == major and int(dmin, 16) == minor:
-            holders.add(pid)
-    return holders
 
 
 def _has_ancestor(pid: int, ancestors: set[int]) -> bool:

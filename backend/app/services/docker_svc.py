@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sys
 from typing import Any, Iterator
 
 import docker
@@ -7,6 +8,13 @@ from docker.errors import DockerException, NotFound
 
 
 VALID_ACTIONS = {"start", "stop", "restart"}
+
+
+_HINT = (
+    "Start Docker Desktop, OrbStack or Colima (set DOCKER_HOST if its socket is not /var/run/docker.sock)."
+    if sys.platform == "darwin"
+    else "Ensure dockerd is running (`sudo systemctl start docker`) and your user is in the `docker` group."
+)
 
 
 class DockerService:
@@ -17,7 +25,7 @@ class DockerService:
         return {
             "available": False,
             "error": str(exc),
-            "hint": "Ensure dockerd is running (`sudo systemctl start docker`) and your user is in the `docker` group.",
+            "hint": _HINT,
             "containers": [],
         }
 

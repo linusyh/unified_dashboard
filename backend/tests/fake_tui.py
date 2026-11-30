@@ -110,8 +110,14 @@ class State:
             return
         reg = self.home / "sessions"
         reg.mkdir(parents=True, exist_ok=True)
-        stat = Path("/proc/self/stat").read_text()
-        start = stat[stat.rindex(")") + 2 :].split()[19]
+        if sys.platform.startswith("linux"):
+            stat = Path("/proc/self/stat").read_text()
+            start = stat[stat.rindex(")") + 2 :].split()[19]
+        else:  # macOS: Claude records a ctime string
+            start = subprocess.run(
+                ["/bin/ps", "-o", "lstart=", "-p", str(os.getpid())],
+                capture_output=True, text=True, env={**os.environ, "LC_ALL": "C"},
+            ).stdout.strip()  # fmt: skip
         tmux_loc = ""
         if os.environ.get("TMUX_PANE"):
             res = subprocess.run(

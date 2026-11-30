@@ -7,6 +7,10 @@ All notable changes to the Agent Ops Dashboard. The format follows
 ## [Unreleased]
 
 ### Changed
+- **Runs on macOS.** Process inspection goes through `app/procinfo.py` (Linux still reads /proc;
+  macOS uses psutil, ps and lsof), and Codex/OpenCode servers are hosted as detached sessions
+  (`app/detached.py`) where there is no systemd. Telemetry shows Apple GPUs and finds the Tailscale
+  app. The file manager also blocks macOS credential locations, ignoring case, and `~/.claude.json`.
 - **Message ids no longer change when a transcript is re-read.** Each harness's own record id is
   stored with the message (`native_key`): Claude record uuid, Hermes row id, OpenCode message id,
   Antigravity step index, Codex item/turn id. Re-imports match on it first, so a message keeps its

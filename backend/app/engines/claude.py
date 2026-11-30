@@ -57,6 +57,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from app import procinfo
 from app.services.transcript_sync import compaction_meta
 from app.services.tmux_pty import _clean_shell_env, _run_tmux, resolve_thread_tmux_name
 
@@ -150,30 +151,17 @@ def _parse_ts(val: Any, fallback: float) -> float:
 
 
 def _proc_cmdline(pid: int) -> list[str]:
-    try:
-        raw = Path(f"/proc/{pid}/cmdline").read_bytes()
-    except OSError:
-        return []
-    return [p.decode("utf-8", errors="replace") for p in raw.split(b"\0") if p]
+    return procinfo.argv(pid)
 
 
 def _proc_stat(pid: int) -> tuple[int, int] | None:
-    """(ppid, starttime) from /proc/<pid>/stat."""
-    try:
-        stat = Path(f"/proc/{pid}/stat").read_text()
-        fields = stat[stat.rindex(")") + 2 :].split()
-        return int(fields[1]), int(fields[19])
-    except (OSError, ValueError, IndexError):
-        return None
+    """(ppid, start) of a process."""
+    st = procinfo.stat(pid)
+    return (st[1], st[2]) if st else None
 
 
 def _pid_alive(pid: int) -> bool:
-    try:
-        stat = Path(f"/proc/{pid}/stat").read_text()
-        state = stat[stat.rindex(")") + 2 :].split()[0]
-    except (OSError, ValueError, IndexError):
-        return False
-    return state not in ("Z", "X")
+    return procinfo.alive(pid)
 
 
 def _is_descendant(pid: int, ancestor: int) -> bool:
@@ -206,10 +194,7 @@ def find_session_writers(session_id: str, claude_home: Path | None = None) -> li
     """Every live Claude process attached to `session_id` (read-only scan, never signals)."""
     found: dict[int, SessionWriter] = {}
     me = os.getpid()
-    for entry in Path("/proc").iterdir():
-        if not entry.name.isdigit():
-            continue
-        pid = int(entry.name)
+    for pid in procinfo.all_pids():
         if pid == me:
             continue
         argv = _proc_cmdline(pid)
@@ -233,9 +218,7 @@ def find_session_writers(session_id: str, claude_home: Path | None = None) -> li
                 continue
             if pid == me or not _pid_alive(pid):
                 continue
-            st = _proc_stat(pid)
-            proc_start = str(data.get("procStart") or "")
-            if st is None or (proc_start.isdigit() and int(proc_start) != st[1]):
+            if not procinfo.start_matches(pid, str(data.get("procStart") or "")):
                 continue  # stale entry whose pid was reused
             tmux = str(data.get("tmux") or "").split(":", 1)[0] or None
             w = found.get(pid) or SessionWriter(

@@ -23,6 +23,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from app import procinfo
 from app.services.chat_store import chat_store
 from app.services.tmux_pty import describe_tmux_sessions, kill_tmux_session
 
@@ -39,23 +40,12 @@ def _proc_table() -> tuple[dict[int, list[int]], dict[int, str]]:
     """children map and comm for every visible process."""
     children: dict[int, list[int]] = {}
     comm: dict[int, str] = {}
-    for entry in os.scandir("/proc"):
-        if not entry.name.isdigit():
+    for pid in procinfo.all_pids():
+        st = procinfo.stat(pid)
+        if st is None:
             continue
-        pid = int(entry.name)
-        try:
-            stat = Path(f"/proc/{pid}/stat").read_text()
-        except OSError:
-            continue
-        lp, rp = stat.find("("), stat.rfind(")")
-        if lp < 0 or rp < 0:
-            continue
-        comm[pid] = stat[lp + 1 : rp]
-        try:
-            ppid = int(stat[rp + 2 :].split()[1])
-        except (ValueError, IndexError):
-            continue
-        children.setdefault(ppid, []).append(pid)
+        comm[pid] = procinfo.comm(pid)
+        children.setdefault(st[1], []).append(pid)
     return children, comm
 
 
@@ -89,6 +79,8 @@ def _kb_fields(path: str, keys: tuple[str, ...]) -> dict[str, int] | None:
 
 def _process_memory(pid: int) -> tuple[int, int]:
     """(resident, swapped) bytes for one process; PSS-based when available."""
+    if not procinfo.HAS_PROC:
+        return procinfo.memory(pid) or (0, 0)
     roll = _kb_fields(f"/proc/{pid}/smaps_rollup", ("Pss", "SwapPss"))
     if roll and "Pss" in roll:
         return roll["Pss"], roll.get("SwapPss", 0)
@@ -100,11 +92,10 @@ def _ancestors(pid: int) -> set[int]:
     out: set[int] = set()
     while pid > 1 and pid not in out:
         out.add(pid)
-        try:
-            stat = Path(f"/proc/{pid}/stat").read_text()
-            pid = int(stat[stat.rfind(")") + 2 :].split()[1])
-        except (OSError, ValueError, IndexError):
+        st = procinfo.stat(pid)
+        if st is None:
             break
+        pid = st[1]
     return out
 
 

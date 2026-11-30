@@ -236,10 +236,22 @@ def test_multiline_paste_is_one_message(sandbox, flavor) -> None:
     asyncio.run(go())
 
 
+def _tmux_reports_bracketed_paste() -> bool:
+    server = ["tmux", "-L", f"aod-flag-{uuid.uuid4().hex[:6]}", "-f", "/dev/null"]
+    try:
+        subprocess.run([*server, "new-session", "-d", "cat"], check=True, capture_output=True)
+        out = subprocess.run([*server, "display-message", "-p", "#{bracket_paste_flag}"], capture_output=True, text=True)
+        return out.stdout.strip() in ("0", "1")
+    finally:
+        subprocess.run([*server, "kill-server"], capture_output=True)
+
+
 @pytest.mark.parametrize("flavor", ["claude", "agy"])
 def test_multiline_without_bracketed_paste(sandbox, flavor) -> None:
     """A TUI with bracketed paste off would get each newline as Enter (first line submitted
     alone, the rest left in the box); the engine types it with soft newlines instead."""
+    if not _tmux_reports_bracketed_paste():
+        pytest.skip("this tmux has no #{bracket_paste_flag} (the engine then assumes paste is on)")
     engine = _claude(sandbox) if flavor == "claude" else _agy(sandbox)
     engine.extra_env = {**engine.extra_env, "AOD_FAKE_NO_BRACKETED": "1"}
     sess = _session(sandbox)

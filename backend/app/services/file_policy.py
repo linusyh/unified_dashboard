@@ -13,9 +13,14 @@
 from __future__ import annotations
 
 import os
+import sys
+import unicodedata
 from pathlib import Path
 
 from app.config import settings
+
+
+_CASE_INSENSITIVE = sys.platform == "darwin"
 
 
 class PolicyError(PermissionError):
@@ -57,6 +62,26 @@ _HOME_BLOCKED = (
     ".local/share/opencode/auth.json",
     ".config/agent-ops/desktop",
     ".local/share/Trash",
+    ".claude.json",  # MCP server headers (bearer tokens)
+    # macOS
+    "Library/Keychains",
+    "Library/Cookies",
+    "Library/HTTPStorages",
+    "Library/Safari",
+    "Library/Messages",
+    "Library/Mail",
+    "Library/Containers",
+    "Library/Group Containers",
+    "Library/Application Support/Google/Chrome",
+    "Library/Application Support/Chromium",
+    "Library/Application Support/BraveSoftware",
+    "Library/Application Support/Microsoft Edge",
+    "Library/Application Support/Arc",
+    "Library/Application Support/Firefox",
+    "Library/Application Support/Waterfox",
+    "Library/Application Support/Vivaldi",
+    "Library/Application Support/Claude",
+    "Library/Application Support/com.apple.TCC",
 )
 # Anywhere: file names that hold secrets.
 _BLOCKED_NAMES = frozenset(
@@ -69,8 +94,16 @@ _BLOCKED_SUFFIXES = (".pem", ".key", ".p12", ".pfx", ".kdbx", ".keystore", ".jks
 _SYSTEM_BLOCKED = ("/proc", "/sys", "/dev", "/run", "/etc/shadow", "/etc/gshadow", "/root")
 
 
+def _fold(name: str) -> str:
+    """APFS treats `.SSH` and `.ssh` as one file, so macOS checks must ignore case too."""
+    if not _CASE_INSENSITIVE:
+        return name
+    return unicodedata.normalize("NFD", unicodedata.normalize("NFD", name).casefold())
+
+
 def _under(path: Path, root: Path) -> bool:
-    return path == root or root in path.parents
+    p, r = Path(_fold(str(path))), Path(_fold(str(root)))
+    return p == r or r in p.parents
 
 
 def resolve(raw: str) -> Path:
@@ -86,7 +119,7 @@ def resolve(raw: str) -> Path:
 def blocked_reason(path: Path) -> str | None:
     """Why `path` (already resolved) is off limits, or None."""
     h = home()
-    name = path.name
+    name = _fold(path.name)
     if name in _BLOCKED_NAMES or name.startswith(_BLOCKED_PREFIXES) or name.endswith(_BLOCKED_SUFFIXES):
         return "This file can hold credentials, so the file manager won't open it."
     for rel in _HOME_BLOCKED:

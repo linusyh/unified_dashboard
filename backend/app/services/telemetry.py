@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import platform
+import plistlib
 import re
 import shutil
 import subprocess
@@ -13,6 +14,8 @@ from typing import Any
 
 import psutil
 
+
+IS_MAC = platform.system() == "Darwin"
 
 _prev_net: tuple[float, int, int] | None = None
 _pci_name_cache: dict[str, str] = {}
@@ -37,6 +40,9 @@ _IGNORED_FSTYPES = {
     "hugetlbfs",
     "ramfs",
 }
+
+
+_MAC_TAILSCALE = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
 
 
 def warmup_telemetry() -> None:
@@ -238,6 +244,43 @@ async def get_gpu_metrics() -> list[dict[str, Any]]:
 
     # 2. AMD GPUs via Linux amdgpu DRM + hwmon sysfs
     gpus.extend(_collect_amd_gpus(start_index=len(gpus)))
+    if IS_MAC:
+        gpus.extend(await _collect_mac_gpus(start_index=len(gpus)))
+    return gpus
+
+
+async def _collect_mac_gpus(start_index: int = 0) -> list[dict[str, Any]]:
+    """Apple GPUs via ioreg (no root needed). Memory is unified, so total is system RAM;
+    temperature and power need root (powermetrics) and are left empty."""
+    code, out, _ = await _run_cmd(["/usr/sbin/ioreg", "-r", "-d", "1", "-a", "-c", "IOAccelerator"], timeout=1.5)
+    if code != 0 or not out:
+        return []
+    try:
+        entries = plistlib.loads(out.encode())
+    except Exception:
+        return []
+    gpus: list[dict[str, Any]] = []
+    for entry in entries if isinstance(entries, list) else []:
+        stats = entry.get("PerformanceStatistics") or {}
+        util = stats.get("Device Utilization %")
+        used_mb = round((stats.get("In use system memory") or 0) / (1024 * 1024), 1)
+        total_mb = round(psutil.virtual_memory().total / (1024 * 1024), 1)
+        model = entry.get("model")
+        if isinstance(model, bytes):
+            model = model.decode(errors="replace").strip("\0")
+        gpus.append(
+            {
+                "index": start_index + len(gpus),
+                "vendor": "apple",
+                "name": model or "Apple GPU",
+                "utilization_percent": round(float(util), 1) if util is not None else None,
+                "memory_used_mb": used_mb,
+                "memory_total_mb": total_mb,
+                "memory_percent": round((used_mb / total_mb) * 100, 1) if total_mb > 0 else 0.0,
+                "temperature_c": None,
+                "power_draw_w": None,
+            }
+        )
     return gpus
 
 
@@ -272,9 +315,14 @@ def _collect_disks() -> list[dict[str, Any]]:
             continue
         if part.device in seen_devices and part.mountpoint != "/":
             continue
+        # APFS helper volumes (VM, Preboot, ...) share the container with / and Data.
+        if IS_MAC and part.mountpoint.startswith("/System/Volumes/") and part.mountpoint != "/System/Volumes/Data":
+            continue
+        if IS_MAC and part.mountpoint == "/":
+            continue  # sealed system snapshot; Data is the volume that fills up
         try:
             usage = psutil.disk_usage(part.mountpoint)
-        except PermissionError:
+        except OSError:
             continue
         seen_devices.add(part.device)
         disks.append(
@@ -352,7 +400,8 @@ async def get_system_snapshot() -> dict[str, Any]:
             "per_core": [round(x, 1) for x in psutil.cpu_percent(interval=None, percpu=True)],
             "logical_cores": psutil.cpu_count(logical=True) or 0,
             "physical_cores": psutil.cpu_count(logical=False) or 0,
-            "freq_mhz": round(cpu_freq.current, 0) if cpu_freq else None,
+            # psutil reports nonsense (e.g. 4) on some Apple Silicon chips
+            "freq_mhz": round(cpu_freq.current, 0) if cpu_freq and cpu_freq.current >= 100 else None,
         },
         "memory": {
             "total_bytes": mem.total,
@@ -380,6 +429,11 @@ async def get_system_snapshot() -> dict[str, Any]:
 
 async def get_tailscale_status() -> dict[str, Any]:
     binary = shutil.which("tailscale")
+    cli = [binary] if binary else []
+    if not binary and IS_MAC and os.access(_MAC_TAILSCALE, os.X_OK):
+        # The app's binary doubles as the CLI; outside a terminal it needs to be told so.
+        cli = ["/usr/bin/env", "TAILSCALE_BE_CLI=1", _MAC_TAILSCALE]
+        binary = _MAC_TAILSCALE
     if not binary:
         return {
             "installed": False,
@@ -392,7 +446,7 @@ async def get_tailscale_status() -> dict[str, Any]:
             "hint": "Install Tailscale to publish this dashboard privately over your tailnet.",
         }
 
-    code, out, err = await _run_cmd([binary, "status", "--json"], timeout=2.0)
+    code, out, err = await _run_cmd([*cli, "status", "--json"], timeout=2.0)
     if code != 0 or not out:
         return {
             "installed": True,
@@ -402,7 +456,7 @@ async def get_tailscale_status() -> dict[str, Any]:
             "dns_name": None,
             "tailscale_ips": [],
             "serve_status": None,
-            "hint": err or "Start tailscaled with: sudo systemctl enable --now tailscaled",
+            "hint": err or ("Open the Tailscale app and connect." if IS_MAC else "Start tailscaled with: sudo systemctl enable --now tailscaled"),
         }
 
     try:
@@ -420,7 +474,7 @@ async def get_tailscale_status() -> dict[str, Any]:
         }
 
     self_node = data.get("Self") or {}
-    serve_code, serve_out, _ = await _run_cmd([binary, "serve", "status"], timeout=2.0)
+    serve_code, serve_out, _ = await _run_cmd([*cli, "serve", "status"], timeout=2.0)
 
     return {
         "installed": True,
