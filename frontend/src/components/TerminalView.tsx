@@ -18,7 +18,7 @@ import {
 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { api, wsUrl } from '../api/client'
-import type { AccentColor, TmuxSession } from '../types/api'
+import type { AccentColor, HarnessStatus, TmuxSession } from '../types/api'
 import { TEXT_SIZE_EVENT, terminalFontSize } from '../utils/textSize'
 import {
   AGENT_GROUPS,
@@ -38,7 +38,22 @@ const PRESET_HARNESS: Record<string, string> = {
   hermes: 'hermes',
 }
 
+/** "New session" buttons for agent CLIs, shown only when that CLI is installed. */
+const CLI_PRESETS: Array<{ prefix: string; command: string; label: string; color: string }> = [
+  { prefix: 'claude', command: 'claude', label: 'Claude CLI', color: 'text-amber-300' },
+  { prefix: 'codex', command: 'codex', label: 'Codex CLI', color: 'text-emerald-300' },
+  { prefix: 'agy', command: 'agy', label: 'Antigravity CLI', color: 'text-sky-300' },
+  { prefix: 'opencode', command: 'opencode', label: 'OpenCode', color: 'text-violet-400' },
+  { prefix: 'hermes', command: 'hermes chat --cli', label: 'Hermes', color: 'text-rose-400' },
+]
+
+function cliInstalled(h: HarnessStatus): boolean {
+  // Antigravity also counts as installed through its desktop app, which has no `agy` to run.
+  return h.installed && (h.id !== 'antigravity' || Boolean(h.details?.cli_path))
+}
+
 interface TerminalViewProps {
+  harnesses: HarnessStatus[]
   sessions: TmuxSession[]
   activeSession: string | null
   onSelectSession: (name: string) => void
@@ -128,6 +143,7 @@ interface PooledTerm {
 }
 
 export function TerminalView({
+  harnesses,
   sessions,
   activeSession,
   onSelectSession,
@@ -137,6 +153,9 @@ export function TerminalView({
   onSessionChange,
   onOpenThread,
 }: TerminalViewProps) {
+  const presets = CLI_PRESETS.filter((p) =>
+    harnesses.some((h) => h.id === PRESET_HARNESS[p.prefix] && cliInstalled(h)),
+  )
   const [sessionToolsOpen, setSessionToolsOpen] = useState<boolean | null>(null)
   const showSessionTools = sessionToolsOpen ?? !activeSession
   const containerRef = useRef<HTMLDivElement | null>(null)
@@ -668,47 +687,18 @@ export function TerminalView({
             <Plus className="h-3.5 w-3.5" />
             {creating ? 'Creating...' : 'New Shell'}
           </button>
-          <span className="hidden sm:block h-5 w-px bg-slate-800" aria-hidden="true" />
-          <button
-            disabled={creating}
-            onClick={() => createPreset('claude', 'claude')}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 px-2.5 py-1.5 text-xs font-medium text-slate-100 disabled:opacity-50"
-          >
-            <Plus className="h-3.5 w-3.5 text-amber-300" />
-            Claude CLI
-          </button>
-          <button
-            disabled={creating}
-            onClick={() => createPreset('codex', 'codex')}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 px-2.5 py-1.5 text-xs font-medium text-slate-100 disabled:opacity-50"
-          >
-            <Plus className="h-3.5 w-3.5 text-emerald-300" />
-            Codex CLI
-          </button>
-          <button
-            disabled={creating}
-            onClick={() => createPreset('agy', 'agy')}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 px-2.5 py-1.5 text-xs font-medium text-slate-100 disabled:opacity-50"
-          >
-            <Plus className="h-3.5 w-3.5 text-sky-300" />
-            Antigravity CLI
-          </button>
-          <button
-            disabled={creating}
-            onClick={() => createPreset('opencode', 'opencode')}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 px-2.5 py-1.5 text-xs font-medium text-slate-100 disabled:opacity-50"
-          >
-            <Plus className="h-3.5 w-3.5 text-violet-400" />
-            OpenCode
-          </button>
-          <button
-            disabled={creating}
-            onClick={() => createPreset('hermes', 'hermes chat --cli')}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 px-2.5 py-1.5 text-xs font-medium text-slate-100 disabled:opacity-50"
-          >
-            <Plus className="h-3.5 w-3.5 text-rose-400" />
-            Hermes
-          </button>
+          {presets.length > 0 && <span className="hidden sm:block h-5 w-px bg-slate-800" aria-hidden="true" />}
+          {presets.map((p) => (
+            <button
+              key={p.prefix}
+              disabled={creating}
+              onClick={() => createPreset(p.prefix, p.command)}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 px-2.5 py-1.5 text-xs font-medium text-slate-100 disabled:opacity-50"
+            >
+              <Plus className={`h-3.5 w-3.5 ${p.color}`} />
+              {p.label}
+            </button>
+          ))}
         </div>
 
         <div className="flex items-center gap-2">

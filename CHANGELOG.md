@@ -7,6 +7,9 @@ All notable changes to the Agent Ops Dashboard. The format follows
 ## [Unreleased]
 
 ### Changed
+- **Chat and Terminal only offer installed agents.** New thread, Fork, the thread filters, Resume
+  and Terminal's new-session buttons leave out harnesses that aren't installed. Existing threads of
+  such a harness stay listed under All.
 - **Runs on macOS.** Process inspection goes through `app/procinfo.py` (Linux still reads /proc;
   macOS uses psutil, ps and lsof), and Codex/OpenCode servers are hosted as detached sessions
   (`app/detached.py`) where there is no systemd. Telemetry shows Apple GPUs and finds the Tailscale

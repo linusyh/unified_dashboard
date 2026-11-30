@@ -203,6 +203,7 @@ export function relativeTime(unixSeconds: number | null | undefined): string {
 
 export function ResumeSessionPicker({
   engines,
+  installed,
   harnessLabel,
   harnessBadge,
   defaultWorkspace,
@@ -211,6 +212,8 @@ export function ResumeSessionPicker({
   onAdopted,
 }: {
   engines: Record<string, EngineCapabilities>
+  /** Harness ids installed on this machine; only their sessions are listed. */
+  installed: string[]
   harnessLabel: (id: string) => string
   harnessBadge: (id: string) => string
   defaultWorkspace?: string
@@ -219,8 +222,8 @@ export function ResumeSessionPicker({
   onAdopted: (threadId: string) => Promise<void>
 }) {
   const harnessIds = useMemo(
-    () => Object.entries(engines).filter(([, caps]) => caps.list_sessions).map(([id]) => id),
-    [engines],
+    () => Object.entries(engines).filter(([id, caps]) => caps.list_sessions && installed.includes(id)).map(([id]) => id),
+    [engines, installed],
   )
   const [harness, setHarness] = useState<string>('all')
   const [query, setQuery] = useState('')
@@ -264,11 +267,12 @@ export function ResumeSessionPicker({
   }, [harness, harnessIds.length])
 
   const q = query.trim().toLowerCase()
+  const listed = sessions.filter((s) => harnessIds.includes(s.harness_id))
   const visible = q
-    ? sessions.filter((s) =>
+    ? listed.filter((s) =>
         [s.title, s.workspace ?? '', s.provider_session_id].some((v) => v.toLowerCase().includes(q)),
       )
-    : sessions
+    : listed
 
   const choose = async (s: NativeSessionInfo) => {
     if (s.thread_id) {
@@ -295,7 +299,7 @@ export function ResumeSessionPicker({
     }
   }
 
-  const errorEntries = Object.entries(errors)
+  const errorEntries = Object.entries(errors).filter(([id]) => harnessIds.includes(id))
 
   return (
     <div className="fixed inset-0 z-50 flex items-start justify-center p-4 pt-[10vh]">
@@ -322,7 +326,7 @@ export function ResumeSessionPicker({
 
         {harnessIds.length === 0 ? (
           <div className="p-6 text-center text-xs text-slate-400">
-            No harness has a live engine yet, so there are no native sessions to resume.
+            No installed harness has sessions that can be resumed.
           </div>
         ) : (
           <>

@@ -801,7 +801,11 @@ const ChatPanel = memo(function ChatPanel({
   const showMobileList = showThreadList || !activeThreadId
   const [listCollapsed, setListCollapsed] = useState(readListCollapsed)
 
-  const [newHarness, setNewHarness] = useState<string>('claude')
+  // Only installed harnesses are offered (existing threads of others stay under All).
+  const harnessIdsKey = harnesses.filter((h) => h.installed).map((h) => h.id).join(',')
+  const harnessIds = useMemo(() => (harnessIdsKey ? harnessIdsKey.split(',') : []), [harnessIdsKey])
+  const [pickedHarness, setNewHarness] = useState<string>('claude')
+  const newHarness = harnessIds.includes(pickedHarness) ? pickedHarness : (harnessIds[0] ?? '')
   // Prefilled from the backend's default working directory (AOD_DEFAULT_CWD, else home).
   const [newWorkspace, setNewWorkspace] = useState<string>('')
   useEffect(() => {
@@ -1869,11 +1873,6 @@ const ChatPanel = memo(function ChatPanel({
     openThread: (id) => openThread(id),
     openTerminalView,
   }
-  const harnessIdsKey = harnesses.map((h) => h.id).join(',')
-  const harnessIds = useMemo(
-    () => (harnessIdsKey ? harnessIdsKey.split(',') : ['claude', 'codex', 'antigravity', 'opencode', 'hermes']),
-    [harnessIdsKey],
-  )
 
   const activeThreadsCount = threads.filter((t) => !t.archived).length
   const archivedThreadsCount = threads.filter((t) => Boolean(t.archived)).length
@@ -1957,6 +1956,11 @@ const ChatPanel = memo(function ChatPanel({
           <div className="rounded-lg bg-slate-950 border border-slate-800 p-3 space-y-2.5 text-xs">
             <div>
               <div className="text-[11px] text-slate-400 mb-1">Harness</div>
+              {harnessIds.length === 0 && (
+                <div className="text-[11px] text-slate-500">
+                  {harnesses.length === 0 ? 'Checking installed agents…' : 'No agent CLI is installed on this machine.'}
+                </div>
+              )}
               <div className="grid grid-cols-2 gap-1">
                 {harnessIds.map((hid) => {
                   const info = harnesses.find((h) => h.id === hid)
@@ -2016,7 +2020,7 @@ const ChatPanel = memo(function ChatPanel({
             </div>
 
             <button
-              disabled={creating}
+              disabled={creating || !newHarness}
               onClick={handleCreateThread}
               className="w-full rounded-md bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-semibold py-1.5 text-xs disabled:opacity-50"
             >
@@ -2026,7 +2030,7 @@ const ChatPanel = memo(function ChatPanel({
         )}
 
         <div className="flex gap-1 overflow-x-auto">
-          {['all', ...(harnesses.length > 0 ? harnesses.map((h) => h.id) : ['claude', 'codex', 'antigravity', 'opencode', 'hermes'])].map((f) => (
+          {['all', ...harnessIds].map((f) => (
             <button
               key={f}
               onClick={() => setFilterHarness(f)}
@@ -2420,6 +2424,7 @@ const ChatPanel = memo(function ChatPanel({
     >
       {showResumePicker && (
         <ResumeSessionPicker
+          installed={harnessIds}
           engines={engines}
           harnessLabel={shortHarnessLabel}
           harnessBadge={(hid) => HARNESS_BADGE[hid] ?? 'bg-slate-800 text-slate-300 border-slate-700'}
