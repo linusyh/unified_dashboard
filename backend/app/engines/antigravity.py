@@ -47,7 +47,7 @@ from typing import Any
 import psutil
 
 from app.services.tmux_pty import _clean_shell_env, _run_tmux, resolve_thread_tmux_name
-from app.services.transcript_sync import _unwrap_agy_user_content
+from app.services.transcript_sync import _agy_key, _unwrap_agy_user_content
 
 from .base import (
     EngineCapabilities,
@@ -721,7 +721,7 @@ class AntigravityEngine(SessionEngine):
         current: dict[str, Any] | None = None
         open_tools: list[dict[str, Any]] = []
 
-        def assistant(ts: float) -> dict[str, Any]:
+        def assistant(ts: float, rec: dict[str, Any]) -> dict[str, Any]:
             nonlocal current
             if current is None:
                 current = {
@@ -732,6 +732,7 @@ class AntigravityEngine(SessionEngine):
                     "status": "complete",
                     "error": None,
                     "created_at": ts,
+                    **_agy_key(rec),
                 }
                 messages.append(current)
             return current
@@ -758,10 +759,11 @@ class AntigravityEngine(SessionEngine):
                             "status": "complete",
                             "error": None,
                             "created_at": ts,
+                            **_agy_key(rec),
                         }
                     )
             elif rtype == "PLANNER_RESPONSE":
-                msg = assistant(ts)
+                msg = assistant(ts, rec)
                 content = str(rec.get("content") or "").strip()
                 thinking = str(rec.get("thinking") or "").strip()
                 if content:
@@ -795,7 +797,7 @@ class AntigravityEngine(SessionEngine):
                     item = open_tools.pop(0)
                     item["status"], item["output"] = status, output
                 elif output:
-                    assistant(ts)["tool_events"].append(
+                    assistant(ts, rec)["tool_events"].append(
                         {
                             "id": f"agy-step-{rec.get('step_index', idx)}",
                             "name": str(rec.get("tool_name") or rtype.replace("_", " ").title()),

@@ -6,6 +6,15 @@ All notable changes to the Agent Ops Dashboard. The format follows
 
 ## [Unreleased]
 
+### Changed
+- **Message ids no longer change when a transcript is re-read.** Each harness's own record id is
+  stored with the message (`native_key`): Claude record uuid, Hermes row id, OpenCode message id,
+  Antigravity step index, Codex item/turn id. Re-imports match on it first, so a message keeps its
+  id (and `@ref` links keep working) even if its role or text is parsed differently. Text matching
+  remains the fallback for old rows and for Codex rollouts written before Codex recorded ids.
+- **Removed the chat's Sync button.** The transcript is already re-read automatically: while a
+  thread is open, on reconnect, and when you return from Terminal view.
+
 ### Added
 - **References show as links.** A user message's `@ref(...)` shows as a chip with the
   referenced thread's title and message id, and clicking it opens that thread. The context the

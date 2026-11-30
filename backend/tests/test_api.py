@@ -663,6 +663,36 @@ def test_claude_transcript_sync_skips_cli_meta_records(tmp_path, monkeypatch):
     ]
 
 
+def test_replace_messages_keeps_ids_by_native_key(tmp_path):
+    """With the harness's own record id, a message keeps its id even when its role or text
+    is parsed differently (a compaction summary turning from user into system), and a
+    message elsewhere with the same text cannot take it."""
+    from app.services.chat_store import ChatStore
+
+    store = ChatStore(tmp_path / "t.db")
+    t = store.create_thread(harness_id="claude", title="t", workspace_path=str(tmp_path))
+    first = store.replace_messages(
+        t["id"],
+        [
+            {"role": "user", "content": "go on", "native_key": "u1"},
+            {"role": "user", "content": "Summary of earlier work", "native_key": "c1"},
+            {"role": "assistant", "content": "ok", "native_key": "a1"},
+        ],
+    )
+    ids = [m["id"] for m in first]
+    again = store.replace_messages(
+        t["id"],
+        [
+            {"role": "user", "content": "go on", "native_key": "u0"},  # new, same text as u1
+            {"role": "user", "content": "go on!", "native_key": "u1"},  # text changed
+            {"role": "system", "content": "Summary of earlier work, reworded", "native_key": "c1"},
+            {"role": "assistant", "content": "ok", "native_key": "a1"},
+        ],
+    )
+    assert [m["id"] for m in again][1:] == ids
+    assert again[0]["id"] not in ids
+
+
 def test_replace_messages_keeps_ids(tmp_path):
     """A resync from the native transcript keeps message ids (refs and the UI depend on them)."""
     from app.services.chat_store import ChatStore

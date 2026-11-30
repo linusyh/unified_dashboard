@@ -52,6 +52,11 @@ def _unwrap_agy_user_content(raw: str) -> str:
     return text
 
 
+def _agy_key(rec: dict[str, Any]) -> dict[str, Any]:
+    """Antigravity's step index: steps are only ever appended, so it names a step for good."""
+    return {"native_key": f"agy-step:{rec['step_index']}"} if rec.get("step_index") is not None else {}
+
+
 def _load_antigravity_transcript(session_id: str) -> list[dict[str, Any]]:
     brain = Path.home() / ".gemini" / "antigravity" / "brain" / session_id / ".system_generated" / "logs"
     path = brain / "transcript_full.jsonl"
@@ -88,6 +93,7 @@ def _load_antigravity_transcript(session_id: str) -> list[dict[str, Any]]:
                         "status": "complete",
                         "error": None,
                         "created_at": ts,
+                        **_agy_key(rec),
                     }
                 )
         elif rtype == "PLANNER_RESPONSE":
@@ -121,6 +127,7 @@ def _load_antigravity_transcript(session_id: str) -> list[dict[str, Any]]:
                         "status": "complete",
                         "error": None,
                         "created_at": ts,
+                        **_agy_key(rec),
                     }
                 )
                 pending_tools = []
@@ -217,6 +224,7 @@ def _load_claude_transcript(session_id: str) -> list[dict[str, Any]]:
                     "status": "complete",
                     "error": None,
                     "created_at": ts,
+                    "native_key": rec.get("uuid"),
                     "meta": compaction_meta(boundary),
                 }
             )
@@ -238,6 +246,7 @@ def _load_claude_transcript(session_id: str) -> list[dict[str, Any]]:
                             "status": "complete",
                             "error": None,
                             "created_at": ts,
+                            "native_key": rec.get("uuid"),
                         }
                     )
             elif isinstance(content, list):
@@ -271,6 +280,7 @@ def _load_claude_transcript(session_id: str) -> list[dict[str, Any]]:
                             "status": "complete",
                             "error": None,
                             "created_at": ts,
+                            "native_key": rec.get("uuid"),
                         }
                     )
 
@@ -333,6 +343,7 @@ def _load_claude_transcript(session_id: str) -> list[dict[str, Any]]:
                         "status": "complete",
                         "error": None,
                         "created_at": ts,
+                        "native_key": rec.get("uuid"),
                     }
                 )
 
@@ -347,6 +358,11 @@ def _find_codex_session_file(session_id: str) -> Path | None:
         if match.is_file():
             return match
     return None
+
+
+def _codex_key(payload: dict[str, Any]) -> dict[str, Any]:
+    """A rollout item's own id (newer Codex versions write one; older rollouts have none)."""
+    return {"native_key": f"codex-item:{payload['id']}"} if payload.get("id") else {}
 
 
 def _load_codex_transcript(session_id: str) -> list[dict[str, Any]]:
@@ -409,6 +425,7 @@ def _load_codex_transcript(session_id: str) -> list[dict[str, Any]]:
                             "status": "complete",
                             "error": None,
                             "created_at": ts,
+                            **_codex_key(payload),
                         }
                     )
             elif ptype in ("custom_tool_call", "function_call"):
@@ -431,6 +448,7 @@ def _load_codex_transcript(session_id: str) -> list[dict[str, Any]]:
                             "status": "complete",
                             "error": None,
                             "created_at": ts,
+                            **_codex_key(payload),
                         }
                     )
                 else:

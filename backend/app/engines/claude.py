@@ -321,6 +321,7 @@ def _message(role: str, content: str, ts: float, **kw: Any) -> dict[str, Any]:
         "error": None,
         "created_at": ts,
         **({"meta": kw["meta"]} if kw.get("meta") else {}),
+        **({"native_key": kw["native_key"]} if kw.get("native_key") else {}),
     }
 
 
@@ -347,7 +348,7 @@ def load_claude_history(session_id: str, claude_home: Path | None = None) -> lis
             text = content if isinstance(content, str) else "\n".join(
                 str(b.get("text") or "") for b in (content or []) if isinstance(b, dict) and b.get("type") == "text"
             )
-            messages.append(_message("system", text.strip(), ts, meta=compaction_meta(boundary)))
+            messages.append(_message("system", text.strip(), ts, meta=compaction_meta(boundary), native_key=rec.get("uuid")))
             boundary = None
             continue
         if rtype == "attachment":
@@ -360,7 +361,7 @@ def load_claude_history(session_id: str, claude_home: Path | None = None) -> lis
                 and prompt
                 and not prompt.startswith(_NON_PROMPT_PREFIXES)
             ):
-                messages.append(_message("user", prompt, ts))
+                messages.append(_message("user", prompt, ts, native_key=rec.get("uuid")))
             continue
         if rtype == "user":
             texts: list[str] = []
@@ -386,7 +387,7 @@ def load_claude_history(session_id: str, claude_home: Path | None = None) -> lis
                 continue
             if text.startswith(_NON_PROMPT_PREFIXES):
                 continue
-            messages.append(_message("user", text, ts))
+            messages.append(_message("user", text, ts, native_key=rec.get("uuid")))
         elif rtype == "assistant" and isinstance(content, list):
             text_parts: list[str] = []
             thinking_parts: list[str] = []
@@ -424,7 +425,7 @@ def load_claude_history(session_id: str, claude_home: Path | None = None) -> lis
                     )
                 last["tool_events"].extend(new_tools)
             else:
-                messages.append(_message("assistant", text, ts, reasoning=thinking, tool_events=new_tools))
+                messages.append(_message("assistant", text, ts, reasoning=thinking, tool_events=new_tools, native_key=rec.get("uuid")))
     for item in tools.values():
         if item["status"] == "running":
             item["status"] = "done"

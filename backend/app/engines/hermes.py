@@ -258,7 +258,14 @@ def _message(role: str, content: str, ts: float, **kw: Any) -> dict[str, Any]:
         "status": kw.get("status", "complete"),
         "error": None,
         "created_at": ts,
+        **({"native_key": kw["native_key"]} if kw.get("native_key") else {}),
     }
+
+
+
+def _row_key(row: dict[str, Any]) -> str | None:
+    """Hermes' own message row id: what a resync matches on to keep a message's dashboard id."""
+    return f"hermes:{row['id']}" if row.get("id") is not None else None
 
 
 def rows_to_history(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -272,7 +279,7 @@ def rows_to_history(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if role == "user":
             text = str(row.get("content") or "").strip()
             if text and not is_hidden(row):
-                messages.append(_message("user", text, ts))
+                messages.append(_message("user", text, ts, native_key=_row_key(row)))
             continue
         if role == "tool":
             item = tools.get(str(row.get("tool_call_id") or ""))
@@ -300,7 +307,7 @@ def rows_to_history(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 last["reasoning"] = f"{last['reasoning']}\n\n{reasoning}" if last["reasoning"] else reasoning
             last["tool_events"].extend(new_tools)
         else:
-            last = _message("assistant", text, ts, reasoning=reasoning, tool_events=new_tools)
+            last = _message("assistant", text, ts, reasoning=reasoning, tool_events=new_tools, native_key=_row_key(row))
             messages.append(last)
         if interrupted:
             last["status"] = "cancelled"

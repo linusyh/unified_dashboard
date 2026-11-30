@@ -391,7 +391,8 @@ def turns_to_messages(turns: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 if text:
                     messages.append(
                         {"role": "user", "content": text, "reasoning": "", "tool_events": [],
-                         "status": "complete", "error": None, "created_at": ts}
+                         "status": "complete", "error": None, "created_at": ts,
+                         **({"native_key": f"codex-item:{item['id']}"} if item.get("id") else {})}
                     )
                 continue
             if assistant is None:
@@ -418,6 +419,8 @@ def turns_to_messages(turns: list[dict[str, Any]]) -> list[dict[str, Any]]:
             assistant = {"role": "assistant", "content": "", "reasoning": "", "tool_events": [],
                          "status": "complete", "error": None, "created_at": base_ts}
         if assistant is not None:
+            if turn.get("id"):
+                assistant["native_key"] = f"codex-turn:{turn['id']}"  # one reply per turn
             assistant["content"] = "\n\n".join(t for t in texts if t)
             assistant["reasoning"] = "\n\n".join(reasoning)
             if status == "failed":

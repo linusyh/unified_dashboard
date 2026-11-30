@@ -309,7 +309,7 @@ def test_load_history_maps_messages() -> None:
     ]
     hist = run(eng.load_history(SID))
     assert hist[0] == {"role": "user", "content": "hi", "reasoning": "", "tool_events": [], "status": "complete",
-                       "error": None, "created_at": 1_700_000_000.0}
+                       "error": None, "created_at": 1_700_000_000.0, "native_key": "m1"}
     assert hist[1]["content"] == "a\n\nb" and hist[1]["reasoning"] == "hmm"
     assert hist[1]["tool_events"] == [{"id": "c1", "name": "bash", "summary": "command: ls", "status": "error", "output": "boom"}]
     assert [m["status"] for m in hist[2:]] == ["cancelled", "error", "streaming"]

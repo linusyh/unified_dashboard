@@ -108,6 +108,10 @@ class ChatStore:
         if "meta_json" not in msg_cols:
             # Per-message extras, e.g. {"kind": "compaction", "trigger": "auto", "pre_tokens": …}.
             conn.execute("ALTER TABLE messages ADD COLUMN meta_json TEXT")
+        if "native_key" not in msg_cols:
+            # The harness's own id for the record a message came from (Claude: the record uuid).
+            # Resyncs match on it first, so a message keeps its id even if its text or role changes.
+            conn.execute("ALTER TABLE messages ADD COLUMN native_key TEXT")
         if "accept_agent_messages" not in cols:
             # Opt-in: other agents may only message threads that allow it.
             conn.execute("ALTER TABLE threads ADD COLUMN accept_agent_messages INTEGER NOT NULL DEFAULT 0")
@@ -602,29 +606,46 @@ class ChatStore:
 
         Message ids are kept wherever the new history still has the message, so references
         (`@ref(thread=…, msg=…)`, the UI's per-message state) survive a resync and the chat does
-        not re-render every message. Matching, per incoming message: an unused stored message
-        with the same role and content (in order), else the stored message at the same position
-        if it has the same role (e.g. a reply that grew), else a new id.
+        not re-render every message. Matching, per incoming message:
+        1. the stored message with the same `native_key` (the harness's own record id), which
+           holds however the message's text or role is parsed;
+        2. for messages without one, or rows stored before keys were recorded: an unused stored
+           message with the same role and content, else the stored message at the same position
+           with the same role (e.g. a reply that grew);
+        3. else a new id.
         """
         with self._connect() as conn:
             old = conn.execute(
-                "SELECT id, role, content FROM messages WHERE thread_id = ? ORDER BY created_at ASC",
+                "SELECT id, role, content, native_key FROM messages WHERE thread_id = ? ORDER BY created_at ASC",
                 (thread_id,),
             ).fetchall()
             by_content: dict[tuple[str, str], list[str]] = {}
+            by_native: dict[str, str] = {}
             for r in old:
                 by_content.setdefault((r["role"], r["content"] or ""), []).append(r["id"])
+                if r["native_key"]:
+                    by_native.setdefault(r["native_key"], r["id"])
+            # Stored rows another incoming message will claim by key are off-limits to the fallbacks.
+            claimed = {by_native[m["native_key"]] for m in messages if m.get("native_key") in by_native}
             used: set[str] = set()
 
             def _keep_id(idx: int, m: dict[str, Any]) -> str:
+                nk = m.get("native_key")
+                if nk and nk in by_native and by_native[nk] not in used:
+                    return by_native[nk]
                 keys = [(m["role"], m.get("content") or "")]
                 if m["role"] == "system":
                     keys.append(("user", m.get("content") or ""))  # compaction summaries were stored as user before
                 for key in keys:
                     for cand in by_content.get(key, []):
-                        if cand not in used:
+                        if cand not in used and cand not in claimed:
                             return cand
-                if idx < len(old) and old[idx]["role"] == m["role"] and old[idx]["id"] not in used:
+                if (
+                    idx < len(old)
+                    and old[idx]["role"] == m["role"]
+                    and old[idx]["id"] not in used
+                    and old[idx]["id"] not in claimed
+                ):
                     # Not if a later incoming message is an exact match for it (that one keeps it).
                     key = (old[idx]["role"], old[idx]["content"] or "")
                     if not any((x["role"], x.get("content") or "") == key for x in messages[idx + 1 :]):
@@ -641,8 +662,8 @@ class ChatStore:
                     """
                     INSERT INTO messages (
                         id, thread_id, role, content, reasoning,
-                        tool_events_json, status, error, created_at, meta_json
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        tool_events_json, status, error, created_at, meta_json, native_key
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         msg_id,
@@ -655,6 +676,7 @@ class ChatStore:
                         m.get("error"),
                         created_at,
                         json.dumps(m["meta"]) if m.get("meta") else None,
+                        m.get("native_key") or None,
                     ),
                 )
             conn.execute("UPDATE threads SET updated_at = ? WHERE id = ?", (now, thread_id))

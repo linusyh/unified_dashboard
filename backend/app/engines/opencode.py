@@ -921,6 +921,7 @@ class OpencodeEngine(SessionEngine):
             "status": status,
             "error": error,
             "created_at": float(created) / 1000.0 if isinstance(created, (int, float)) else float(idx),
+            **({"native_key": str(info["id"])} if info.get("id") else {}),
         }
 
     async def list_native_sessions(

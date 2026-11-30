@@ -29,7 +29,6 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Pencil,
-  RefreshCw,
   Send,
   Shield,
   SlidersHorizontal,
@@ -1534,7 +1533,8 @@ const ChatPanel = memo(function ChatPanel({
     }
   }, [activeThreadId])
 
-  const handleSyncThread = async () => {
+  // Back from Terminal view: re-read the harness transcript so turns typed there show up.
+  const pullTerminalTurns = async () => {
     if (!activeThreadId || syncing) return
     setSyncing(true)
     setError(null)
@@ -1847,7 +1847,7 @@ const ChatPanel = memo(function ChatPanel({
     if (!thread || !terminalView) return
     terminalViews.delete(thread.id)
     setTerminalView(null)
-    if (!running) void handleSyncThread()
+    if (!running) void pullTerminalTurns()
     requestAnimationFrame(() => jumpTranscript('bottom'))
   }
 
@@ -2365,15 +2365,6 @@ const ChatPanel = memo(function ChatPanel({
           <Archive className="h-3.5 w-3.5 text-slate-400" />
         )}
         <span className="@chat:@max-chatwide:hidden">{thread.archived ? 'Unarchive' : 'Archive'}</span>
-      </button>
-      <button
-        disabled={syncing}
-        onClick={handleSyncThread}
-        className={HEADER_BTN}
-        title="Sync messages from harness native transcript (includes turns sent in CLI terminal)"
-      >
-        <RefreshCw className={`h-3.5 w-3.5 ${syncing ? 'animate-spin text-cyan-400' : 'text-slate-400'}`} />
-        <span className="@chat:@max-chatwide:hidden">Sync</span>
       </button>
       <div
         role="group"
