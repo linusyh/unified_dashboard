@@ -31,6 +31,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.engines import get_engine
+from app.engines.tmux_host import argv_matches, proc_argv, proc_descendants
 from app.main import app
 from app.services.chat_runner import ChatRunHandle, stream_harness_turn
 
@@ -45,7 +46,6 @@ DEFAULT_MODELS = {"opencode": "gptoss/gpt-oss-20b", "antigravity": "gemini-3.8-f
 
 def _model(harness: str) -> str | None:
     return os.environ.get(f"AOD_E2E_MODEL_{harness.upper()}") or DEFAULT_MODELS.get(harness)
-SHELLS = {"bash", "zsh", "fish", "sh"}
 
 
 @pytest.fixture()
@@ -83,21 +83,35 @@ def _scratch(harness: str) -> Path:
     return d
 
 
-def _until(ws, etype: str, limit: int = 20000) -> list[dict[str, Any]]:
+def _accept_trust(tmux_name: str, ws_dir: Path) -> None:
+    """TUI engines (Claude, agy) open on a first-run "trust this folder" prompt for a new dir. The
+    engine leaves it to the user (`awaiting_terminal`); the test answers it, for ITS scratch dir only."""
+    pane = subprocess.run(["tmux", "capture-pane", "-p", "-t", tmux_name], capture_output=True, check=False, text=True).stdout
+    if "trust" not in pane.lower() or str(ws_dir) not in pane.replace("\n", ""):
+        return
+    if "Yes, I trust this folder" in pane and "❯ No, exit" in pane:  # Claude: default is "No, exit"
+        subprocess.run(["tmux", "send-keys", "-t", tmux_name, "Down"], capture_output=True, check=False)
+        time.sleep(0.4)
+    subprocess.run(["tmux", "send-keys", "-t", tmux_name, "Enter"], capture_output=True, check=False)
+
+
+def _until(ws, etype: str, limit: int = 20000, on_waiting=None) -> list[dict[str, Any]]:
     seen = []
     for _ in range(limit):
         evt = ws.receive_json()
         seen.append(evt)
         if evt["type"] == etype:
             return seen
+        if evt["type"] == "awaiting_terminal" and evt.get("active") and on_waiting:
+            on_waiting()
     raise AssertionError(f"never saw {etype}")
 
 
-def _turn(c: TestClient, thread_id: str, prompt: str) -> dict[str, Any]:
+def _turn(c: TestClient, thread_id: str, prompt: str, on_waiting=None) -> dict[str, Any]:
     with c.websocket_connect(f"/ws/chat/{thread_id}") as ws:
         assert ws.receive_json()["type"] == "sync"
         ws.send_json({"type": "send", "prompt": prompt})
-        events = _until(ws, "turn_completed")
+        events = _until(ws, "turn_completed", on_waiting=on_waiting)
     errors = [e["message"] for e in events if e["type"] == "error"]
     done = events[-1]
     assert done["status"] == "complete", f"turn ended {done['status']}: {errors}"
@@ -105,13 +119,17 @@ def _turn(c: TestClient, thread_id: str, prompt: str) -> dict[str, Any]:
     return {"events": events, "text": text, "thread": done["thread"]}
 
 
-def _pane_command(session: str) -> str | None:
+def _tui_running(session: str, harness: str) -> bool:
+    """Whether the harness TUI runs in the session's pane. Walks the pane's process tree like the
+    engine does: `pane_current_command` reports the shell while a TUI started by `sh -c` runs."""
     res = subprocess.run(
-        ["tmux", "display-message", "-p", "-t", session, "#{pane_current_command}"],
-        capture_output=True,
-        text=True,
+        ["tmux", "display-message", "-p", "-t", session, "#{pane_pid}"], capture_output=True, check=False, text=True
     )
-    return res.stdout.strip() if res.returncode == 0 else None
+    if res.returncode != 0 or not res.stdout.strip().isdigit():
+        return False
+    root = int(res.stdout.strip())
+    names = (CLI[harness], "antigravity", "antigravity-cli") if harness == "antigravity" else (CLI[harness],)
+    return any(argv_matches(proc_argv(pid), names) for pid in [root, *proc_descendants(root)])
 
 
 def _wait_for(pred, timeout: float, what: str) -> None:
@@ -156,7 +174,7 @@ def test_live_engine_single_writer_lifecycle(harness, live_app, watchdog):
     tmux_name = f"{harness}-{thread['id'][:8]}"
     try:
         # 1. two turns, one provider session
-        first = _turn(c, thread["id"], prompts[0])
+        first = _turn(c, thread["id"], prompts[0], on_waiting=lambda: _accept_trust(tmux_name, ws_dir))
         assert f"ALPHA-{tag}" in first["text"]
         sid = first["thread"]["provider_session_id"]
         assert sid, "engine never bound a provider session"
@@ -169,16 +187,17 @@ def test_live_engine_single_writer_lifecycle(harness, live_app, watchdog):
         assert res.status_code == 200, res.text
         shared = res.json()["shared_terminal"]
         assert shared == engine.capabilities.shared_terminal
-        _wait_for(lambda: (_pane_command(tmux_name) or "zsh") not in SHELLS, 30, f"{harness} TUI to start in tmux")
+        tmux_name = res.json()["session"]["name"]
+        _wait_for(lambda: _tui_running(tmux_name, harness), 30, f"{harness} TUI to start in tmux")
         time.sleep(3)  # let the TUI finish loading the session
 
         third = _turn(c, thread["id"], prompts[2])  # reclaim happens here for owned engines
         assert f"CHARLIE-{tag}" in third["text"]
         assert third["thread"]["provider_session_id"] == sid
         if not shared:
-            _wait_for(lambda: (_pane_command(tmux_name) or "zsh") in SHELLS, 20, "owned engine to release the TUI")
+            _wait_for(lambda: not _tui_running(tmux_name, harness), 20, "owned engine to release the TUI")
         else:
-            assert (_pane_command(tmux_name) or "zsh") not in SHELLS, "shared TUI should stay attached"
+            assert _tui_running(tmux_name, harness), "shared TUI should stay attached"
 
         # 3. ground truth is linear
         history = c.portal.call(engine.load_history, sid)
@@ -186,7 +205,7 @@ def test_live_engine_single_writer_lifecycle(harness, live_app, watchdog):
         synced = c.get(f"/api/chat/threads/{thread['id']}", params={"sync": "true"}).json()["thread"]
         assert sum(1 for m in synced["messages"] if m["role"] == "user") >= 3
     finally:
-        subprocess.run(["tmux", "kill-session", "-t", tmux_name], capture_output=True)
+        subprocess.run(["tmux", "kill-session", "-t", tmux_name], capture_output=True, check=False)
         shutil.rmtree(ws_dir, ignore_errors=True)
 
 
@@ -196,6 +215,7 @@ def test_live_adopt_outside_session(harness, live_app, watchdog):
     c = live_app
     ws_dir = _scratch(harness)
     tag = uuid.uuid4().hex[:6]
+    tmux_name = None
     try:
         # A session made outside the dashboard (the legacy one-shot CLI path, like a user would).
         async def _outside() -> str | None:
@@ -232,10 +252,15 @@ def test_live_adopt_outside_session(harness, live_app, watchdog):
             thread["messages"] = adopted.json()["thread"]["messages"]
         assert any(f"OUTSIDE-{tag}" in (m["content"] or "") for m in thread["messages"])
 
-        cont = _turn(c, thread["id"], f"Reply with exactly: RESUMED-{tag}")
+        tmux_name = f"{harness}-{thread['id'][:8]}"
+        cont = _turn(
+            c, thread["id"], f"Reply with exactly: RESUMED-{tag}", on_waiting=lambda: _accept_trust(tmux_name, ws_dir)
+        )
         assert f"RESUMED-{tag}" in cont["text"]
         assert cont["thread"]["provider_session_id"] == outside_sid, "adopted session was not resumed"
         history = c.portal.call(engine.load_history, outside_sid)
         _assert_linear(history, [f"OUTSIDE-{tag}", f"RESUMED-{tag}"])
     finally:
+        if tmux_name:
+            subprocess.run(["tmux", "kill-session", "-t", tmux_name], capture_output=True, check=False)
         shutil.rmtree(ws_dir, ignore_errors=True)
