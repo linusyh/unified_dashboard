@@ -118,9 +118,14 @@ export default function App() {
     if (!shell || !viewport) return
 
     // Mobile browsers may shrink only the visual viewport when the keyboard opens.
+    // iOS Safari sometimes reports a bogus height mid-transition (-116 was logged). A negative
+    // height is invalid CSS: the whole shell fell back to auto height, the chat stopped being a
+    // scroll box and jumped to the top. Fall back to 100dvh for anything implausible.
     const updateHeight = () => {
-      if (viewport.scale === 1) shell.style.setProperty('--dashboard-height', `${viewport.height}px`)
-      else shell.style.removeProperty('--dashboard-height')
+      const h = viewport.height
+      if (viewport.scale === 1 && Number.isFinite(h) && h >= 120) {
+        shell.style.setProperty('--dashboard-height', `${Math.round(h)}px`)
+      } else shell.style.removeProperty('--dashboard-height')
     }
     updateHeight()
     viewport.addEventListener('resize', updateHeight)

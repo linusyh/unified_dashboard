@@ -100,6 +100,10 @@ All notable changes to the Agent Ops Dashboard. The format follows
   only on phone-sized screens.
 
 ### Fixed
+- **Chat jumped to the top on iPhone.** iOS Safari sometimes reports a negative visual-viewport
+  height (-116 was logged). It was copied into `--dashboard-height`, which made the shell's height
+  invalid. The chat then grew to its full length (94,233 px), stopped scrolling inside itself and
+  reset to the top. Implausible heights now fall back to `100dvh`.
 - Multi-line messages to a hosted agent arrive as one message even when its terminal has
   bracketed paste switched off at that moment. Before, tmux pasted each newline as Enter:
   seen with Antigravity, which got only the first line, and the rest stayed in its input
