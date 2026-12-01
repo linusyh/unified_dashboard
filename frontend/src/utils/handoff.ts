@@ -15,7 +15,10 @@ export interface MessageRef {
   harness?: string
 }
 
-export type UserSegment = { kind: 'text'; text: string } | { kind: 'ref'; ref: MessageRef }
+export type UserSegment =
+  | { kind: 'text'; text: string }
+  | { kind: 'ref'; ref: MessageRef }
+  | { kind: 'image'; path: string }
 
 const BLOCK_RE = /<(shared_context_handoff|forked_conversation_history)>[\s\S]*?<\/\1>\s*/g
 const REF_RE =
@@ -28,11 +31,15 @@ const BRIEF_HEADER_RE = /### Cross-Harness Context Brief \(`([^`]+)` · `([^`]+)
 // Claude Code's TUI records a large paste inside these tags; the tags are not part of what was typed.
 const PASTE_TAG_RE = /<\/?pasted_content(?: id="[^"]*")?>\n?/g
 
+// Written by the backend for an attached image (app/services/chat_images.py).
+const IMAGE_TOKEN_RE = /\s*\[Attached image: (\/[^\]\n]+)\]/g
+
 export function splitUserMessage(content: string): UserSegment[] | null {
   content = content.replace(PASTE_TAG_RE, '')
   const blocks = content.match(BLOCK_RE)
   REF_RE.lastIndex = 0
-  if (!blocks && !REF_RE.test(content)) return null
+  IMAGE_TOKEN_RE.lastIndex = 0
+  if (!blocks && !REF_RE.test(content) && !IMAGE_TOKEN_RE.test(content)) return null
 
   const titles = new Map<string, { title: string; harness: string }>()
   const briefs: MessageRef[] = []
@@ -47,7 +54,11 @@ export function splitUserMessage(content: string): UserSegment[] | null {
     }
   }
 
-  const text = content.replace(BLOCK_RE, '')
+  const images: UserSegment[] = []
+  const text = content.replace(BLOCK_RE, '').replace(IMAGE_TOKEN_RE, (_m, path: string) => {
+    images.push({ kind: 'image', path })
+    return ''
+  })
   const segments: UserSegment[] = []
   const linked = new Set<string>()
   let last = 0
@@ -73,5 +84,5 @@ export function splitUserMessage(content: string): UserSegment[] | null {
     segments.unshift(...attached, { kind: 'text', text: '\n' })
   }
   if (segments[0]?.kind === 'text') segments[0].text = segments[0].text.replace(/^\s+/, '')
-  return segments
+  return [...segments, ...images]
 }

@@ -5,7 +5,10 @@ import rehypeKatex from 'rehype-katex'
 import remarkGfm from 'remark-gfm'
 import remarkMath from 'remark-math'
 import { CodeBlock } from './CodeBlock'
+import { LocalImage, MarkdownImage } from './ChatImage'
+import { isImagePath } from '../utils/images'
 import { fileUrlPath, openPathInFiles } from '../utils/openPath'
+import { remarkFileLinks } from '../utils/remarkFileLinks'
 
 // The diagram UI (and, from it, the mermaid library) is code-split: nothing loads until a message
 // actually contains a mermaid fence.
@@ -69,13 +72,15 @@ function MermaidFence({ code, start, end }: { code: string; start?: number; end?
   )
 }
 
-const REMARK_PLUGINS = [remarkGfm, remarkMath]
+const REMARK_PLUGINS = [remarkGfm, remarkMath, remarkFileLinks]
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const REHYPE_PLUGINS: any[] = [[rehypeKatex, { strict: false, throwOnError: false }]]
 
 // file:// URLs are kept (they open the Files tab, never navigate); everything else gets the
 // default sanitising (javascript: and friends are dropped).
-function keepFileUrls(url: string): string {
+const DATA_IMAGE_RE = /^data:image\/(png|jpe?g|gif|webp);base64,/i
+function keepFileUrls(url: string, key: string): string {
+  if (key === 'src' && DATA_IMAGE_RE.test(url)) return url
   return fileUrlPath(url) ? url : defaultUrlTransform(url)
 }
 
@@ -104,7 +109,7 @@ const MD_COMPONENTS: Components = {
     const localPath = fileUrlPath(href)
     if (localPath) {
       // file:// links (agents link the files they touched) open in the Files tab.
-      return (
+      const link = (
         <a
           href={href}
           onClick={(e) => {
@@ -116,6 +121,15 @@ const MD_COMPONENTS: Components = {
         >
           {children}
         </a>
+      )
+      if (!isImagePath(localPath)) return link
+      return (
+        <>
+          {link}
+          <span className="block">
+            <LocalImage path={localPath} small linked />
+          </span>
+        </>
       )
     }
     return (
@@ -129,6 +143,7 @@ const MD_COMPONENTS: Components = {
     </a>
     )
   },
+  img: ({ src, alt }) => <MarkdownImage src={typeof src === 'string' ? src : undefined} alt={alt} />,
   table: ({ children }) => (
     <div className="my-2.5 overflow-x-auto rounded-lg border border-slate-800">
       <table className="w-full text-xs border-collapse">{children}</table>

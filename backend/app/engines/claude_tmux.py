@@ -28,6 +28,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from app.services import chat_images
 from app.services.tmux_pty import _clean_shell_env
 
 from .base import EngineSession, NativeSession
@@ -189,6 +190,9 @@ class ClaudeTmuxEngine(TmuxHostedEngine):
         argv += ["--permission-mode", perm]
         if perm == "bypassPermissions":
             argv.append("--allow-dangerously-skip-permissions")
+        # Images attached in chat are readable without a permission prompt. Not --add-dir: that
+        # opens a "trust this directory?" dialog first.
+        argv += ["--allowedTools", f"Read(/{chat_images.uploads_dir()}/**)"]
         if session.model:
             argv += ["--model", session.model]
         if session.effort:

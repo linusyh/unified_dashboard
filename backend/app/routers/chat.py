@@ -6,10 +6,11 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel
 
 from app.engines import EngineSession, SessionEngine, get_engine
+from app.services import chat_images
 from app.services.brain_svc import brain_service
 from app.services.chat_runner import (
     ChatRunHandle,
@@ -330,7 +331,7 @@ def _start_background_turn(
         raise KeyError("Thread not found")
 
     if current["title"].startswith("New ") and not current.get("messages"):
-        short_title = prompt.strip().splitlines()[0][:56]
+        short_title = (chat_images.title_text(prompt).splitlines() or [""])[0][:56]
         if short_title:
             chat_store.update_thread(thread_id, title=short_title)
 
@@ -1066,7 +1067,7 @@ async def adopt_native_session(req: AdoptSessionRequest) -> dict:
     title = (req.title or "").strip()
     if not title:
         first_user = next((m for m in history if m.get("role") == "user" and (m.get("content") or "").strip()), None)
-        title = (first_user["content"].strip().splitlines()[0] if first_user else "Resumed session")[:56]
+        title = ((chat_images.title_text(first_user["content"]).splitlines() or ["Resumed session"])[0] if first_user else "Resumed session")[:56]
     thread = chat_store.create_thread(
         harness_id=req.harness_id,
         title=title,
@@ -1077,6 +1078,21 @@ async def adopt_native_session(req: AdoptSessionRequest) -> dict:
     if history:
         thread["messages"] = chat_store.replace_messages(thread["id"], history)
     return {"thread": thread, "adopted": True}
+
+
+@router.post("/api/chat/images")
+async def upload_chat_image(request: Request) -> dict[str, Any]:
+    """Raw image bytes -> a stored upload to send with a message (`images` on the socket)."""
+    data = bytearray()
+    async for chunk in request.stream():
+        data += chunk
+        if len(data) > chat_images.MAX_IMAGE_BYTES:
+            raise HTTPException(status_code=413, detail="Image too large (20 MB at most).")
+    try:
+        path = await asyncio.to_thread(chat_images.save, bytes(data))
+    except ValueError as exc:
+        raise HTTPException(status_code=415, detail=str(exc)) from exc
+    return {"path": str(path), "size": len(data)}
 
 
 @router.websocket("/ws/chat/{thread_id}")
@@ -1136,6 +1152,13 @@ async def chat_ws(websocket: WebSocket, thread_id: str) -> None:
             action = payload.get("type")
             if action == "send":
                 prompt = str(payload.get("prompt") or "").strip()
+                images = payload.get("images")
+                if isinstance(images, list) and images:
+                    try:
+                        prompt = chat_images.with_images(prompt, [str(x) for x in images])
+                    except ValueError as exc:
+                        queue.put_nowait({"type": "error", "message": str(exc)})
+                        continue
                 if not prompt:
                     continue
                 ctx_ids = payload.get("context_thread_ids")

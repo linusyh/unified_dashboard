@@ -43,6 +43,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
+from app.services import chat_images
+
 from .base import (
     EngineCapabilities,
     EngineSession,
@@ -371,7 +373,12 @@ def _user_text(content: list[Any]) -> str:
         if c.get("type") == "text":
             parts.append(str(c.get("text") or ""))
         elif c.get("type") in ("image", "localImage"):
-            parts.append("[image]")
+            # An image sent from the dashboard is already named in the text.
+            path = str(c.get("path") or "")
+            if not path:
+                parts.append("[image]")
+            elif not any(f"[Attached image: {path}]" in p for p in parts):
+                parts.append(f"[Attached image: {path}]")
     return "\n".join(parts).strip()
 
 
@@ -690,7 +697,10 @@ class CodexEngine(SessionEngine):
         approval, _mode, sandbox_policy = map_permission_mode(session.permission_mode)
         params: dict[str, Any] = {
             "threadId": thread_id,
-            "input": [{"type": "text", "text": prompt, "text_elements": []}],
+            "input": [
+                {"type": "text", "text": prompt, "text_elements": []},
+                *({"type": "localImage", "path": str(p)} for p in chat_images.attached(prompt)),
+            ],
             "approvalPolicy": approval,
             "sandboxPolicy": sandbox_policy,
         }

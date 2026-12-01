@@ -49,6 +49,8 @@ from typing import Any
 
 import httpx
 
+from app.services import chat_images
+
 from .base import EngineCapabilities, EngineSession, NativeSession, PermissionDecision, SessionEngine
 
 log = logging.getLogger(__name__)
@@ -633,7 +635,15 @@ class OpencodeEngine(SessionEngine):
         turn = _Turn(sid, directory, session.permission_mode)
         self._turns[sid] = turn
         try:
-            body: dict[str, Any] = {"parts": [{"type": "text", "text": prompt}]}
+            body: dict[str, Any] = {
+                "parts": [
+                    {"type": "text", "text": prompt},
+                    *(
+                        {"type": "file", "mime": chat_images.mime(p), "filename": p.name, "url": p.as_uri()}
+                        for p in chat_images.attached(prompt)
+                    ),
+                ]
+            }
             if (model := _split_model(session.model)) is not None:
                 body["model"] = model
             if session.effort:

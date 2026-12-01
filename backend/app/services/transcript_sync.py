@@ -397,6 +397,9 @@ def _load_codex_transcript(session_id: str) -> list[dict[str, Any]]:
                     if not isinstance(item, dict):
                         continue
                     if item.get("type") in ("input_text", "output_text", "text") and item.get("text"):
+                        # Codex wraps each image in <image name=… path=…> … </image> text items.
+                        if role == "user" and re.fullmatch(r"</?image\b[^>]*>", str(item["text"]).strip()):
+                            continue
                         parts.append(str(item["text"]))
                 text = "\n".join(parts).strip()
                 if not text:

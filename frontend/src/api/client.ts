@@ -106,6 +106,11 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify({ path, content, expected_mtime: opts.expectedMtime ?? null, create: Boolean(opts.create) }),
     }),
+  uploadChatImage: async (image: Blob) => {
+    const resp = await fetch('/api/chat/images', { method: 'POST', body: image })
+    if (!resp.ok) throw new Error((await resp.text()) || `HTTP ${resp.status}`)
+    return (await resp.json()) as { path: string; size: number }
+  },
   uploadFile: async (dir: string, file: File, overwrite = false) => {
     const qs = new URLSearchParams({ dir, name: file.name, overwrite: String(overwrite) })
     const resp = await fetch(`/api/files/upload?${qs}`, { method: 'PUT', body: file })

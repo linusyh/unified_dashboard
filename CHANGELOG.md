@@ -16,6 +16,18 @@ All notable changes to the Agent Ops Dashboard. The format follows
   thread is open, on reconnect, and when you return from Terminal view.
 
 ### Added
+- **Images in chat replies.** `![](…)` with an absolute, `file://` or workspace-relative path
+  shows a thumbnail, and so does any `file://` link to an image, including bare `file:///…` URLs,
+  which are now links. Thumbnails have a fixed height so loading never moves the transcript; a
+  click opens full size, with Files and new-tab buttons. Local images go through the file
+  manager's credential blocklist, and a missing or blocked one says why. Remote images load only
+  when clicked, so a reply can't make the browser contact another server by itself.
+- **Send images.** Paste, drop or pick up to 10 per message (PNG, JPEG, GIF, WebP; 20 MB each).
+  Other formats the browser can read (HEIC on Apple devices) and pictures over 4 MB become JPEG.
+  They are stored under `<data dir>/uploads` and named in the message as
+  `[Attached image: /path]`, which the chat shows as the picture, also after a transcript
+  re-read. Codex and OpenCode get the image itself; the terminal-hosted agents open the path, and
+  Claude sessions start with a read-only allow rule for that folder.
 - **References show as links.** A user message's `@ref(...)` shows as a chip with the
   referenced thread's title and message id, and clicking it opens that thread. The context the
   dashboard injected for the agent (`<shared_context_handoff>`, a fork's

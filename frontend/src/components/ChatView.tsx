@@ -19,6 +19,7 @@ import {
   GitFork,
   History,
   Hourglass,
+  ImagePlus,
   Layers,
   Link2,
   Loader2,
@@ -40,6 +41,7 @@ import {
   XCircle,
 } from 'lucide-react'
 import { splitUserMessage, type MessageRef } from '../utils/handoff'
+import { IMAGE_ACCEPT, imageFiles, MAX_CHAT_IMAGES, prepareImage } from '../utils/images'
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { api, errorText, wsUrl } from '../api/client'
 import type {
@@ -62,6 +64,7 @@ import {
 import { ThreadTerminal } from './ThreadTerminal'
 import { ChatSplitLayout } from './ChatSplitLayout'
 import { AgentEnvelopeView, AgentInboxButton, parseAgentEnvelope } from './AgentMessaging'
+import { ImageBaseContext, LocalImage } from './ChatImage'
 import { MarkdownMessage } from './MarkdownMessage'
 import { HarnessIcon } from './HarnessIcon'
 import { ThreadIdChip } from './ThreadIdChip'
@@ -437,7 +440,16 @@ function MessageContent({
       return (
         <div className="text-sm leading-relaxed text-slate-100 whitespace-pre-wrap break-words">
           {segments.map((seg, i) =>
-            seg.kind === 'text' ? seg.text : <RefChip key={i} r={seg.ref} onOpenThread={onOpenThread} />,
+            seg.kind === 'text' ? (
+              seg.text
+            ) : seg.kind === 'ref' ? (
+              <RefChip key={i} r={seg.ref} onOpenThread={onOpenThread} />
+            ) : null,
+          )}
+          {segments.some((seg) => seg.kind === 'image') && (
+            <div className="flex flex-wrap gap-x-2 whitespace-normal">
+              {segments.map((seg, i) => seg.kind === 'image' && <LocalImage key={i} path={seg.path} small />)}
+            </div>
           )}
         </div>
       )
@@ -445,6 +457,13 @@ function MessageContent({
     return <div className="text-sm leading-relaxed text-slate-100 whitespace-pre-wrap break-words">{content}</div>
   }
   return <MarkdownMessage content={content} streaming={streaming} />
+}
+
+/** An image in the composer; `path` is set once it is uploaded. */
+interface PendingImage {
+  id: string
+  preview: string
+  path: string | null
 }
 
 /**
@@ -865,6 +884,13 @@ const ChatPanel = memo(function ChatPanel({
   const [droppingTerminal, setDroppingTerminal] = useState(false)
   const [syncing, setSyncing] = useState(false)
   const [attachedContextIds, setAttachedContextIds] = useState<string[]>([])
+  // Images to send with the next message: uploaded as soon as they are added.
+  const [pendingImages, setPendingImages] = useState<PendingImage[]>([])
+  const pendingImagesRef = useRef(pendingImages)
+  pendingImagesRef.current = pendingImages
+  const imageInputRef = useRef<HTMLInputElement>(null)
+  const [draggingImages, setDraggingImages] = useState(false)
+  useEffect(() => () => pendingImagesRef.current.forEach((p) => URL.revokeObjectURL(p.preview)), [])
   // "@" mention picker: open while the caret sits right after an "@word" token in the composer.
   const [mention, setMention] = useState<{ start: number; query: string } | null>(null)
   const [mentionIndex, setMentionIndex] = useState(0)
@@ -1752,11 +1778,37 @@ const ChatPanel = memo(function ChatPanel({
     onSelectThread(threadId)
   }
 
-  const sendNow = (text: string, contextIds: string[]) => {
+  const addImages = (files: File[]) => {
+    const room = MAX_CHAT_IMAGES - pendingImagesRef.current.length
+    if (files.length > room) setError(`At most ${MAX_CHAT_IMAGES} images per message.`)
+    for (const file of files.slice(0, Math.max(0, room))) {
+      const id = Math.random().toString(36).slice(2)
+      const item: PendingImage = { id, preview: URL.createObjectURL(file), path: null }
+      setPendingImages((prev) => [...prev, item])
+      prepareImage(file)
+        .then((blob) => api.uploadChatImage(blob))
+        .then(({ path }) => setPendingImages((prev) => prev.map((p) => (p.id === id ? { ...p, path } : p))))
+        .catch((err) => {
+          removeImage(id)
+          setError(`Could not attach the image: ${errorText(err)}`)
+        })
+    }
+  }
+
+  const removeImage = (id: string) => {
+    const item = pendingImagesRef.current.find((p) => p.id === id)
+    if (item) URL.revokeObjectURL(item.preview)
+    setPendingImages((prev) => prev.filter((p) => p.id !== id))
+  }
+
+  const imagesUploading = pendingImages.some((p) => p.path === null)
+  const canSend = wsReady && !imagesUploading && Boolean(prompt.trim() || pendingImages.length)
+
+  const sendNow = (text: string, contextIds: string[], images: string[]) => {
     if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return false
     followTranscript.current = true
     setError(null)
-    wsRef.current.send(JSON.stringify({ type: 'send', prompt: text, context_thread_ids: contextIds }))
+    wsRef.current.send(JSON.stringify({ type: 'send', prompt: text, context_thread_ids: contextIds, images }))
     return true
   }
 
@@ -1764,9 +1816,12 @@ const ChatPanel = memo(function ChatPanel({
    * backend holds them until the current turn ends, for harnesses without a queue). */
   const sendPrompt = () => {
     const trimmed = prompt.trim()
-    if (!trimmed || !wsReady || !activeThreadId) return
-    if (!sendNow(trimmed, attachedContextIds)) return
+    if (!canSend || !activeThreadId) return
+    const images = pendingImages.flatMap((p) => (p.path ? [p.path] : []))
+    if (!sendNow(trimmed, attachedContextIds, images)) return
     setPrompt('')
+    pendingImages.forEach((p) => URL.revokeObjectURL(p.preview))
+    setPendingImages([])
     setAttachedContextIds([])
     setMention(null)
   }
@@ -2448,7 +2503,28 @@ const ChatPanel = memo(function ChatPanel({
       {mode !== 'list' && (
       <div
         className={`${mode === 'pane' || !showMobileList ? 'flex' : 'hidden'} lg:flex flex-1 flex-col min-w-0 bg-slate-950/60 relative @container`}
+        onDragOver={(e) => {
+          if (!thread || terminalView || !e.dataTransfer.types.includes('Files')) return
+          e.preventDefault()
+          setDraggingImages(true)
+        }}
+        onDragLeave={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDraggingImages(false)
+        }}
+        onDrop={(e) => {
+          setDraggingImages(false)
+          if (!thread || terminalView || !e.dataTransfer.types.includes('Files')) return
+          e.preventDefault()
+          const files = imageFiles(e.dataTransfer)
+          if (files.length) addImages(files)
+          else setError('Only images can be attached.')
+        }}
       >
+        {draggingImages && (
+          <div className="pointer-events-none absolute inset-2 z-40 grid place-items-center rounded-xl border-2 border-dashed border-cyan-500/60 bg-slate-950/80 text-sm text-cyan-200">
+            Drop images to attach them
+          </div>
+        )}
         {/* Header */}
         <div className="border-b border-slate-800/80 bg-slate-900/70">
         <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 px-2 py-2 @chat:px-4 @chat:py-3">
@@ -2751,6 +2827,7 @@ const ChatPanel = memo(function ChatPanel({
                 </button>
               </div>
             )}
+            <ImageBaseContext.Provider value={thread.workspace_path}>
             {messages.slice(windowStart).map((m, j) => (
               <MessageItem
                 key={m.id}
@@ -2768,6 +2845,7 @@ const ChatPanel = memo(function ChatPanel({
                 actions={messageActions}
               />
             ))}
+            </ImageBaseContext.Provider>
             </>
           )}
           </div>
@@ -2837,6 +2915,29 @@ const ChatPanel = memo(function ChatPanel({
         {/* Composer */}
         {thread && (
           <div className="shrink-0 p-2 @chat:p-3 border-t border-slate-800/80 bg-slate-900/70 space-y-2">
+            {pendingImages.length > 0 && (
+              <div className="flex flex-wrap gap-2" aria-label="Images to send">
+                {pendingImages.map((p) => (
+                  <div key={p.id} className="relative size-16 rounded-lg border border-slate-700 bg-slate-950">
+                    <img src={p.preview} alt="" className="size-full rounded-lg object-cover" />
+                    {p.path === null && (
+                      <span className="absolute inset-0 grid place-items-center rounded-lg bg-slate-950/60">
+                        <Loader2 className="size-4 animate-spin text-cyan-300" aria-label="Uploading" />
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => removeImage(p.id)}
+                      aria-label="Remove image"
+                      title="Remove image"
+                      className={`absolute -right-2 -top-2 grid size-7 place-items-center rounded-full border border-slate-600 bg-slate-900 text-slate-200 hover:bg-slate-800 ${FOCUS_RING}`}
+                    >
+                      <X className="size-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
             {/* Composer toolbar: attached context chips + Model / Effort / Permission selectors.
                 On phones it folds behind the single options button next to the input. */}
             <div
@@ -3065,6 +3166,27 @@ const ChatPanel = memo(function ChatPanel({
                   </span>
                 )}
               </button>
+              <input
+                ref={imageInputRef}
+                type="file"
+                accept={IMAGE_ACCEPT}
+                multiple
+                hidden
+                onChange={(e) => {
+                  addImages(Array.from(e.target.files ?? []))
+                  e.target.value = ''
+                }}
+              />
+              <button
+                type="button"
+                onClick={() => imageInputRef.current?.click()}
+                disabled={!wsReady}
+                aria-label="Attach images"
+                title="Attach images (or paste / drop them here)"
+                className={`inline-flex h-[44px] w-11 shrink-0 items-center justify-center rounded-xl border border-slate-800 bg-slate-950 text-slate-300 hover:bg-slate-900 disabled:opacity-60 ${FOCUS_RING}`}
+              >
+                <ImagePlus className="h-4 w-4" />
+              </button>
               <textarea
                 rows={2}
                 name="agent-chat-message"
@@ -3082,6 +3204,13 @@ const ChatPanel = memo(function ChatPanel({
                 }}
                 onSelect={(e) => updateMention(e.currentTarget.value, e.currentTarget.selectionStart)}
                 onBlur={() => setMention(null)}
+                onPaste={(e) => {
+                  // Office apps put a picture of copied text beside the text: prefer the text.
+                  const files = imageFiles(e.clipboardData)
+                  if (files.length === 0 || e.clipboardData.getData('text/plain')) return
+                  e.preventDefault()
+                  addImages(files)
+                }}
                 aria-controls={mention ? `${uid}-chat-mention-picker` : undefined}
                 aria-expanded={Boolean(mention)}
                 onKeyDown={(e) => {
@@ -3126,23 +3255,31 @@ const ChatPanel = memo(function ChatPanel({
               />
               {running && (
                 <button
+                  aria-label="Stop"
                   onClick={cancelTurn}
                   title="Stop the current turn (messages you sent after it still go through)"
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 px-4 py-2.5 text-xs font-semibold text-rose-200 h-[44px]"
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 px-3.5 @chat:px-4 py-2.5 text-xs font-semibold text-rose-200 h-[44px]"
                 >
-                  <Square className="h-3.5 w-3.5" />
-                  Stop
+                  <Square className="h-4 w-4 @chat:h-3.5 @chat:w-3.5" />
+                  <span className="hidden @chat:inline">Stop</span>
                 </button>
               )}
-              {(!running || prompt.trim()) && (
+              {(!running || prompt.trim() || pendingImages.length > 0) && (
                 <button
-                  disabled={!prompt.trim() || !wsReady}
+                  aria-label="Send"
+                  disabled={!canSend}
                   onClick={sendPrompt}
-                  title={running ? 'Send now: the agent picks it up after its current turn' : undefined}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 px-4 py-2.5 text-xs font-semibold h-[44px] disabled:opacity-40 transition-colors"
+                  title={
+                    imagesUploading
+                      ? 'Uploading images…'
+                      : running
+                        ? 'Send now: the agent picks it up after its current turn'
+                        : undefined
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 px-3.5 @chat:px-4 py-2.5 text-xs font-semibold h-[44px] disabled:opacity-40 transition-colors"
                 >
-                  <Send className="h-3.5 w-3.5" />
-                  Send
+                  <Send className="h-4 w-4 @chat:h-3.5 @chat:w-3.5" />
+                  <span className="hidden @chat:inline">Send</span>
                 </button>
               )}
             </div>
