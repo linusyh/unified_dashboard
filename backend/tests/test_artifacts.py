@@ -175,3 +175,89 @@ def test_artifact_mcp_tools(isolated_artifacts: ArtifactService) -> None:
     # get_artifact (specific version)
     v1 = json.loads(mcp_server._execute_tool("get_artifact", {"artifact_id": art_id, "version": 1}))
     assert "<circle" in v1["files"]["index.svg"]
+
+
+def test_render_artifact_standalone_html_and_svg(isolated_artifacts: ArtifactService) -> None:
+    client = TestClient(app)
+
+    # Multi-file HTML artifact (also tests href-before-rel attribute order and backslash/closing-tag safety)
+    r = client.post(
+        "/api/artifacts",
+        json={
+            "title": "XCL <Findings>",
+            "kind": "html",
+            "files": {
+                "index.html": (
+                    "<!doctype html><html><head>"
+                    '<link href="./styles.css" rel="stylesheet" />'
+                    "</head><body><h1>v1</h1>"
+                    '<script defer src="./app.js"></script>'
+                    "</body></html>"
+                ),
+                "styles.css": r'body::before { content: "\2022"; } /* </style> */',
+                "app.js": r"const re = /\d+/; const s = '</script>';",
+            },
+        },
+    )
+    assert r.status_code == 201, r.text
+    art_id = r.json()["artifact"]["id"]
+
+    # Create v2 with its own <title>
+    r2 = client.post(
+        f"/api/artifacts/{art_id}/versions",
+        json={
+            "files": {
+                "index.html": "<!doctype html><html><head><title>Custom Title</title></head><body><h1>v2</h1></body></html>",
+            },
+            "expected_version": 1,
+        },
+    )
+    assert r2.status_code == 201
+
+    # Latest render serves v2 with sandboxed CSP and no-store cache headers
+    res_latest = client.get(f"/api/artifacts/{art_id}/render")
+    assert res_latest.status_code == 200
+    assert res_latest.headers["content-type"].startswith("text/html")
+    csp = res_latest.headers["content-security-policy"]
+    assert "sandbox allow-scripts" in csp
+    assert "allow-same-origin" not in csp
+    assert "connect-src 'none'" in csp
+    assert res_latest.headers["cache-control"] == "no-store"
+    assert res_latest.headers["x-content-type-options"] == "nosniff"
+    assert res_latest.headers["referrer-policy"] == "no-referrer"
+    assert "<h1>v2</h1>" in res_latest.text
+    assert "<title>Custom Title</title>" in res_latest.text
+    assert "XCL &lt;Findings&gt;" not in res_latest.text
+
+    # Historical version render via /versions/1/render and ?version=1 inlines CSS/JS and injects escaped title
+    for url in (f"/api/artifacts/{art_id}/versions/1/render", f"/api/artifacts/{art_id}/render?version=1"):
+        res_v1 = client.get(url)
+        assert res_v1.status_code == 200
+        assert "<title>XCL &lt;Findings&gt;</title>" in res_v1.text
+        assert '<style data-artifact-file="styles.css">' in res_v1.text
+        assert r'content: "\2022"' in res_v1.text
+        assert r"<\/style>" in res_v1.text
+        assert '<script defer data-artifact-file="app.js">' in res_v1.text
+        assert r"const re = /\d+/;" in res_v1.text
+        assert r"<\/script>" in res_v1.text
+
+    # SVG artifact renders as a full-viewport HTML page
+    r_svg = client.post(
+        "/api/artifacts",
+        json={
+            "title": "Pipeline Diagram",
+            "kind": "svg",
+            "files": {"index.svg": "<svg xmlns='http://www.w3.org/2000/svg'><circle r='10'/></svg>"},
+        },
+    )
+    assert r_svg.status_code == 201
+    svg_id = r_svg.json()["artifact"]["id"]
+    res_svg = client.get(f"/api/artifacts/{svg_id}/render")
+    assert res_svg.status_code == 200
+    assert "<title>Pipeline Diagram</title>" in res_svg.text
+    assert "<circle r='10'/>" in res_svg.text
+    assert "sandbox allow-scripts" in res_svg.headers["content-security-policy"]
+
+    # Missing artifact or version -> 404
+    assert client.get("/api/artifacts/art_missing/render").status_code == 404
+    assert client.get(f"/api/artifacts/{art_id}/versions/99/render").status_code == 404

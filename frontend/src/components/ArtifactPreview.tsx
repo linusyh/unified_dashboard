@@ -1,4 +1,4 @@
-import { AlertTriangle, Monitor, RefreshCw, Smartphone, Tablet, Terminal, Trash2 } from 'lucide-react'
+import { AlertTriangle, ExternalLink, Monitor, RefreshCw, Smartphone, Tablet, Terminal, Trash2 } from 'lucide-react'
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { ArtifactKind } from '../types/api'
 
@@ -15,6 +15,8 @@ interface ArtifactPreviewProps {
   kind: ArtifactKind
   entrypoint: string
   files: Record<string, string>
+  fullPageUrl?: string
+  fullPageTitle?: string
 }
 
 function normalizeRel(raw: string): string {
@@ -150,7 +152,7 @@ ${html}
 </html>`
 }
 
-export function ArtifactPreview({ kind, entrypoint, files }: ArtifactPreviewProps) {
+export function ArtifactPreview({ kind, entrypoint, files, fullPageUrl, fullPageTitle }: ArtifactPreviewProps) {
   const channelId = useId()
   const iframeRef = useRef<HTMLIFrameElement>(null)
   const [viewport, setViewport] = useState<ViewportPreset>('full')
@@ -249,6 +251,18 @@ export function ArtifactPreview({ kind, entrypoint, files }: ArtifactPreviewProp
           >
             <RefreshCw className="h-3.5 w-3.5" />
           </button>
+          {fullPageUrl && (
+            <a
+              href={fullPageUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 rounded bg-cyan-500/15 border border-cyan-500/30 px-2 py-1 text-[11px] font-medium text-cyan-200 hover:bg-cyan-500/25 transition-colors"
+              title={fullPageTitle ?? 'Open full screen in its own webpage'}
+            >
+              <ExternalLink className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Open page</span>
+            </a>
+          )}
         </div>
       </div>
 

@@ -515,6 +515,10 @@ export const api = {
         body: JSON.stringify({ summary }),
       },
     ),
+  artifactRenderUrl: (id: string, version?: number) =>
+    version != null
+      ? `/api/artifacts/${encodeURIComponent(id)}/versions/${version}/render`
+      : `/api/artifacts/${encodeURIComponent(id)}/render`,
 }
 
 export function formatBytes(bytes: number): string {

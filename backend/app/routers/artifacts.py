@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException, Query
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
 from app.services.artifact_svc import (
+    STANDALONE_ARTIFACT_CSP,
     ArtifactNotFoundError,
     ArtifactValidationError,
     ArtifactVersionConflictError,
@@ -159,6 +161,36 @@ async def create_artifact_version(artifact_id: str, payload: CreateVersionReques
     except Exception as exc:
         raise _handle_error(exc) from exc
     return res
+
+
+def _render_response(artifact_id: str, version: int | None = None) -> HTMLResponse:
+    try:
+        doc = artifact_service.render_artifact(artifact_id, version=version)
+    except Exception as exc:
+        raise _handle_error(exc) from exc
+    return HTMLResponse(
+        content=doc,
+        media_type="text/html; charset=utf-8",
+        headers={
+            "Content-Security-Policy": STANDALONE_ARTIFACT_CSP,
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+            "Referrer-Policy": "no-referrer",
+        },
+    )
+
+
+@router.get("/{artifact_id}/render")
+async def render_artifact(
+    artifact_id: str,
+    version: int | None = Query(default=None, ge=1),
+) -> HTMLResponse:
+    return _render_response(artifact_id, version=version)
+
+
+@router.get("/{artifact_id}/versions/{version}/render")
+async def render_artifact_version(artifact_id: str, version: int) -> HTMLResponse:
+    return _render_response(artifact_id, version=version)
 
 
 @router.get("/{artifact_id}/versions/{version}")

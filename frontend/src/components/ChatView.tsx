@@ -26,6 +26,7 @@ import {
   Menu,
   MessageSquare,
   MessageSquarePlus,
+  Minimize2,
   MoreHorizontal,
   PanelLeftClose,
   PanelLeftOpen,
@@ -234,25 +235,69 @@ function SystemNote({ m }: { m: ChatMessage }) {
       : '',
   ].filter(Boolean)
   return (
-    <div data-msg-role="system" className="py-1">
+    <div data-msg-role="system" className={compaction ? 'py-2.5' : 'py-2'}>
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
-        className="group flex w-full items-center gap-3 text-[11px] text-slate-500 hover:text-slate-300"
+        className={`group flex w-full items-center gap-3 ${
+          compaction ? 'text-sm' : 'text-xs font-medium text-slate-300 hover:text-slate-100'
+        }`}
       >
-        <span className="h-px flex-1 bg-slate-800 group-hover:bg-slate-700" />
-        <span className="inline-flex shrink-0 items-center gap-1.5">
-          <ChevronRight className={`h-3 w-3 transition-transform ${open ? 'rotate-90' : ''}`} />
-          {compaction ? 'Context compacted' : 'Harness note'}
-          {detail.length > 0 && <span className="text-slate-600">· {detail.join(' · ')}</span>}
+        <span
+          className={`h-px flex-1 transition-colors ${
+            compaction
+              ? 'bg-amber-500/45 group-hover:bg-amber-400/70'
+              : 'bg-slate-700/80 group-hover:bg-slate-600'
+          }`}
+        />
+        <span
+          className={`inline-flex max-w-full flex-wrap items-center justify-center rounded-full border transition-colors ${
+            compaction
+              ? 'gap-x-2 gap-y-0.5 border-amber-400/50 bg-amber-500/15 px-3.5 py-1.5 font-medium text-amber-200 shadow-xs group-hover:border-amber-400/75 group-hover:bg-amber-500/20'
+              : 'gap-x-1.5 gap-y-0.5 border-slate-700/90 bg-slate-900/90 px-3 py-1 group-hover:border-slate-600 group-hover:bg-slate-800/80'
+          }`}
+        >
+          <ChevronRight
+            className={`shrink-0 transition-transform ${compaction ? 'h-4 w-4 text-amber-300' : 'h-3.5 w-3.5 text-slate-400'} ${
+              open ? 'rotate-90' : ''
+            }`}
+          />
+          {compaction && <Minimize2 className="h-3.5 w-3.5 shrink-0 text-amber-300" />}
+          <span className={compaction ? 'font-semibold' : ''}>
+            {compaction ? 'Context compacted' : 'Harness note'}
+          </span>
+          {detail.length > 0 && (
+            <>
+              <span className={compaction ? 'text-amber-300/60' : 'text-slate-500'} aria-hidden>
+                ·
+              </span>
+              <span className={`tabular-nums ${compaction ? 'text-slate-100' : 'text-slate-300'}`}>
+                {detail.join(' · ')}
+              </span>
+            </>
+          )}
         </span>
-        <span className="h-px flex-1 bg-slate-800 group-hover:bg-slate-700" />
+        <span
+          className={`h-px flex-1 transition-colors ${
+            compaction
+              ? 'bg-amber-500/45 group-hover:bg-amber-400/70'
+              : 'bg-slate-700/80 group-hover:bg-slate-600'
+          }`}
+        />
       </button>
       {open && (
-        <div className="mt-2 rounded-xl border border-dashed border-slate-800 bg-slate-950/60 px-4 py-3 text-slate-300">
-          <div className="mb-2 text-[11px] text-slate-500">
-            {compaction ? 'Summary the harness wrote when it compacted its context. Not sent by you.' : 'Written by the harness.'}
+        <div
+          className={`mt-2.5 rounded-xl border px-4 py-3 text-slate-200 ${
+            compaction
+              ? 'border-amber-500/40 bg-amber-500/5'
+              : 'border-dashed border-slate-700 bg-slate-950/70'
+          }`}
+        >
+          <div className={`mb-2 text-xs ${compaction ? 'font-medium text-amber-300' : 'text-slate-400'}`}>
+            {compaction
+              ? 'Summary the harness wrote when it compacted its context. Not sent by you.'
+              : 'Written by the harness.'}
           </div>
           <MarkdownMessage content={m.content} />
         </div>

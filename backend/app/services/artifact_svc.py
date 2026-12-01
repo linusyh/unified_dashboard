@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import html as html_lib
 import json
 import re
 import shutil
@@ -16,6 +17,127 @@ VALID_KINDS = {"html", "svg"}
 MAX_FILE_BYTES = 1_000_000
 MAX_VERSION_BYTES = 5_000_000
 MAX_FILES_PER_VERSION = 32
+
+# Enforced as an HTTP Content-Security-Policy header on standalone rendered artifact pages.
+# `sandbox allow-scripts` (without `allow-same-origin`) puts the top-level tab in an opaque
+# origin so artifact scripts cannot access dashboard cookies, storage, DOM, or APIs.
+STANDALONE_ARTIFACT_CSP = (
+    "sandbox allow-scripts allow-downloads allow-popups allow-popups-to-escape-sandbox; "
+    "default-src 'none'; "
+    "script-src 'unsafe-inline' blob: data:; "
+    "style-src 'unsafe-inline' data:; "
+    "img-src data: blob: https:; "
+    "font-src data: https:; "
+    "media-src data: blob:; "
+    "connect-src 'none'; "
+    "frame-src 'none'; "
+    "worker-src 'none'; "
+    "form-action 'none'; "
+    "base-uri 'none'"
+)
+
+_LINK_TAG_RE = re.compile(r"<link\b[^>]*>", re.IGNORECASE)
+_REL_STYLESHEET_RE = re.compile(r"""\brel\s*=\s*(?:"stylesheet"|'stylesheet')""", re.IGNORECASE)
+_HREF_ATTR_RE = re.compile(r"""\bhref\s*=\s*(?:"([^"]+)"|'([^']+)')""", re.IGNORECASE)
+_SCRIPT_SRC_RE = re.compile(
+    r"""<script\b([^>]*?)\bsrc\s*=\s*(?:"([^"]+)"|'([^']+)')([^>]*)>\s*</script>""",
+    re.IGNORECASE,
+)
+_EXTERNAL_URL_RE = re.compile(r"^(?:https?:)?//|^data:", re.IGNORECASE)
+_CLOSE_STYLE_RE = re.compile(r"</style", re.IGNORECASE)
+_CLOSE_SCRIPT_RE = re.compile(r"</script", re.IGNORECASE)
+_HEAD_OPEN_RE = re.compile(r"<head\b[^>]*>", re.IGNORECASE)
+_HTML_OPEN_RE = re.compile(r"<html\b[^>]*>", re.IGNORECASE)
+_TITLE_TAG_RE = re.compile(r"<title\b[^>]*>", re.IGNORECASE)
+
+
+def _normalize_inline_ref(raw: str) -> str:
+    cleaned = raw.strip()
+    while cleaned.startswith("./"):
+        cleaned = cleaned[2:]
+    return cleaned
+
+
+def render_artifact_html(kind: str, title: str, entrypoint: str, files: dict[str, str]) -> str:
+    """Build a standalone HTML document for an artifact, inlining local relative CSS/JS files."""
+    entry_content = files.get(entrypoint) if entrypoint in files else next(iter(files.values()), "")
+    safe_title = html_lib.escape((title or "Artifact").strip() or "Artifact", quote=True)
+
+    if kind == "svg":
+        return (
+            "<!doctype html>\n"
+            '<html lang="en">\n'
+            "<head>\n"
+            '<meta charset="utf-8" />\n'
+            '<meta name="viewport" content="width=device-width,initial-scale=1" />\n'
+            f"<title>{safe_title}</title>\n"
+            "<style>\n"
+            "  html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #090d16; color: #e2e8f0; display: grid; place-items: center; overflow: auto; }\n"
+            "  svg { max-width: 100%; max-height: 100%; }\n"
+            "</style>\n"
+            "</head>\n"
+            "<body>\n"
+            f"{entry_content}\n"
+            "</body>\n"
+            "</html>"
+        )
+
+    def _replace_link(match: re.Match[str]) -> str:
+        tag = match.group(0)
+        if not _REL_STYLESHEET_RE.search(tag):
+            return tag
+        href_match = _HREF_ATTR_RE.search(tag)
+        if not href_match:
+            return tag
+        href = href_match.group(1) or href_match.group(2) or ""
+        if _EXTERNAL_URL_RE.match(href):
+            return tag
+        key = _normalize_inline_ref(href)
+        if key not in files:
+            return tag
+        css = _CLOSE_STYLE_RE.sub(r"<\/style", files[key])
+        return f'<style data-artifact-file="{html_lib.escape(key, quote=True)}">\n{css}\n</style>'
+
+    def _replace_script(match: re.Match[str]) -> str:
+        before = match.group(1) or ""
+        src = match.group(2) or match.group(3) or ""
+        after = match.group(4) or ""
+        if _EXTERNAL_URL_RE.match(src):
+            return match.group(0)
+        key = _normalize_inline_ref(src)
+        if key not in files:
+            return match.group(0)
+        attrs = " ".join(part.strip() for part in (before, after) if part.strip())
+        attrs_prefix = f" {attrs}" if attrs else ""
+        js = _CLOSE_SCRIPT_RE.sub(r"<\/script", files[key])
+        return f'<script{attrs_prefix} data-artifact-file="{html_lib.escape(key, quote=True)}">\n{js}\n</script>'
+
+    doc = _LINK_TAG_RE.sub(_replace_link, entry_content)
+    doc = _SCRIPT_SRC_RE.sub(_replace_script, doc)
+
+    if _HEAD_OPEN_RE.search(doc):
+        if not _TITLE_TAG_RE.search(doc):
+            doc = _HEAD_OPEN_RE.sub(lambda m: f"{m.group(0)}\n<title>{safe_title}</title>", doc, count=1)
+        return doc
+    if _HTML_OPEN_RE.search(doc):
+        return _HTML_OPEN_RE.sub(
+            lambda m: f'{m.group(0)}\n<head><meta charset="utf-8" /><title>{safe_title}</title></head>',
+            doc,
+            count=1,
+        )
+    return (
+        "<!doctype html>\n"
+        '<html lang="en">\n'
+        "<head>\n"
+        '<meta charset="utf-8" />\n'
+        '<meta name="viewport" content="width=device-width,initial-scale=1" />\n'
+        f"<title>{safe_title}</title>\n"
+        "</head>\n"
+        "<body>\n"
+        f"{doc}\n"
+        "</body>\n"
+        "</html>"
+    )
 
 
 class ArtifactError(Exception):
@@ -320,6 +442,22 @@ class ArtifactService:
         manifest = json.loads(row["files_json"] or "[]")
         files = self._read_version_files(artifact_id, version, manifest) if include_files else None
         return self._row_to_version(row, files=files)
+
+    def render_artifact(self, artifact_id: str, version: int | None = None) -> str:
+        if version is None:
+            art = self.get_artifact(artifact_id, include_files=True)
+            ver = art.get("current_version")
+            if not ver:
+                raise ArtifactNotFoundError(f"Artifact {artifact_id} has no versions")
+        else:
+            art = self.get_artifact(artifact_id, include_files=False)
+            ver = self.get_version(artifact_id, version, include_files=True)
+        return render_artifact_html(
+            kind=str(art["kind"]),
+            title=str(art["title"]),
+            entrypoint=str(ver["entrypoint"]),
+            files=ver.get("files") or {},
+        )
 
     def create_artifact(
         self,

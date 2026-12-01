@@ -1,11 +1,14 @@
 import {
   Code2,
   Columns2,
+  ExternalLink,
   Eye,
   FilePlus2,
   GitCompare,
   History,
   MessageSquare,
+  PanelLeftClose,
+  PanelLeftOpen,
   Pin,
   Plus,
   RotateCcw,
@@ -247,7 +250,16 @@ function formatRelativeTime(ts: number): string {
   return `${Math.floor(diff / 86400)}d ago`
 }
 
+const ARTIFACTS_LIST_COLLAPSED_KEY = 'aod-artifacts-list-collapsed'
+
 export function ArtifactsView({ activeArtifactId, onSelectArtifact, onOpenChatThread }: ArtifactsViewProps) {
+  const [listCollapsed, setListCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(ARTIFACTS_LIST_COLLAPSED_KEY) === 'true'
+    } catch {
+      return false
+    }
+  })
   const [items, setItems] = useState<ArtifactSummary[]>([])
   const [loadingList, setLoadingList] = useState(true)
   const [search, setSearch] = useState('')
@@ -295,6 +307,14 @@ export function ArtifactsView({ activeArtifactId, onSelectArtifact, onOpenChatTh
       setLoadingList(false)
     }
   }, [search, kindFilter, activeArtifactId, onSelectArtifact])
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(ARTIFACTS_LIST_COLLAPSED_KEY, String(listCollapsed))
+    } catch {
+      /* ignore */
+    }
+  }, [listCollapsed])
 
   useEffect(() => {
     void refreshList()
@@ -495,7 +515,21 @@ export function ArtifactsView({ activeArtifactId, onSelectArtifact, onOpenChatTh
     }
   }
 
-  const viewingOlder = detail && viewedVersion && viewedVersion.version !== detail.latest_version
+  const viewingOlder = Boolean(detail && viewedVersion && viewedVersion.version !== detail.latest_version)
+  const fullPageUrl =
+    detail && viewedVersion
+      ? viewingOlder
+        ? api.artifactRenderUrl(detail.id, viewedVersion.version)
+        : api.artifactRenderUrl(detail.id)
+      : undefined
+  const fullPageTitle =
+    detail && viewedVersion
+      ? isDirty
+        ? `Open saved v${viewedVersion.version} full screen in its own webpage (save edits to include draft changes)`
+        : viewingOlder
+          ? `Open v${viewedVersion.version} full screen in its own webpage`
+          : 'Open full screen in its own webpage (refresh tab for latest updates)'
+      : 'Open full screen in its own webpage'
   const diffPaths = useMemo(() => {
     const set = new Set<string>([
       ...Object.keys(diffFromVer?.files ?? {}),
@@ -507,29 +541,41 @@ export function ArtifactsView({ activeArtifactId, onSelectArtifact, onOpenChatTh
   return (
     <div className="flex h-full min-h-0 flex-col gap-3 md:flex-row">
       {/* Left list panel */}
-      <aside className="flex w-full shrink-0 flex-col rounded-xl border border-slate-800/80 bg-slate-900/50 md:w-72 md:h-full max-h-64 md:max-h-none overflow-hidden">
-        <div className="flex items-center justify-between border-b border-slate-800/80 px-3 py-2.5">
-          <div className="flex items-center gap-2">
-            <Sparkles className="h-4 w-4 text-cyan-400" />
-            <h2 className="text-sm font-semibold text-slate-100">Artifacts</h2>
-            <span className="rounded-full bg-slate-800 px-1.5 py-0.5 text-[10px] tabular-nums text-slate-300">
-              {items.length}
-            </span>
+      {!listCollapsed && (
+        <aside className="flex w-full shrink-0 flex-col rounded-xl border border-slate-800/80 bg-slate-900/50 md:w-72 md:h-full max-h-64 md:max-h-none overflow-hidden">
+          <div className="flex items-center justify-between gap-2 border-b border-slate-800/80 px-3 py-2.5">
+            <div className="flex items-center gap-2 min-w-0">
+              <Sparkles className="h-4 w-4 shrink-0 text-cyan-400" />
+              <h2 className="text-sm font-semibold text-slate-100 truncate">Artifacts</h2>
+              <span className="rounded-full bg-slate-800 px-1.5 py-0.5 text-[10px] tabular-nums text-slate-300">
+                {items.length}
+              </span>
+            </div>
+            <div className="flex shrink-0 items-center gap-1">
+              <button
+                onClick={() => {
+                  const tpl = STARTER_TEMPLATES[0]
+                  setNewTemplateId(tpl.id)
+                  setNewTitle(tpl.title)
+                  setNewDesc(tpl.description)
+                  setNewOpen(true)
+                }}
+                className="inline-flex items-center gap-1 rounded-lg bg-cyan-500/15 border border-cyan-500/30 px-2 py-1 text-xs font-medium text-cyan-300 hover:bg-cyan-500/25"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                New
+              </button>
+              <button
+                onClick={() => setListCollapsed(true)}
+                title="Collapse artifacts list"
+                aria-label="Collapse artifacts list"
+                aria-expanded={true}
+                className="inline-flex items-center justify-center rounded-lg border border-slate-800 bg-slate-900 p-1.5 text-slate-400 hover:bg-slate-800 hover:text-slate-100 transition-colors"
+              >
+                <PanelLeftClose className="h-3.5 w-3.5" />
+              </button>
+            </div>
           </div>
-          <button
-            onClick={() => {
-              const tpl = STARTER_TEMPLATES[0]
-              setNewTemplateId(tpl.id)
-              setNewTitle(tpl.title)
-              setNewDesc(tpl.description)
-              setNewOpen(true)
-            }}
-            className="inline-flex items-center gap-1 rounded-lg bg-cyan-500/15 border border-cyan-500/30 px-2 py-1 text-xs font-medium text-cyan-300 hover:bg-cyan-500/25"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            New
-          </button>
-        </div>
 
         <div className="space-y-2 border-b border-slate-800/80 p-2.5">
           <div className="relative">
@@ -603,6 +649,7 @@ export function ArtifactsView({ activeArtifactId, onSelectArtifact, onOpenChatTh
           )}
         </div>
       </aside>
+      )}
 
       {/* Main workspace */}
       <section className="flex min-h-0 flex-1 flex-col rounded-xl border border-slate-800/80 bg-slate-900/40 overflow-hidden">
@@ -616,31 +663,65 @@ export function ArtifactsView({ activeArtifactId, onSelectArtifact, onOpenChatTh
         )}
 
         {!detail || !viewedVersion ? (
-          <div className="flex flex-1 flex-col items-center justify-center p-8 text-center text-sm text-slate-400">
-            {loadingDetail ? (
-              <span>Loading artifact...</span>
-            ) : (
-              <div className="max-w-sm space-y-3">
-                <Sparkles className="mx-auto h-8 w-8 text-cyan-400/70" />
-                <div className="text-base font-semibold text-slate-200">Interactive Agent Artifacts</div>
-                <p className="text-xs text-slate-400">
-                  Versioned HTML/JS and SVG pages rendered in an isolated sandbox iframe. Create one here, promote a code block from Unified Chat, or publish via MCP.
-                </p>
+          <div className="flex flex-1 flex-col min-h-0">
+            {listCollapsed && (
+              <div className="flex shrink-0 items-center gap-2 border-b border-slate-800/80 bg-slate-950/70 px-3 py-2">
                 <button
-                  onClick={() => setNewOpen(true)}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-cyan-500/20 border border-cyan-500/40 px-3 py-1.5 text-xs font-medium text-cyan-200 hover:bg-cyan-500/30"
+                  onClick={() => setListCollapsed(false)}
+                  title="Show artifacts list"
+                  aria-label="Show artifacts list"
+                  aria-expanded={false}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-900 px-2 py-1 text-xs font-medium text-slate-200 hover:bg-slate-800 transition-colors"
                 >
-                  <Plus className="h-3.5 w-3.5" />
-                  Create Starter Artifact
+                  <PanelLeftOpen className="h-3.5 w-3.5 text-cyan-400" />
+                  Artifacts
+                  <span className="rounded-full bg-slate-800 px-1.5 py-0.5 text-[10px] tabular-nums text-slate-300">
+                    {items.length}
+                  </span>
                 </button>
               </div>
             )}
+            <div className="flex flex-1 flex-col items-center justify-center p-8 text-center text-sm text-slate-400">
+              {loadingDetail ? (
+                <span>Loading artifact...</span>
+              ) : (
+                <div className="max-w-sm space-y-3">
+                  <Sparkles className="mx-auto h-8 w-8 text-cyan-400/70" />
+                  <div className="text-base font-semibold text-slate-200">Interactive Agent Artifacts</div>
+                  <p className="text-xs text-slate-400">
+                    Versioned HTML/JS and SVG pages rendered in an isolated sandbox iframe. Create one here, promote a code block from Unified Chat, or publish via MCP.
+                  </p>
+                  <button
+                    onClick={() => setNewOpen(true)}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-cyan-500/20 border border-cyan-500/40 px-3 py-1.5 text-xs font-medium text-cyan-200 hover:bg-cyan-500/30"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    Create Starter Artifact
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
         ) : (
           <>
             {/* Artifact Header */}
             <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 bg-slate-950/70 px-3 py-2">
               <div className="min-w-0 flex items-center gap-2">
+                {listCollapsed && (
+                  <button
+                    onClick={() => setListCollapsed(false)}
+                    title="Show artifacts list"
+                    aria-label="Show artifacts list"
+                    aria-expanded={false}
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-900 px-2 py-1 text-xs font-medium text-slate-200 hover:bg-slate-800 transition-colors"
+                  >
+                    <PanelLeftOpen className="h-3.5 w-3.5 text-cyan-400" />
+                    <span className="hidden sm:inline">Artifacts</span>
+                    <span className="rounded-full bg-slate-800 px-1.5 py-0.5 text-[10px] tabular-nums text-slate-300">
+                      {items.length}
+                    </span>
+                  </button>
+                )}
                 <span className="rounded bg-cyan-500/15 border border-cyan-500/30 px-1.5 py-0.5 font-mono text-[10px] uppercase text-cyan-300">
                   {detail.kind}
                 </span>
@@ -723,6 +804,19 @@ export function ArtifactsView({ activeArtifactId, onSelectArtifact, onOpenChatTh
                     )
                   })}
                 </div>
+
+                {fullPageUrl && (
+                  <a
+                    href={fullPageUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-cyan-500/15 border border-cyan-500/35 px-2.5 py-1 text-xs font-medium text-cyan-200 hover:bg-cyan-500/25 transition-colors"
+                    title={fullPageTitle}
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" />
+                    <span>Full page</span>
+                  </a>
+                )}
 
                 <button
                   onClick={handleDelete}
@@ -841,6 +935,8 @@ export function ArtifactsView({ activeArtifactId, onSelectArtifact, onOpenChatTh
                         : Object.keys(draftFiles)[0] ?? 'index.html'
                     }
                     files={draftFiles}
+                    fullPageUrl={fullPageUrl}
+                    fullPageTitle={fullPageTitle}
                   />
                 </div>
               )}
