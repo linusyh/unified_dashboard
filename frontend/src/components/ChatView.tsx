@@ -26,6 +26,7 @@ import {
   Menu,
   MessageSquare,
   MessageSquarePlus,
+  Mic,
   Minimize2,
   MoreHorizontal,
   PanelLeftClose,
@@ -45,6 +46,7 @@ import { splitUserMessage, type MessageRef } from '../utils/handoff'
 import { IMAGE_ACCEPT, imageFiles, MAX_CHAT_IMAGES, prepareImage } from '../utils/images'
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { api, errorText, wsUrl } from '../api/client'
+import { useDictation } from '../hooks/useDictation'
 import type {
   ChatEngine,
   ChatMessage,
@@ -925,6 +927,13 @@ const ChatPanel = memo(function ChatPanel({
   }, [mobileActionsOpen])
   const [messages, setMessages] = useState<ChatMessage[]>([])
   const [prompt, setPrompt] = useState('')
+  const dictation = useDictation()
+  const dictating = dictation.state !== 'idle'
+  const cancelDictation = dictation.cancel
+  useEffect(() => cancelDictation, [activeThreadId, cancelDictation])
+  useEffect(() => {
+    if (dictation.error) setError(dictation.error)
+  }, [dictation.error])
   const [running, setRunning] = useState(false)
   const [wsReady, setWsReady] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -1864,6 +1873,7 @@ const ChatPanel = memo(function ChatPanel({
   /** Send the composer. Mid-turn sends never interrupt: the harness queues them (or the
    * backend holds them until the current turn ends, for harnesses without a queue). */
   const sendPrompt = () => {
+    if (dictating) return // the final pass would overwrite the cleared composer
     const trimmed = prompt.trim()
     if (!canSend || !activeThreadId) return
     const images = pendingImages.flatMap((p) => (p.path ? [p.path] : []))
@@ -1873,6 +1883,30 @@ const ChatPanel = memo(function ChatPanel({
     setPendingImages([])
     setAttachedContextIds([])
     setMention(null)
+  }
+
+  /** Dictate at the caret: live text replaces itself until the final pass; never auto-sends. */
+  const toggleDictation = () => {
+    if (dictation.state === 'recording') {
+      dictation.stop()
+      return
+    }
+    if (dictating) {
+      dictation.cancel()
+      return
+    }
+    const el = composerRef.current
+    const from = el?.selectionStart ?? prompt.length
+    const before = prompt.slice(0, from)
+    const after = prompt.slice(el?.selectionEnd ?? from)
+    const lead = before && !/\s$/.test(before) ? ' ' : ''
+    const tail = after && !/^\s/.test(after) ? ' ' : ''
+    setMention(null)
+    void dictation.start({
+      threadId: activeThreadId,
+      onText: (text) => setPrompt(text ? before + lead + text + tail + after : before + after),
+      onDone: () => requestAnimationFrame(() => el?.focus()),
+    })
   }
 
   /** Track an "@query" token ending at the caret (start of text or after whitespace). */
@@ -3248,6 +3282,7 @@ const ChatPanel = memo(function ChatPanel({
                 data-form-type="other"
                 ref={composerRef}
                 value={prompt}
+                readOnly={dictating}
                 onChange={(e) => {
                   setPrompt(e.target.value)
                   updateMention(e.target.value, e.target.selectionStart)
@@ -3303,6 +3338,32 @@ const ChatPanel = memo(function ChatPanel({
                 disabled={!wsReady}
                 className="min-w-0 flex-1 resize-none rounded-xl bg-slate-950 border border-slate-800 px-3 py-2 text-base md:text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-500 disabled:opacity-60"
               />
+              <button
+                onClick={toggleDictation}
+                disabled={!wsReady}
+                aria-label={dictation.state === 'recording' ? 'Stop dictation' : dictating ? 'Cancel dictation' : 'Dictate message'}
+                title={
+                  dictation.error ??
+                  (dictation.state === 'recording'
+                    ? dictation.modelReady ? 'Stop dictation' : 'Recording; text appears once the speech model has loaded'
+                    : dictating ? 'Finishing (click to cancel)' : 'Dictate')
+                }
+                className={`inline-flex h-[44px] w-11 shrink-0 items-center justify-center rounded-xl border disabled:opacity-40 ${
+                  dictation.state === 'recording'
+                    ? 'border-rose-500/50 bg-rose-500/20 text-rose-200'
+                    : dictation.error
+                      ? 'border-amber-500/50 bg-slate-950 text-amber-300'
+                      : 'border-slate-800 bg-slate-950 text-slate-300'
+                } ${FOCUS_RING}`}
+              >
+                {dictating && !(dictation.state === 'recording' && dictation.modelReady) ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : dictation.state === 'recording' ? (
+                  <Square className="h-4 w-4" />
+                ) : (
+                  <Mic className="h-4 w-4" />
+                )}
+              </button>
               {running && (
                 <button
                   aria-label="Stop"
@@ -3317,7 +3378,7 @@ const ChatPanel = memo(function ChatPanel({
               {(!running || prompt.trim() || pendingImages.length > 0) && (
                 <button
                   aria-label="Send"
-                  disabled={!canSend}
+                  disabled={!canSend || dictating}
                   onClick={sendPrompt}
                   title={
                     imagesUploading

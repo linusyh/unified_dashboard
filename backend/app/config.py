@@ -12,6 +12,12 @@ class Settings(BaseSettings):
     brain_dir: Path = Path.home() / ".local" / "share" / "agent-ops-dashboard" / "brain"
     comments_dir: Path = Path(__file__).resolve().parents[2] / ".comments"
     frontend_dist: Path = Path(__file__).resolve().parents[2] / "frontend" / "dist"
+    # Speech-to-text server (backend/voice_server), started on demand on loopback.
+    voice_port: int = 8430
+    voice_model: str = "Qwen/Qwen3-ASR-1.7B"
+    # ROCm GPU index for the speech server (see rocminfo); it never sees NVIDIA GPUs.
+    voice_rocm_device: str = "0"
+    voice_idle_minutes: float = 20
     telemetry_interval_sec: float = 2.0
     # Install ~/.local/bin/shared-brain and harness skill links at startup. Sandboxed
     # instances (tests, a second dev backend) set AOD_SEED_HOME=0 so they never repoint

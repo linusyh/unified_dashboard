@@ -417,7 +417,7 @@ export interface McpStatusResponse {
 export type ThemeMode = 'dark' | 'light'
 export type AccentColor = 'green' | 'orange' | 'purple' | 'cyan'
 
-export type NavTab = 'overview' | 'chat' | 'artifacts' | 'brain' | 'terminal' | 'files' | 'desktop' | 'harnesses' | 'docker' | 'system'
+export type NavTab = 'overview' | 'chat' | 'artifacts' | 'brain' | 'terminal' | 'files' | 'desktop' | 'voice' | 'harnesses' | 'docker' | 'system'
 
 export type ArtifactKind = 'html' | 'svg'
 
@@ -560,4 +560,35 @@ export interface CleanupResult {
   ended: Array<{ name: string; memory_total: number }>
   refused: Array<{ name: string; reason: string }>
   freed_estimate: number
+}
+
+export interface VoiceStatus {
+  status: 'ready' | 'loading' | 'stopped' | 'not_installed' | 'error'
+  error: string | null
+  model: string
+}
+
+export interface VoiceContext {
+  text: string
+  summary: string
+  terms: string[]
+}
+
+export interface VoiceClip {
+  id: string
+  created_at: number
+  seconds: number
+  context: string
+  terms: string[]
+  summary: string
+  partial: string
+  final: string
+  reference: string
+  results?: Array<{
+    variant: 'none' | 'terms' | 'summary' | 'both'
+    text: string
+    wer: number | null
+    term_hits: number
+    terms_spoken: number
+  }>
 }

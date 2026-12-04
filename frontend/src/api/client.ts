@@ -38,6 +38,9 @@ import type {
   TailscaleStatus,
   TmuxSession,
   UiComment,
+  VoiceClip,
+  VoiceContext,
+  VoiceStatus,
 } from '../types/api'
 
 async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
@@ -74,6 +77,20 @@ export function wsUrl(path: string): string {
 
 export const api = {
   health: () => fetchJson<HealthInfo>('/api/health'),
+  // ---- Voice ----
+  voiceStatus: () => fetchJson<VoiceStatus>('/api/voice/status'),
+  startVoice: () => fetchJson<VoiceStatus>('/api/voice/start', { method: 'POST' }),
+  voiceContext: (threadId: string | null) =>
+    fetchJson<VoiceContext>(`/api/voice/context${threadId ? `?thread_id=${encodeURIComponent(threadId)}` : ''}`),
+  voiceGlossary: () => fetchJson<{ terms: string[] }>('/api/voice/glossary'),
+  saveVoiceGlossary: (terms: string[]) =>
+    fetchJson<{ terms: string[] }>('/api/voice/glossary', { method: 'PUT', body: JSON.stringify({ terms }) }),
+  voiceClips: () => fetchJson<{ clips: VoiceClip[] }>('/api/voice/clips'),
+  saveVoiceClip: (clip: Pick<VoiceClip, 'context' | 'terms' | 'summary' | 'partial' | 'final' | 'reference'> & { pcm_b64: string }) =>
+    fetchJson<{ clip: VoiceClip }>('/api/voice/clips', { method: 'POST', body: JSON.stringify(clip) }),
+  compareVoiceClip: (id: string) =>
+    fetchJson<{ clip: VoiceClip }>(`/api/voice/clips/${id}/compare`, { method: 'POST' }),
+  deleteVoiceClip: (id: string) => fetchJson<{ deleted: string }>(`/api/voice/clips/${id}`, { method: 'DELETE' }),
   // ---- File manager ----
   listFiles: (path: string) => fetchJson<FileListing>(`/api/files/list?path=${encodeURIComponent(path)}`),
   readFile: (path: string) => fetchJson<FileContent>(`/api/files/read?path=${encodeURIComponent(path)}`),

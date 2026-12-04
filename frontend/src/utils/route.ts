@@ -2,14 +2,14 @@ import type { NavTab } from '../types/api'
 
 /**
  * URL scheme (History API, no router dependency):
- *   /overview, /files, /desktop
+ *   /overview, /files, /desktop, /voice
  *   /brain[/<section>], /docker[/<section>], /harnesses[/<section>], /system[/<section>]: pages with sections
  *     (shown as a tree in the sidebar; the first section is the bare path)
  *   /chat               /chat/<threadId>
  *   /terminal           /terminal/<sessionName>
  * Anything else (including "/") resolves to /overview.
  */
-export const NAV_TABS: readonly NavTab[] = ['overview', 'chat', 'artifacts', 'brain', 'terminal', 'files', 'desktop', 'harnesses', 'docker', 'system']
+export const NAV_TABS: readonly NavTab[] = ['overview', 'chat', 'artifacts', 'brain', 'terminal', 'files', 'desktop', 'voice', 'harnesses', 'docker', 'system']
 
 /** Sections of a page, in sidebar order; the first one is the default. */
 export const PAGE_SECTIONS = {
