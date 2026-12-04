@@ -1,10 +1,11 @@
-import { ChevronDown, MessageSquarePlus, PanelLeftOpen } from 'lucide-react'
+import { ChevronDown, MessageSquarePlus, PanelLeftOpen, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { NavTab } from '../types/api'
 import { NAV_ITEMS, NAV_SECTIONS } from './Sidebar'
 
 interface DesktopCollapsedBarProps {
   activeTab: NavTab
+  recentTabs: NavTab[]
   activeSection: string | null
   sectionCounts: Partial<Record<string, number>>
   sessionCount: number
@@ -12,6 +13,7 @@ interface DesktopCollapsedBarProps {
   threadCount: number
   onSelect: (tab: NavTab) => void
   onSelectSection: (tab: NavTab, section: string) => void
+  onCloseTab: (tab: NavTab) => void
   onOpenOverlay: () => void
   commentMode: boolean
   onToggleCommentMode: () => void
@@ -29,6 +31,7 @@ const SHORT_LABELS: Partial<Record<NavTab, string>> = {
 
 export function DesktopCollapsedBar({
   activeTab,
+  recentTabs,
   activeSection,
   sectionCounts,
   sessionCount,
@@ -36,6 +39,7 @@ export function DesktopCollapsedBar({
   threadCount,
   onSelect,
   onSelectSection,
+  onCloseTab,
   onOpenOverlay,
   commentMode,
   onToggleCommentMode,
@@ -194,40 +198,63 @@ export function DesktopCollapsedBar({
         </div>
       </div>
 
-      {/* Center: browser-tab style strip */}
+      {/* Center: browser-tab style strip (only previously opened tabs, sorted left-to-right by last used) */}
       <nav
-        aria-label="Pages"
+        aria-label="Recent pages"
         className="flex min-w-0 flex-1 items-end gap-0.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
       >
-        {NAV_ITEMS.map((item) => {
+        {recentTabs.map((tabId) => {
+          const item = NAV_ITEMS.find((i) => i.id === tabId)
+          if (!item) return null
           const Icon = item.icon
           const active = activeTab === item.id
           const badge = badgeFor(item.badgeKey)
           return (
-            <button
+            <div
               key={item.id}
-              aria-current={active ? 'page' : undefined}
-              onClick={() => onSelect(item.id)}
-              title={item.label}
-              className={`relative inline-flex shrink-0 items-center gap-1.5 rounded-t-lg border-x border-t px-2.5 py-1.5 text-xs font-medium whitespace-nowrap transition-colors ${
+              className={`group relative inline-flex shrink-0 items-center rounded-t-lg border-x border-t transition-colors ${
                 active
-                  ? '-mb-px border-slate-700/90 bg-slate-900 text-slate-100 pb-[7px] shadow-xs'
+                  ? '-mb-px border-slate-700/90 bg-slate-900 text-slate-100 shadow-xs'
                   : 'border-transparent text-slate-400 hover:bg-slate-900/50 hover:text-slate-200'
               }`}
             >
               {active && <span className="absolute inset-x-1.5 top-0 h-0.5 rounded-full bg-cyan-400" aria-hidden />}
-              <Icon className={`h-3.5 w-3.5 shrink-0 ${active ? 'text-cyan-400' : ''}`} />
-              <span>{SHORT_LABELS[item.id] ?? item.label}</span>
-              {badge !== null && badge > 0 && (
-                <span
-                  className={`rounded-full px-1.5 py-px text-[10px] tabular-nums ${
-                    active ? 'bg-cyan-500/20 text-cyan-200' : 'bg-slate-800/90 text-slate-400'
-                  }`}
+              <button
+                type="button"
+                aria-current={active ? 'page' : undefined}
+                onClick={() => onSelect(item.id)}
+                title={item.label}
+                className={`inline-flex items-center gap-1.5 pl-2.5 py-1.5 text-xs font-medium whitespace-nowrap ${
+                  active ? 'pr-2.5 pb-[7px]' : 'pr-1.5'
+                }`}
+              >
+                <Icon className={`h-3.5 w-3.5 shrink-0 ${active ? 'text-cyan-400' : ''}`} />
+                <span>{SHORT_LABELS[item.id] ?? item.label}</span>
+                {badge !== null && badge > 0 && (
+                  <span
+                    className={`rounded-full px-1.5 py-px text-[10px] tabular-nums ${
+                      active ? 'bg-cyan-500/20 text-cyan-200' : 'bg-slate-800/90 text-slate-400'
+                    }`}
+                  >
+                    {badge}
+                  </span>
+                )}
+              </button>
+              {!active && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    onCloseTab(item.id)
+                  }}
+                  title={`Close ${item.label} tab`}
+                  aria-label={`Close ${item.label} tab`}
+                  className="mr-1 rounded p-0.5 text-slate-500 opacity-0 group-hover:opacity-100 hover:bg-slate-800 hover:text-slate-200 transition-opacity"
                 >
-                  {badge}
-                </span>
+                  <X className="h-3 w-3" />
+                </button>
               )}
-            </button>
+            </div>
           )
         })}
       </nav>

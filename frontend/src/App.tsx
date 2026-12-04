@@ -54,6 +54,15 @@ export default function App() {
   const [desktopSidebarHidden, setDesktopSidebarHidden] = useState<boolean>(() => {
     return localStorage.getItem('aod-sidebar-hidden') === 'true'
   })
+  const [recentTabs, setRecentTabs] = useState<NavTab[]>(() => {
+    try {
+      const raw = JSON.parse(localStorage.getItem('aod-recent-tabs') || '[]')
+      const valid = Array.isArray(raw) ? raw.filter((t): t is NavTab => NAV_ITEMS.some((i) => i.id === t)) : []
+      return [initialRoute.tab, ...valid.filter((t) => t !== initialRoute.tab)]
+    } catch {
+      return [initialRoute.tab]
+    }
+  })
   const [desktopOverlayOpen, setDesktopOverlayOpen] = useState(false)
   const closeDesktopOverlay = useCallback(() => setDesktopOverlayOpen(false), [])
   const [mobileOpen, setMobileOpen] = useState(false)
@@ -114,6 +123,18 @@ export default function App() {
   useEffect(() => {
     localStorage.setItem('aod-sidebar-hidden', String(desktopSidebarHidden))
   }, [desktopSidebarHidden])
+
+  useEffect(() => {
+    setRecentTabs((prev) => (prev[0] === activeTab ? prev : [activeTab, ...prev.filter((t) => t !== activeTab)]))
+  }, [activeTab])
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('aod-recent-tabs', JSON.stringify(recentTabs))
+    } catch {
+      /* ignore */
+    }
+  }, [recentTabs])
 
   useEffect(() => {
     const shell = viewportRef.current
@@ -544,6 +565,7 @@ export default function App() {
         {desktopSidebarHidden && (
           <DesktopCollapsedBar
             activeTab={activeTab}
+            recentTabs={recentTabs}
             activeSection={section}
             sectionCounts={{ containers: docker?.containers.length }}
             sessionCount={sessions.length}
@@ -551,6 +573,7 @@ export default function App() {
             threadCount={threads.length}
             onSelect={navigateTab}
             onSelectSection={navigateSection}
+            onCloseTab={(tab) => setRecentTabs((prev) => prev.filter((t) => t !== tab))}
             onOpenOverlay={() => setDesktopOverlayOpen(true)}
             commentMode={commentMode}
             onToggleCommentMode={() => setCommentMode((v) => !v)}
