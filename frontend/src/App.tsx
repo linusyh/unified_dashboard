@@ -58,11 +58,12 @@ export default function App() {
     try {
       const raw = JSON.parse(localStorage.getItem('aod-recent-tabs') || '[]')
       const valid = Array.isArray(raw) ? raw.filter((t): t is NavTab => NAV_ITEMS.some((i) => i.id === t)) : []
-      return [initialRoute.tab, ...valid.filter((t) => t !== initialRoute.tab)]
+      return valid.includes(initialRoute.tab) ? valid : [...valid, initialRoute.tab]
     } catch {
       return [initialRoute.tab]
     }
   })
+  const [mountedTabs, setMountedTabs] = useState<NavTab[]>(() => [initialRoute.tab])
   const [desktopOverlayOpen, setDesktopOverlayOpen] = useState(false)
   const closeDesktopOverlay = useCallback(() => setDesktopOverlayOpen(false), [])
   const [mobileOpen, setMobileOpen] = useState(false)
@@ -125,7 +126,8 @@ export default function App() {
   }, [desktopSidebarHidden])
 
   useEffect(() => {
-    setRecentTabs((prev) => (prev[0] === activeTab ? prev : [activeTab, ...prev.filter((t) => t !== activeTab)]))
+    setRecentTabs((prev) => (prev.includes(activeTab) ? prev : [...prev, activeTab]))
+    setMountedTabs((prev) => (prev.includes(activeTab) ? prev : [...prev, activeTab]))
   }, [activeTab])
 
   useEffect(() => {
@@ -573,7 +575,10 @@ export default function App() {
             threadCount={threads.length}
             onSelect={navigateTab}
             onSelectSection={navigateSection}
-            onCloseTab={(tab) => setRecentTabs((prev) => prev.filter((t) => t !== tab))}
+            onCloseTab={(tab) => {
+              setRecentTabs((prev) => prev.filter((t) => t !== tab))
+              setMountedTabs((prev) => prev.filter((t) => t !== tab))
+            }}
             onOpenOverlay={() => setDesktopOverlayOpen(true)}
             commentMode={commentMode}
             onToggleCommentMode={() => setCommentMode((v) => !v)}
@@ -631,7 +636,7 @@ export default function App() {
         <main className={`min-h-0 flex-1 overflow-y-auto ${
           isWorkspace ? `${activeTab === 'chat' ? 'sm:p-2' : 'p-2'} md:p-3` : 'p-3 sm:p-4 md:p-6'
         }`}>
-          <div className={isWorkspace ? 'flex h-full flex-col' : activeTab === 'files' || activeTab === 'artifacts' ? 'flex h-full flex-col' : 'mx-auto max-w-7xl'}>
+          <div className={isWorkspace || activeTab === 'files' || activeTab === 'artifacts' ? 'flex h-full flex-col' : 'mx-auto max-w-7xl'}>
             {bannerError && (
               <div className="mb-4 flex shrink-0 items-center justify-between rounded-lg bg-rose-500/10 border border-rose-500/30 px-4 py-2.5 text-xs text-rose-200">
                 <span className="min-w-0 wrap-anywhere">{bannerError}</span>
@@ -640,88 +645,113 @@ export default function App() {
                 </button>
               </div>
             )}
-            {activeTab === 'overview' && (
-              <OverviewView
-                snapshot={snapshot}
-                cpuHistory={cpuHistory}
-                memHistory={memHistory}
-                harnesses={harnesses}
-                docker={docker}
-                sessions={sessions}
-                onNavigate={navigateTab}
-                onStartHarnessChat={startHarnessChat}
-                onOpenHarnessTerminal={openHarnessTerminal}
-                onAttachSession={attachSession}
-              />
+            {mountedTabs.includes('overview') && (
+              <div className={activeTab === 'overview' ? 'block' : 'hidden'}>
+                <OverviewView
+                  snapshot={snapshot}
+                  cpuHistory={cpuHistory}
+                  memHistory={memHistory}
+                  harnesses={harnesses}
+                  docker={docker}
+                  sessions={sessions}
+                  onNavigate={navigateTab}
+                  onStartHarnessChat={startHarnessChat}
+                  onOpenHarnessTerminal={openHarnessTerminal}
+                  onAttachSession={attachSession}
+                />
+              </div>
             )}
-            {activeTab === 'chat' && (
-              <ChatView
-                harnesses={harnesses}
-                threads={threads}
-                activeThreadId={activeThreadId}
-                showThreadList={chatListOpen}
-                onShowThreadList={openChatList}
-                onSelectThread={selectThread}
-                onRefreshThreads={refreshThreads}
-                onAttachTerminalSession={attachSession}
-              />
+            {mountedTabs.includes('chat') && (
+              <div className={activeTab === 'chat' ? 'flex h-full flex-col' : 'hidden'}>
+                <ChatView
+                  harnesses={harnesses}
+                  threads={threads}
+                  activeThreadId={activeThreadId}
+                  showThreadList={chatListOpen}
+                  onShowThreadList={openChatList}
+                  onSelectThread={selectThread}
+                  onRefreshThreads={refreshThreads}
+                  onAttachTerminalSession={attachSession}
+                />
+              </div>
             )}
-            {activeTab === 'artifacts' && (
-              <ArtifactsView
-                activeArtifactId={activeArtifactId}
-                onSelectArtifact={(id) => {
-                  setActiveArtifactId(id)
-                  if (activeTab === 'artifacts') {
-                    pushPath(buildPath('artifacts', null, null, null, id))
-                  }
-                }}
-                onOpenChatThread={openChatThread}
-              />
+            {mountedTabs.includes('artifacts') && (
+              <div className={activeTab === 'artifacts' ? 'flex h-full flex-col' : 'hidden'}>
+                <ArtifactsView
+                  activeArtifactId={activeArtifactId}
+                  onSelectArtifact={(id) => {
+                    setActiveArtifactId(id)
+                    if (activeTab === 'artifacts') {
+                      pushPath(buildPath('artifacts', null, null, null, id))
+                    }
+                  }}
+                  onOpenChatThread={openChatThread}
+                />
+              </div>
             )}
-            {activeTab === 'brain' && (
-              <BrainView
-                section={normalizeSection('brain', section) as BrainSection}
-                onOpenChatThread={openChatThread}
-                onRefreshThreads={refreshThreads}
-              />
+            {mountedTabs.includes('brain') && (
+              <div className={activeTab === 'brain' ? 'block' : 'hidden'}>
+                <BrainView
+                  section={normalizeSection('brain', section) as BrainSection}
+                  onOpenChatThread={openChatThread}
+                  onRefreshThreads={refreshThreads}
+                />
+              </div>
             )}
-            {activeTab === 'terminal' && (
-              <TerminalView
-                harnesses={harnesses}
-                sessions={sessions}
-                activeSession={activeSession}
-                onSelectSession={selectSession}
-                initialSession={routeSession}
-                onSessionChange={handleTerminalSessionChange}
-                onRefreshSessions={refreshSessions}
-                onOpenThread={(tid) => {
-                  void refreshThreads()
-                  openChatThread(tid)
-                }}
-                accentColor={accentColor}
-              />
+            {mountedTabs.includes('terminal') && (
+              <div className={activeTab === 'terminal' ? 'flex h-full flex-col' : 'hidden'}>
+                <TerminalView
+                  harnesses={harnesses}
+                  sessions={sessions}
+                  activeSession={activeSession}
+                  onSelectSession={selectSession}
+                  initialSession={routeSession}
+                  onSessionChange={handleTerminalSessionChange}
+                  onRefreshSessions={refreshSessions}
+                  onOpenThread={(tid) => {
+                    void refreshThreads()
+                    openChatThread(tid)
+                  }}
+                  accentColor={accentColor}
+                />
+              </div>
             )}
-            {activeTab === 'harnesses' && (
-              <HarnessesView
-                section={normalizeSection('harnesses', section) as CredentialsSection}
-                harnesses={harnesses}
-                loading={harnessesLoading}
-                onRefresh={refreshHarnesses}
-                onStartHarnessChat={startHarnessChat}
-                onOpenHarnessTerminal={openHarnessTerminal}
-              />
+            {mountedTabs.includes('harnesses') && (
+              <div className={activeTab === 'harnesses' ? 'block' : 'hidden'}>
+                <HarnessesView
+                  section={normalizeSection('harnesses', section) as CredentialsSection}
+                  harnesses={harnesses}
+                  loading={harnessesLoading}
+                  onRefresh={refreshHarnesses}
+                  onStartHarnessChat={startHarnessChat}
+                  onOpenHarnessTerminal={openHarnessTerminal}
+                />
+              </div>
             )}
-            {activeTab === 'files' && (
-              <FilesView onOpenTerminal={attachSession} onStartAgent={startAgentInFolder} openRequest={filesOpen} />
+            {mountedTabs.includes('files') && (
+              <div className={activeTab === 'files' ? 'flex h-full flex-col' : 'hidden'}>
+                <FilesView onOpenTerminal={attachSession} onStartAgent={startAgentInFolder} openRequest={filesOpen} />
+              </div>
             )}
-            {activeTab === 'desktop' && <DesktopView dnsName={tailscale?.dns_name} />}
-            {activeTab === 'docker' && <DockerView docker={docker} onRefresh={refreshDocker} section={normalizeSection('docker', section) as DockerSection} />}
-            {activeTab === 'system' &&
-              (normalizeSection('system', section) === 'sessions' ? (
-                <SessionCleanupView onOpenThread={openChatThread} />
-              ) : (
-                <SystemView snapshot={snapshot} tailscale={tailscale} />
-              ))}
+            {mountedTabs.includes('desktop') && (
+              <div className={activeTab === 'desktop' ? 'block' : 'hidden'}>
+                <DesktopView dnsName={tailscale?.dns_name} />
+              </div>
+            )}
+            {mountedTabs.includes('docker') && (
+              <div className={activeTab === 'docker' ? 'block' : 'hidden'}>
+                <DockerView docker={docker} onRefresh={refreshDocker} section={normalizeSection('docker', section) as DockerSection} />
+              </div>
+            )}
+            {mountedTabs.includes('system') && (
+              <div className={activeTab === 'system' ? 'block' : 'hidden'}>
+                {normalizeSection('system', section) === 'sessions' ? (
+                  <SessionCleanupView onOpenThread={openChatThread} />
+                ) : (
+                  <SystemView snapshot={snapshot} tailscale={tailscale} />
+                )}
+              </div>
+            )}
           </div>
         </main>
       </div>

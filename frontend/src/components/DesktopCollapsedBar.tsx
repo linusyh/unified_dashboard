@@ -198,9 +198,9 @@ export function DesktopCollapsedBar({
         </div>
       </div>
 
-      {/* Center: browser-tab style strip (only previously opened tabs, sorted left-to-right by last used) */}
+      {/* Center: browser-tab style strip (opened tabs in stable order) */}
       <nav
-        aria-label="Recent pages"
+        aria-label="Open pages"
         className="flex min-w-0 flex-1 items-end gap-0.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
       >
         {recentTabs.map((tabId) => {
