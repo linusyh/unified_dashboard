@@ -77,9 +77,11 @@ export function DesktopCollapsedBar({
   }
 
   const activeItem = NAV_ITEMS.find((i) => i.id === activeTab) ?? NAV_ITEMS[0]
-  const ActiveIcon = activeItem.icon
   const activeSections = (NAV_SECTIONS as Partial<Record<NavTab, (typeof NAV_SECTIONS)['brain']>>)[activeTab] ?? null
   const activeSectionObj = activeSections?.find((s) => s.id === activeSection) ?? activeSections?.[0] ?? null
+  const SwitcherIcon = activeSectionObj ? activeSectionObj.icon : activeItem.icon
+  const switcherLabel = activeSectionObj ? activeSectionObj.label : (SHORT_LABELS[activeItem.id] ?? activeItem.label)
+  const switcherTooltip = activeSectionObj ? `${activeItem.label} / ${activeSectionObj.label}` : activeItem.label
 
   return (
     <div className="hidden md:flex items-end justify-between gap-2 px-3 pt-1.5 border-b border-slate-800/80 bg-slate-950/95">
@@ -102,22 +104,18 @@ export function DesktopCollapsedBar({
             onClick={() => setMenuOpen((v) => !v)}
             aria-expanded={menuOpen}
             aria-haspopup="menu"
-            className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
+            className={`inline-flex w-40 items-center justify-between gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
               menuOpen
                 ? 'border-cyan-500/50 bg-cyan-500/15 text-cyan-200'
                 : 'border-slate-800 bg-slate-900 text-slate-200 hover:bg-slate-800'
             }`}
-            title="Switch page or section"
+            title={`Switch page or section (${switcherTooltip})`}
           >
-            <ActiveIcon className="h-3.5 w-3.5 text-cyan-400" />
-            <span>{SHORT_LABELS[activeItem.id] ?? activeItem.label}</span>
-            {activeSectionObj && (
-              <>
-                <span className="text-slate-500">/</span>
-                <span className="text-slate-300">{activeSectionObj.label}</span>
-              </>
-            )}
-            <ChevronDown className={`h-3 w-3 text-slate-400 transition-transform ${menuOpen ? 'rotate-180' : ''}`} />
+            <span className="flex min-w-0 items-center gap-1.5">
+              <SwitcherIcon className="h-3.5 w-3.5 shrink-0 text-cyan-400" />
+              <span className="truncate">{switcherLabel}</span>
+            </span>
+            <ChevronDown className={`h-3 w-3 shrink-0 text-slate-400 transition-transform ${menuOpen ? 'rotate-180' : ''}`} />
           </button>
 
           {menuOpen && (
