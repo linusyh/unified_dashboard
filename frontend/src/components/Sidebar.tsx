@@ -19,6 +19,7 @@ import {
   Monitor,
   Moon,
   PanelLeftClose,
+  Pin,
   Plug,
   ShieldCheck,
   Sparkles,
@@ -41,6 +42,9 @@ interface SidebarProps {
   sectionCounts: Partial<Record<string, number>>
   desktopHidden: boolean
   onHideDesktop: () => void
+  onPinDesktop: () => void
+  desktopOverlayOpen: boolean
+  onCloseDesktopOverlay: () => void
   mobileOpen: boolean
   onCloseMobile: () => void
   wsConnected: boolean
@@ -115,6 +119,9 @@ export function Sidebar({
   sectionCounts,
   desktopHidden,
   onHideDesktop,
+  onPinDesktop,
+  desktopOverlayOpen,
+  onCloseDesktopOverlay,
   mobileOpen,
   onCloseMobile,
   wsConnected,
@@ -138,23 +145,33 @@ export function Sidebar({
   onChangeTextSize,
 }: SidebarProps) {
   const pingMs = usePingLatency()
-  const mobileDialogRef = useRef<HTMLDialogElement>(null)
+  const drawerDialogRef = useRef<HTMLDialogElement>(null)
+  const drawerOpen = mobileOpen || (desktopHidden && desktopOverlayOpen)
+
+  const closeDrawer = () => {
+    if (mobileOpen) onCloseMobile()
+    if (desktopOverlayOpen) onCloseDesktopOverlay()
+  }
 
   useEffect(() => {
-    const dialog = mobileDialogRef.current
-    if (!dialog || !mobileOpen) return
+    const dialog = drawerDialogRef.current
+    if (!dialog || !drawerOpen) return
     const desktop = window.matchMedia('(min-width: 48rem)')
-    if (desktop.matches) {
+    if (desktop.matches && mobileOpen) {
       onCloseMobile()
       return
     }
-    dialog.showModal()
-    desktop.addEventListener('change', onCloseMobile)
-    return () => {
-      desktop.removeEventListener('change', onCloseMobile)
-      dialog.close()
+    if (!dialog.open) dialog.showModal()
+    const onViewportChange = () => {
+      if (desktop.matches && mobileOpen) onCloseMobile()
+      if (!desktop.matches && desktopOverlayOpen) onCloseDesktopOverlay()
     }
-  }, [mobileOpen, onCloseMobile])
+    desktop.addEventListener('change', onViewportChange)
+    return () => {
+      desktop.removeEventListener('change', onViewportChange)
+      if (dialog.open) dialog.close()
+    }
+  }, [drawerOpen, mobileOpen, desktopOverlayOpen, onCloseMobile, onCloseDesktopOverlay])
 
   const content = (
     <div className="flex min-h-full flex-col bg-slate-950 border-r border-slate-800/80 w-64 max-w-full md:h-full">
@@ -170,16 +187,41 @@ export function Sidebar({
             </div>
           </div>
           <div className="flex items-center gap-1">
+            {desktopHidden ? (
+              <>
+                <button
+                  onClick={() => {
+                    onPinDesktop()
+                    onCloseDesktopOverlay()
+                  }}
+                  className="hidden md:inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-cyan-300 bg-cyan-500/10 border border-cyan-500/30 hover:bg-cyan-500/20 transition-colors"
+                  title="Pin sidebar persistently"
+                  aria-label="Pin sidebar persistently"
+                >
+                  <Pin className="h-3.5 w-3.5" />
+                  <span>Pin</span>
+                </button>
+                <button
+                  onClick={closeDrawer}
+                  className="hidden md:inline-flex rounded-md p-1.5 text-slate-400 hover:bg-slate-800 hover:text-slate-100 transition-colors"
+                  title="Close temporary sidebar"
+                  aria-label="Close temporary sidebar"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </>
+            ) : (
+              <button
+                onClick={onHideDesktop}
+                className="hidden md:inline-flex rounded-md p-1.5 text-slate-400 hover:bg-slate-800 hover:text-slate-100 transition-colors"
+                title="Hide sidebar"
+                aria-label="Hide sidebar"
+              >
+                <PanelLeftClose className="h-4 w-4" />
+              </button>
+            )}
             <button
-              onClick={onHideDesktop}
-              className="hidden md:inline-flex rounded-md p-1.5 text-slate-400 hover:bg-slate-800 hover:text-slate-100 transition-colors"
-              title="Hide sidebar"
-              aria-label="Hide sidebar"
-            >
-              <PanelLeftClose className="h-4 w-4" />
-            </button>
-            <button
-              onClick={onCloseMobile}
+              onClick={closeDrawer}
               className="grid size-11 shrink-0 place-items-center rounded-md text-slate-400 hover:bg-slate-800 hover:text-slate-100 md:hidden"
               aria-label="Close navigation"
             >
@@ -197,7 +239,7 @@ export function Sidebar({
             <button
               onClick={() => {
                 onToggleCommentMode()
-                onCloseMobile()
+                closeDrawer()
               }}
               title="Toggle Comment Mode (Alt+C)"
               className={`flex-1 inline-flex items-center justify-center gap-1.5 rounded-md px-2 py-1.5 text-[11px] font-medium transition-colors ${
@@ -227,7 +269,7 @@ export function Sidebar({
           <button
             onClick={() => {
               onToggleCommentsDrawer()
-              onCloseMobile()
+              closeDrawer()
             }}
             title={`Open comments drawer (${activeCommentSetName}.json)`}
             className={`w-full min-w-0 flex items-center justify-between gap-2 rounded-md px-2 py-1.5 text-[11px] font-medium transition-colors ${
@@ -270,7 +312,7 @@ export function Sidebar({
                 <button
                   onClick={() => {
                     onSelect(item.id)
-                    onCloseMobile()
+                    closeDrawer()
                   }}
                   className={`w-full flex min-h-11 md:min-h-0 items-center justify-between rounded-lg px-3 py-2 text-sm font-medium transition-colors border border-transparent ${
                     active ? 'text-cyan-300' : 'text-slate-300 hover:bg-slate-900 hover:text-slate-100'
@@ -297,7 +339,7 @@ export function Sidebar({
                           aria-current={childActive ? 'page' : undefined}
                           onClick={() => {
                             onSelectSection(item.id, child.id)
-                            onCloseMobile()
+                            closeDrawer()
                           }}
                           className={`w-full flex min-h-11 md:min-h-0 items-center justify-between gap-2.5 rounded-lg px-3 py-1.5 text-sm font-medium transition-colors ${
                             childActive
@@ -329,7 +371,7 @@ export function Sidebar({
               aria-current={active ? 'page' : undefined}
               onClick={() => {
                 onSelect(item.id)
-                onCloseMobile()
+                closeDrawer()
               }}
               className={`w-full flex min-h-11 md:min-h-0 items-center justify-between rounded-lg px-3 py-2 text-sm font-medium transition-colors ${
                 active
@@ -451,20 +493,22 @@ export function Sidebar({
     <>
       {!desktopHidden && <aside className="hidden md:block shrink-0">{content}</aside>}
       <dialog
-        ref={mobileDialogRef}
+        ref={drawerDialogRef}
         data-comment-ui="true"
         aria-label="Navigation"
         aria-modal="true"
         onCancel={(event) => {
           event.preventDefault()
-          onCloseMobile()
+          closeDrawer()
         }}
         onClick={(event) => {
-          if (event.target === event.currentTarget) onCloseMobile()
+          if (event.target === event.currentTarget) closeDrawer()
         }}
-        className="fixed inset-y-0 left-0 m-0 h-[var(--dashboard-height,100dvh)] max-h-none w-64 max-w-[calc(100%-2rem)] overflow-y-auto overscroll-contain bg-slate-950 text-slate-100 backdrop:bg-black/70 backdrop:backdrop-blur-xs md:hidden"
+        className={`fixed inset-y-0 left-0 m-0 h-[var(--dashboard-height,100dvh)] max-h-none w-64 max-w-[calc(100%-2rem)] overflow-y-auto overscroll-contain bg-slate-950 text-slate-100 backdrop:bg-black/70 backdrop:backdrop-blur-xs ${
+          desktopHidden ? '' : 'md:hidden'
+        }`}
       >
-        {mobileOpen && content}
+        {drawerOpen && content}
       </dialog>
     </>
   )

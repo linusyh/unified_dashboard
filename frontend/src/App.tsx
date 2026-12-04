@@ -1,4 +1,4 @@
-import { Menu, MessageSquare, MessageSquarePlus, PanelLeftOpen } from 'lucide-react'
+import { Menu, MessageSquare, MessageSquarePlus } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, wsUrl } from './api/client'
 import { ArtifactsView } from './components/ArtifactsView'
@@ -6,6 +6,7 @@ import { BrainView } from './components/BrainView'
 import { ChatView } from './components/ChatView'
 import { CommentModeLayer } from './components/CommentModeLayer'
 import { CommentsDrawer } from './components/CommentsDrawer'
+import { DesktopCollapsedBar } from './components/DesktopCollapsedBar'
 import { DesktopView } from './components/DesktopView'
 import { FilesView } from './components/FilesView'
 import { DockerView } from './components/DockerView'
@@ -53,6 +54,8 @@ export default function App() {
   const [desktopSidebarHidden, setDesktopSidebarHidden] = useState<boolean>(() => {
     return localStorage.getItem('aod-sidebar-hidden') === 'true'
   })
+  const [desktopOverlayOpen, setDesktopOverlayOpen] = useState(false)
+  const closeDesktopOverlay = useCallback(() => setDesktopOverlayOpen(false), [])
   const [mobileOpen, setMobileOpen] = useState(false)
   const closeMobileNavigation = useCallback(() => setMobileOpen(false), [])
   const [wsConnected, setWsConnected] = useState(false)
@@ -510,6 +513,9 @@ export default function App() {
         sectionCounts={{ containers: docker?.containers.length }}
         desktopHidden={desktopSidebarHidden}
         onHideDesktop={() => setDesktopSidebarHidden(true)}
+        onPinDesktop={() => setDesktopSidebarHidden(false)}
+        desktopOverlayOpen={desktopOverlayOpen}
+        onCloseDesktopOverlay={closeDesktopOverlay}
         mobileOpen={mobileOpen}
         onCloseMobile={closeMobileNavigation}
         wsConnected={wsConnected}
@@ -536,36 +542,23 @@ export default function App() {
       <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
         {/* Desktop compact top bar when sidebar is hidden */}
         {desktopSidebarHidden && (
-          <div className="hidden md:flex items-center justify-between px-4 py-2 border-b border-slate-800/80 bg-slate-950/90">
-            <button
-              onClick={() => setDesktopSidebarHidden(false)}
-              className="inline-flex items-center gap-1.5 rounded-md bg-slate-900 hover:bg-slate-800 border border-slate-800 px-2.5 py-1 text-xs font-medium text-slate-200 transition-colors"
-              title="Show sidebar"
-            >
-              <PanelLeftOpen className="h-3.5 w-3.5 text-cyan-400" />
-              Sidebar
-            </button>
-            <div data-comment-ui="true" className="flex items-center gap-1.5">
-              <button
-                onClick={() => setCommentMode((v) => !v)}
-                className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
-                  commentMode ? 'bg-cyan-400 text-slate-950 font-semibold' : 'bg-slate-900 text-slate-200 border border-slate-800 hover:bg-slate-800'
-                }`}
-              >
-                <MessageSquarePlus className="h-3.5 w-3.5" />
-                {commentMode ? 'Commenting' : 'Comment'}
-              </button>
-              <button
-                onClick={() => setCommentsDrawerOpen((v) => !v)}
-                className="inline-flex items-center gap-1 rounded-md bg-slate-900 hover:bg-slate-800 border border-slate-800 px-2 py-1 text-xs text-slate-200"
-              >
-                <span className="font-mono text-[11px]">{activeCommentSet?.name ?? 'default'}</span>
-                <span className="rounded-full bg-cyan-400 px-1.5 text-[10px] font-bold text-slate-950 tabular-nums">
-                  {openCommentCount}
-                </span>
-              </button>
-            </div>
-          </div>
+          <DesktopCollapsedBar
+            activeTab={activeTab}
+            activeSection={section}
+            sectionCounts={{ containers: docker?.containers.length }}
+            sessionCount={sessions.length}
+            runningContainers={runningContainers}
+            threadCount={threads.length}
+            onSelect={navigateTab}
+            onSelectSection={navigateSection}
+            onOpenOverlay={() => setDesktopOverlayOpen(true)}
+            commentMode={commentMode}
+            onToggleCommentMode={() => setCommentMode((v) => !v)}
+            commentsDrawerOpen={commentsDrawerOpen}
+            onToggleCommentsDrawer={() => setCommentsDrawerOpen((v) => !v)}
+            activeCommentSetName={activeCommentSet?.name ?? 'default'}
+            openCommentCount={openCommentCount}
+          />
         )}
 
         {/* Mobile top header */}
