@@ -321,44 +321,26 @@ def _is_rule(plain: str, min_len: int) -> bool:
 
 
 MAX_FOOTER_LINES = 5
+# Background agent/task listings below the input box in agy and claude can add
+# many lines and their own rules/borders below the input box's bottom rule.
+MAX_INPUT_FOOTER_LINES = 30
 MAX_BOX_LINES = 40
+_KNOWN_PROMPT_CHARS = ("❯", ">", "!", "#", "&", "$")
 
 
-def parse_input_box(ansi_text: str, prompt_chars: tuple[str, ...]) -> InputBox | None:
-    """Locate the TUI's input box near the bottom of a `capture-pane -e` dump."""
-    lines = ansi_text.split("\n")
-    plain = [strip_ansi(l).rstrip() for l in lines]
-    width = max((len(p) for p in plain), default=0)
-    min_len = max(10, int(width * 0.9))
-    last = max((i for i, p in enumerate(plain) if p.strip()), default=-1)
-    if last < 0:
-        return None
-    bottom = None
-    footer = 0
-    for i in range(last, -1, -1):
-        if _is_rule(plain[i], min_len):
-            bottom = i
-            break
-        if plain[i].strip():
-            footer += 1
-            if footer > MAX_FOOTER_LINES:
-                return None
-    if bottom is None:
-        return None
-    top = None
-    for i in range(bottom - 1, max(-1, bottom - MAX_BOX_LINES - 1), -1):
-        if _is_rule(plain[i], min_len):
-            top = i
-            break
-    if top is None or top + 1 >= bottom:
+def _extract_input_box(
+    lines: list[str],
+    plain: list[str],
+    top: int,
+    bottom: int,
+    prompt_chars: tuple[str, ...],
+) -> InputBox | None:
+    if top + 1 >= bottom:
         return None
     first = plain[top + 1].lstrip()
-    if not first:
+    if not first or first[0] not in _KNOWN_PROMPT_CHARS:
         return None
     pchar = first[0]
-    known = ("❯", ">", "!", "#", "&", "$")
-    if pchar not in known:
-        return None
     # Styled scan: everything after the prompt char on the first line, plus continuation lines.
     draft = False
     seen_prompt = False
@@ -377,6 +359,31 @@ def parse_input_box(ansi_text: str, prompt_chars: tuple[str, ...]) -> InputBox |
     if pchar not in prompt_chars:
         draft = True  # e.g. Claude's `!` bash mode: the box holds something the user set up
     return InputBox(top=top, bottom=bottom, prompt_char=pchar, text=text if draft else "", has_draft=draft)
+
+
+def parse_input_box(ansi_text: str, prompt_chars: tuple[str, ...]) -> InputBox | None:
+    """Locate the TUI's input box near the bottom of a `capture-pane -e` dump."""
+    lines = ansi_text.split("\n")
+    plain = [strip_ansi(l).rstrip() for l in lines]
+    width = max((len(p) for p in plain), default=0)
+    min_len = max(10, int(width * 0.9))
+    last = max((i for i, p in enumerate(plain) if p.strip()), default=-1)
+    if last < 0:
+        return None
+    footer = 0
+    for bottom in range(last, -1, -1):
+        if _is_rule(plain[bottom], min_len):
+            for top in range(bottom - 1, max(-1, bottom - MAX_BOX_LINES - 1), -1):
+                if _is_rule(plain[top], min_len):
+                    box = _extract_input_box(lines, plain, top, bottom, prompt_chars)
+                    if box is not None:
+                        return box
+                    break
+        if plain[bottom].strip():
+            footer += 1
+            if footer > MAX_INPUT_FOOTER_LINES:
+                return None
+    return None
 
 
 def nonblank(lines: list[str]) -> list[str]:
@@ -1112,9 +1119,15 @@ class TmuxHostedEngine(SessionEngine):
         async with self._lock(session.thread_id):
             return await self._start(session)
 
-    async def _sync_settings(self, session: EngineSession, host: Host) -> tuple[Host, bool]:
-        """Apply web-UI model/effort/permission changes before a turn, only while the TUI is
-        idle with an empty input box. Returns (host, changed)."""
+    async def _sync_settings(
+        self,
+        session: EngineSession,
+        host: Host,
+        *,
+        allow_waiting_bypass: bool = False,
+    ) -> tuple[Host, bool]:
+        """Apply web-UI model/effort/permission changes while the TUI is idle (or waiting on
+        a prompt when switching to bypass on a launch-flag engine). Returns (host, changed)."""
         wanted = self.settings_of(session)
         recorded = await self._recorded_settings(host)
         if recorded is None:
@@ -1124,11 +1137,30 @@ class TmuxHostedEngine(SessionEngine):
         if recorded == wanted:
             return host, False
         st = await self._status(host)
-        if st.state != "idle" or st.draft:
+        can_bypass_waiting = (
+            allow_waiting_bypass
+            and st.state == "waiting"
+            and wanted["permission_mode"] == "bypass"
+            and self.launch_applies_settings(session)
+        )
+        if not can_bypass_waiting and (st.state != "idle" or st.draft):
             return host, False  # never disturb a turn or the user's typing; retried next turn
         host = await self.apply_settings(session, host, recorded, wanted)
         await self._record_settings(host, wanted)
         return host, True
+
+    async def sync_settings_if_running(
+        self,
+        session: EngineSession,
+        *,
+        allow_waiting_bypass: bool = False,
+    ) -> bool:
+        """If the thread's TUI is already running and idle/eligible, apply updated settings now."""
+        host = await self._locate(session)
+        if host is None:
+            return False
+        _, changed = await self._sync_settings(session, host, allow_waiting_bypass=allow_waiting_bypass)
+        return changed
 
     async def _terminate_tui(self, session: EngineSession, host: Host) -> bool:
         pid = host.pid

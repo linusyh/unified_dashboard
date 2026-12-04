@@ -76,6 +76,61 @@ def test_parse_input_box_real_captures(name: str, has_box: bool, draft: bool) ->
             assert "half typed" in box.text
 
 
+def test_parse_input_box_with_background_agent_listing_in_bottom_bar() -> None:
+    from types import SimpleNamespace
+
+    rule = "─" * 100
+    # 1. More than MAX_FOOTER_LINES (5) lines below the input box (e.g. active subagents/tasks)
+    agy_pane = "\n".join(
+        [
+            "  Working on your request...",
+            rule,
+            "> \x1b[90mAuto mode\x1b[0m",
+            rule,
+            "  3 subagent(s) · 4 task(s) · /tasks",
+            "  ● Codebase Researcher (running · 12s)",
+            "  ● Test Runner (running · 8s)",
+            "  ● Build Checker (running · 4s)",
+            "  ● Background command: npm run build (running)",
+            "  ● Background command: uv run pytest (running)",
+            "  ? for shortcuts                                    auto · Gemini 3.8 Flash · low",
+        ]
+    )
+    box = parse_input_box(agy_pane, (">",))
+    assert box is not None
+    assert not box.has_draft
+
+    # 2. Boxed / ruled background-agent panel below the input box (e.g. Claude / agy)
+    claude_pane = "\n".join(
+        [
+            "● Working...",
+            rule,
+            "❯ ",
+            rule,
+            "  ⏵⏵ auto mode on (shift+tab to cycle) · esc to interrupt",
+            f"╭{'─' * 98}╮",
+            "│ 3 local agents · ↓ to manage                                                                     │",
+            "│ ● agent-1 (running · 15s)                                                                        │",
+            "│ ● agent-2 (running · 9s)                                                                         │",
+            "│ ● agent-3 (running · 3s)                                                                         │",
+            f"╰{'─' * 98}╯",
+        ]
+    )
+    cbox = parse_input_box(claude_pane, ("❯",))
+    assert cbox is not None
+    assert not cbox.has_draft
+
+    # Both compute_status implementations must stay in idle/busy (can_paste=True), never awaiting_terminal.
+    host = SimpleNamespace(pid=None, started_at=0.0)
+    agy_st = asyncio.run(AntigravityTmuxEngine().compute_status(host, agy_pane))
+    assert agy_st.state == "idle"
+    assert agy_st.can_paste is True
+
+    claude_st = asyncio.run(ClaudeTmuxEngine().compute_status(host, claude_pane))
+    assert claude_st.state == "busy"
+    assert claude_st.can_paste is True
+
+
 def test_claude_tracker_maps_records() -> None:
     tr = ClaudeTurnTracker("hello there", queued=False)
     recs = [
