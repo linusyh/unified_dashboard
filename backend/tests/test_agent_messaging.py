@@ -116,7 +116,18 @@ def test_auto_reply_comes_back_once_with_hop(c, fake_engine, tmp_path):
     assert len(c.get(f"/api/agents/messages?thread_id={target['id']}").json()["messages"]) == 2
 
 
-def test_hop_limit_self_message_and_auto_reply_needs_sender(c, tmp_path):
+def test_no_hop_limit_by_default(c, tmp_path):
+    a = _thread(c, tmp_path)
+    b = _thread(c, tmp_path)
+    agents_router._turn_trigger[a["id"]] = {"id": "am-x", "hop": 50}
+    try:
+        assert _send(c, b["id"], "keep going", from_thread_id=a["id"]).status_code == 200
+    finally:
+        agents_router._turn_trigger.pop(a["id"], None)
+
+
+def test_hop_limit_self_message_and_auto_reply_needs_sender(c, tmp_path, monkeypatch):
+    monkeypatch.setattr(agents_router, "MAX_HOPS", 4)
     a = _thread(c, tmp_path)
     b = _thread(c, tmp_path)
     assert _send(c, a["id"], "me", from_thread_id=a["id"]).status_code == 400

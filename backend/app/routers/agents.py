@@ -11,7 +11,7 @@ thread as a new turn (`auto_reply`).
 Guard rails:
 * opt-in: a thread only receives agent messages when `accept_agent_messages` is on
   (replies a sender explicitly asked for are always let through to that sender);
-* a hop limit stops agents bouncing messages back and forth forever;
+* an optional hop limit (MAX_HOPS, off) stops agents bouncing messages back and forth forever;
 * per-sender / per-target rate limits;
 * every delivered message is wrapped in an envelope telling the receiver it comes from a peer
   agent, not from its user.
@@ -36,7 +36,8 @@ log = logging.getLogger(__name__)
 
 router = APIRouter(tags=["agents"])
 
-MAX_HOPS = 4
+# Longest chain of agent messages; None: no limit (the rate limits below still hold).
+MAX_HOPS: int | None = None
 MAX_BODY_CHARS = 20_000
 SENDER_LIMIT = (12, 600.0)  # messages per sender thread per window (seconds)
 TARGET_LIMIT = (24, 600.0)  # messages per target thread per window
@@ -123,12 +124,16 @@ def _finish(message_id: str, **fields: Any) -> dict[str, Any] | None:
     return updated
 
 
+def _hop_text(hop: int) -> str:
+    return f"{hop}/{MAX_HOPS}" if MAX_HOPS is not None else str(hop)
+
+
 def build_envelope(msg: dict[str, Any]) -> str:
     sender = msg.get("from_thread_id")
     if msg.get("in_reply_to"):
         head = (
             f'<agent_reply id="{msg["id"]}" from="{msg["from_label"]}" from_thread="{sender or "unknown"}" '
-            f'in_reply_to="{msg["in_reply_to"]}" hop="{msg["hop"]}/{MAX_HOPS}">'
+            f'in_reply_to="{msg["in_reply_to"]}" hop="{_hop_text(msg["hop"])}">'
         )
         tail = "</agent_reply>"
         note = (
@@ -138,7 +143,7 @@ def build_envelope(msg: dict[str, Any]) -> str:
     else:
         head = (
             f'<agent_message id="{msg["id"]}" from="{msg["from_label"]}" from_thread="{sender or "unknown"}" '
-            f'hop="{msg["hop"]}/{MAX_HOPS}">'
+            f'hop="{_hop_text(msg["hop"])}">'
         )
         tail = "</agent_message>"
         if msg.get("auto_reply"):
@@ -184,7 +189,7 @@ async def _await_reply(msg: dict[str, Any], run: chat_router.ActiveThreadRun) ->
             )
             done = _finish(msg["id"], status="failed", error=reason, reply_text=text or None, answered_at=time.time())
         if done and done["status"] == "answered" and done["auto_reply"] and done.get("from_thread_id"):
-            if done["hop"] + 1 > MAX_HOPS:
+            if MAX_HOPS is not None and done["hop"] + 1 > MAX_HOPS:
                 chat_store.update_agent_message(done["id"], error="Reply not forwarded: hop limit reached.")
             else:
                 target = chat_store.get_thread(tid)
@@ -375,7 +380,7 @@ async def create_agent_message(req: SendAgentMessageRequest, remote_label: str |
 
     trigger = _turn_trigger.get(sender["id"]) if sender else None
     hop = (trigger["hop"] + 1) if trigger else 1
-    if hop > MAX_HOPS:
+    if MAX_HOPS is not None and hop > MAX_HOPS:
         raise HTTPException(
             status_code=429,
             detail=f"Hop limit reached ({MAX_HOPS}): this chain of agent messages is too long. Ask your user before continuing.",
