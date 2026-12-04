@@ -29,6 +29,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from app import procinfo
 from app.services.transcript_sync import _unwrap_agy_user_content
 
 from .antigravity import _EFFORT_MAP, _TERMINAL_MODE_FLAG, AntigravityEngine, _safe_id
@@ -150,17 +151,9 @@ class AntigravityTmuxEngine(TmuxHostedEngine):
 
     # ----- discovery ---------------------------------------------------------------------
     def session_id_of_pid(self, pid: int) -> str | None:
-        presence = str(self.data_dir / "presence") + os.sep
-        convs = str(self.data_dir / "conversations") + os.sep
-        try:
-            fds = os.listdir(f"/proc/{pid}/fd")
-        except OSError:
-            return None
-        for fd in fds:
-            try:
-                target = os.readlink(f"/proc/{pid}/fd/{fd}")
-            except OSError:
-                continue
+        presence = os.path.realpath(self.data_dir / "presence") + os.sep
+        convs = os.path.realpath(self.data_dir / "conversations") + os.sep
+        for target in procinfo.open_paths(pid):
             for root, suffix in ((presence, ".lock"), (convs, ".db")):
                 if target.startswith(root) and target.endswith(suffix):
                     cid = target[len(root) : -len(suffix)]

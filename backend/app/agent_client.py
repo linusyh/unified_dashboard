@@ -13,6 +13,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+from app import procinfo
 from app.config import settings
 
 HARNESS_MARKERS = (
@@ -108,24 +109,19 @@ def _harness_from_ancestry() -> tuple[str | None, int | None]:
     for _ in range(25):
         if pid <= 1:
             return None, None
-        proc = Path(f"/proc/{pid}")
-        try:
-            cmd = (proc / "cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace").lower()
-            stat = (proc / "stat").read_text()
-        except OSError:
+        stat = procinfo.stat(pid)
+        if stat is None:
             return None, None
+        cmd = " ".join(procinfo.argv(pid)).lower()
         argv0 = Path(cmd.split(" ", 1)[0]).name if cmd else ""
         head = " ".join([argv0, *cmd.split(" ")[1:2]])
-        try:
-            comm = (proc / "comm").read_text().strip()
-        except OSError:
-            comm = ""
+        comm = procinfo.comm(pid)
         if comm in COMM_MARKERS:
             return COMM_MARKERS[comm], pid
         for marker, harness in HARNESS_MARKERS:
             if marker in argv0 or (argv0 in ("node", "bun", "python", "python3") and marker in head):
                 return harness, pid
-        pid = int(stat.rsplit(")", 1)[1].split()[1])
+        pid = stat[1]
     return None, None
 
 

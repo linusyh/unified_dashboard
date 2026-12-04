@@ -671,6 +671,7 @@ export default function App() {
             )}
             {activeTab === 'terminal' && (
               <TerminalView
+                harnesses={harnesses}
                 sessions={sessions}
                 activeSession={activeSession}
                 onSelectSession={selectSession}

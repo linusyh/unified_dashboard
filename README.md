@@ -2,6 +2,13 @@
 
 Personal CachyOS control plane for **System Telemetry**, **Docker Containers**, **Multi-Subscription AI Harness Auth** (`Antigravity`, `Claude Code`, `Codex`), and **Persistent Web Terminals** (`xterm.js` + `tmux`), built to run privately on `127.0.0.1` and publish over **Tailscale**.
 
+## Platforms
+
+- **Linux** (developed on CachyOS): supported.
+- **macOS: experimental.** The backend test suite passes on an Apple Silicon Mac, but real agent
+  sessions have not been tested there. Not available on macOS: temperatures, GPU power and the
+  Desktop tab (GNOME only).
+
 ## Quick Start
 
 ### 1. Run Production Server (Single Port)

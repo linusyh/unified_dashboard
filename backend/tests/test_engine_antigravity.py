@@ -297,12 +297,11 @@ def test_release_then_resume_and_idle_reaper(fake) -> None:
         assert pid is not None
         # presence lock held by the dashboard while it owns the conversation
         lock = eng.data_dir / "presence" / f"{s.provider_session_id}.lock"
-        st = lock.stat()
-        assert os.getpid() in agy_mod._flock_holders(st.st_dev, st.st_ino)
+        assert os.getpid() in agy_mod.procinfo.flock_holders(lock)
 
         await eng.release_for_terminal(s)
         assert eng.worker_pid(s.thread_id) is None
-        assert os.getpid() not in agy_mod._flock_holders(st.st_dev, st.st_ino)
+        assert os.getpid() not in agy_mod.procinfo.flock_holders(lock)
         await eng.reclaim_from_terminal(s)  # nothing else running: no-op
         await _collect(eng.send_turn(s, "two"))
         assert eng.worker_pid(s.thread_id) not in (None, pid)
@@ -319,6 +318,8 @@ def test_release_then_resume_and_idle_reaper(fake) -> None:
 
 def _spawn_fake_tui(sid: str) -> subprocess.Popen:
     # argv[0] == "agy" and the id on the command line, like `agy --resume=<id>`.
+    if sys.platform == "darwin":  # framework Python re-execs itself and loses argv[0]
+        return subprocess.Popen(["agy", "-c", "sleep 30; :", f"--resume={sid}"], executable="/bin/bash")
     return subprocess.Popen(
         ["agy", "-c", "import time; time.sleep(30)", f"--resume={sid}"],
         executable=sys.executable,
@@ -387,10 +388,9 @@ def test_flock_holder_detection(tmp_path: Path) -> None:
     lock = tmp_path / "x.lock"
     fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
     try:
-        st = lock.stat()
-        assert os.getpid() not in agy_mod._flock_holders(st.st_dev, st.st_ino)
+        assert os.getpid() not in agy_mod.procinfo.flock_holders(lock)
         fcntl.flock(fd, fcntl.LOCK_EX)
-        assert os.getpid() in agy_mod._flock_holders(st.st_dev, st.st_ino)
+        assert os.getpid() in agy_mod.procinfo.flock_holders(lock)
     finally:
         os.close(fd)
 

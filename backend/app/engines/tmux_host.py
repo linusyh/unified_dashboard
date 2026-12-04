@@ -45,6 +45,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from app import procinfo
 from app.services.tmux_pty import _clean_shell_env
 
 from .base import EngineCapabilities, EngineSession, SessionEngine
@@ -192,31 +193,19 @@ async def send_keys(target: str, *keys: str) -> None:
 
 
 # ======================================================================================
-# /proc helpers
+# process helpers
 # ======================================================================================
 def proc_argv(pid: int) -> list[str]:
-    try:
-        raw = Path(f"/proc/{pid}/cmdline").read_bytes()
-    except OSError:
-        return []
-    return [p.decode("utf-8", errors="replace") for p in raw.split(b"\0") if p]
+    return procinfo.argv(pid)
 
 
 def proc_stat(pid: int) -> tuple[str, int, int] | None:
-    """(state, ppid, starttime)."""
-    try:
-        stat = Path(f"/proc/{pid}/stat").read_text()
-        f = stat[stat.rindex(")") + 2 :].split()
-        return f[0], int(f[1]), int(f[19])
-    except (OSError, ValueError, IndexError):
-        return None
+    """(state, ppid, start)."""
+    return procinfo.stat(pid)
 
 
 def pid_alive(pid: int | None) -> bool:
-    if not pid:
-        return False
-    st = proc_stat(pid)
-    return st is not None and st[0] not in ("Z", "X")
+    return procinfo.alive(pid)
 
 
 def proc_ancestors(pid: int) -> list[int]:
@@ -235,12 +224,10 @@ def proc_ancestors(pid: int) -> list[int]:
 
 def proc_descendants(root: int) -> list[int]:
     children: dict[int, list[int]] = {}
-    for entry in Path("/proc").iterdir():
-        if not entry.name.isdigit():
-            continue
-        st = proc_stat(int(entry.name))
+    for pid in procinfo.all_pids():
+        st = proc_stat(pid)
         if st is not None:
-            children.setdefault(st[1], []).append(int(entry.name))
+            children.setdefault(st[1], []).append(pid)
     out: list[int] = []
     stack = [root]
     while stack:

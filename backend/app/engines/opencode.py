@@ -41,6 +41,7 @@ import re
 import secrets
 import shlex
 import shutil
+import sys
 import socket
 import time
 from collections.abc import AsyncIterator
@@ -49,6 +50,7 @@ from typing import Any
 
 import httpx
 
+from app import detached
 from app.services import chat_images
 
 from .base import EngineCapabilities, EngineSession, NativeSession, PermissionDecision, SessionEngine
@@ -108,6 +110,11 @@ def systemd_user_available() -> bool:
     return bool(shutil.which("systemd-run") and shutil.which("systemctl"))
 
 
+def _use_detached() -> bool:
+    """macOS has no systemd: host servers as detached sessions instead (app/detached.py)."""
+    return sys.platform == "darwin"
+
+
 async def _run_cmd(argv: list[str], env: dict[str, str] | None = None, timeout: float = 20.0) -> tuple[int, str, str]:
     proc = await asyncio.create_subprocess_exec(
         *argv, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
@@ -133,6 +140,23 @@ async def start_detached_unit(
     command runs in a new scope instead (for self-daemonizing starters such as
     `codex app-server daemon start`): the starter exits, its daemon stays in the scope cgroup.
     """
+    if _use_detached():
+        if scope:  # the starter daemonizes itself; just keep it out of our process group
+            with open(log_path, "ab") as logf:
+                proc = await asyncio.create_subprocess_exec(
+                    *argv, stdin=asyncio.subprocess.DEVNULL, stdout=logf, stderr=logf, env=env, cwd=cwd,
+                    start_new_session=True,
+                )
+                try:
+                    rc = await asyncio.wait_for(proc.wait(), 60.0)
+                except TimeoutError:
+                    rc = 124
+            if rc != 0:
+                raise RuntimeError(f"{' '.join(argv[:4])} failed (exit {rc}); see {log_path}")
+            return
+        clean = {k: v for k, v in env.items() if _ENV_NAME_RE.match(k) and k not in _UNIT_ENV_SKIP}
+        await asyncio.to_thread(detached.start, unit, argv, clean, cwd, log_path)
+        return
     if not systemd_user_available():
         raise RuntimeError("systemd-run/systemctl (systemd --user) is required to host harness servers")
     cmd = ["systemd-run", "--user", "--quiet", "--collect", f"--unit={unit}"]
@@ -167,6 +191,8 @@ async def start_detached_unit(
 
 
 async def unit_active(unit: str) -> bool:
+    if _use_detached():
+        return detached.main_pid(unit) is not None
     if not systemd_user_available():
         return False
     rc, _, _ = await _run_cmd(["systemctl", "--user", "is-active", "--quiet", unit], timeout=10.0)
@@ -174,13 +200,17 @@ async def unit_active(unit: str) -> bool:
 
 
 async def unit_main_pid(unit: str) -> int | None:
+    if _use_detached():
+        return detached.main_pid(unit)
     rc, out, _ = await _run_cmd(["systemctl", "--user", "show", "-p", "MainPID", "--value", unit], timeout=10.0)
     return int(out) if rc == 0 and out.isdigit() and int(out) > 0 else None
 
 
 async def stop_unit(unit: str) -> None:
     """Stop a unit this dashboard started (its name is recorded in our own state file)."""
-    if systemd_user_available():
+    if _use_detached():
+        await detached.stop(unit)
+    elif systemd_user_available():
         await _run_cmd(["systemctl", "--user", "stop", unit], timeout=30.0)
 
 

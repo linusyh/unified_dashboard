@@ -6,15 +6,6 @@ All notable changes to the Agent Ops Dashboard. The format follows
 
 ## [Unreleased]
 
-### Changed
-- **Message ids no longer change when a transcript is re-read.** Each harness's own record id is
-  stored with the message (`native_key`): Claude record uuid, Hermes row id, OpenCode message id,
-  Antigravity step index, Codex item/turn id. Re-imports match on it first, so a message keeps its
-  id (and `@ref` links keep working) even if its role or text is parsed differently. Text matching
-  remains the fallback for old rows and for Codex rollouts written before Codex recorded ids.
-- **Removed the chat's Sync button.** The transcript is already re-read automatically: while a
-  thread is open, on reconnect, and when you return from Terminal view.
-
 ### Added
 - **Images in chat replies.** `![](…)` with an absolute, `file://` or workspace-relative path
   shows a thumbnail, and so does any `file://` link to an image, including bare `file:///…` URLs,
@@ -28,6 +19,16 @@ All notable changes to the Agent Ops Dashboard. The format follows
   `[Attached image: /path]`, which the chat shows as the picture, also after a transcript
   re-read. Codex and OpenCode get the image itself; the terminal-hosted agents open the path, and
   Claude sessions start with a read-only allow rule for that folder.
+
+## [0.3.8] - 2026-11-30
+
+### Added
+- **Runs on macOS (experimental).** The backend test suite passes on an Apple Silicon Mac; real
+  agent sessions have not been tested there yet. Process inspection goes through
+  `app/procinfo.py` (Linux still reads /proc; macOS uses psutil, ps and lsof), and Codex/OpenCode
+  servers are hosted as detached sessions (`app/detached.py`) where there is no systemd. Telemetry shows Apple GPUs and APFS volumes and
+  finds the Tailscale app. Not on macOS yet: temperatures and GPU power, and the Desktop tab
+  (GNOME only).
 - **References show as links.** A user message's `@ref(...)` shows as a chip with the
   referenced thread's title and message id, and clicking it opens that thread. The context the
   dashboard injected for the agent (`<shared_context_handoff>`, a fork's
@@ -108,6 +109,16 @@ All notable changes to the Agent Ops Dashboard. The format follows
     prompt. Ctrl+O inside the shell goes back to the panels.
 
 ### Changed
+- **Chat and Terminal only offer installed agents.** New thread, Fork, the thread filters, Resume
+  and Terminal's new-session buttons leave out harnesses that aren't installed. Existing threads of
+  such a harness stay listed under All.
+- **Message ids no longer change when a transcript is re-read.** Each harness's own record id is
+  stored with the message (`native_key`): Claude record uuid, Hermes row id, OpenCode message id,
+  Antigravity step index, Codex item/turn id. Re-imports match on it first, so a message keeps its
+  id (and `@ref` links keep working) even if its role or text is parsed differently. Text matching
+  remains the fallback for old rows and for Codex rollouts written before Codex recorded ids.
+- **Removed the chat's Sync button.** The transcript is already re-read automatically: while a
+  thread is open, on reconnect, and when you return from Terminal view.
 - **The sidebar is a tree.** Page sections are listed under their page instead of as
   tabs inside it, and each has its own address:
   - Shared Brain: Memory Pool, Skills Registry, Context & MCP (`/brain/skills`, …)
@@ -158,6 +169,9 @@ All notable changes to the Agent Ops Dashboard. The format follows
   origins. Browsers do not apply CORS to WebSockets, so before this a page from another site,
   or a sandboxed iframe, could open a terminal socket and type into a shell. Allowed: the
   dashboard's own host, loopback, this machine's exact tailnet name, and non-browser clients.
+- **The file manager blocks more credential locations.** `~/.claude.json` on every platform; on
+  macOS also Keychains, browser profiles, Mail and Messages, matched without regard to case
+  (macOS file systems are case-insensitive).
 
 ## [0.3.7] - 2026-11-29
 

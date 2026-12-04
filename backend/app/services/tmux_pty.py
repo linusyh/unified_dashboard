@@ -15,6 +15,7 @@ import termios
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
+from app import procinfo
 from app.config import settings
 
 
@@ -146,16 +147,9 @@ _IDLE_SHELLS = {"bash", "zsh", "fish", "sh", "dash"}
 
 
 def _foreground_pgid(pane_pid: int) -> int | None:
-    """Foreground process group of the pane's tty (field 8 `tpgid` of /proc/<pid>/stat)."""
-    try:
-        stat = Path(f"/proc/{pane_pid}/stat").read_text()
-        fields = stat[stat.rindex(")") + 2 :].split()
-        tpgid = int(fields[5])
-    except (OSError, ValueError, IndexError):
-        return None
-    if tpgid <= 0 or tpgid == pane_pid:
-        return None  # the shell itself is in the foreground: nothing to release
-    return tpgid
+    """Foreground process group of the pane's tty, or None when that is the shell itself."""
+    tpgid = procinfo.foreground_pgid(pane_pid)
+    return None if tpgid == pane_pid else tpgid  # the shell in the foreground: nothing to release
 
 
 async def _pane_busy(session_name: str) -> bool:
@@ -297,15 +291,11 @@ def session_id_from_argv(harness: str, argv: list[str]) -> str | None:
 
 
 def _read_cmdline(pid: int) -> list[str]:
-    try:
-        raw = Path(f"/proc/{pid}/cmdline").read_bytes()
-    except OSError:
-        return []
-    return [p.decode("utf-8", errors="replace") for p in raw.split(b"\0") if p]
+    return procinfo.argv(pid)
 
 
 def pane_foreground_processes(pane_pid: int, limit: int = 32) -> list[tuple[int, list[str]]]:
-    """(pid, argv) of the pane's foreground job and its descendants (read-only /proc scan)."""
+    """(pid, argv) of the pane's foreground job and its descendants (read-only scan)."""
     pgid = _foreground_pgid(pane_pid)
     if pgid is None:
         return []
@@ -321,7 +311,7 @@ def pane_foreground_processes(pane_pid: int, limit: int = 32) -> list[tuple[int,
 
 def claude_session_registry() -> dict[int, str]:
     """pid -> sessionId of live Claude processes, from `~/.claude/sessions/<pid>.json` only."""
-    from app.engines.claude import _claude_home, _proc_stat
+    from app.engines.claude import _claude_home
 
     out: dict[int, str] = {}
     reg_dir = _claude_home() / "sessions"
@@ -334,9 +324,7 @@ def claude_session_registry() -> dict[int, str]:
             sid = str(data.get("sessionId") or "")
         except (OSError, ValueError, TypeError, AttributeError):
             continue
-        st = _proc_stat(pid)
-        proc_start = str(data.get("procStart") or "")
-        if not sid or st is None or (proc_start.isdigit() and int(proc_start) != st[1]):
+        if not sid or not procinfo.start_matches(pid, str(data.get("procStart") or "")):
             continue  # dead process, or a stale entry whose pid was reused
         out[pid] = sid
     return out
@@ -565,7 +553,7 @@ async def rename_tmux_session(old_name: str, new_name: str) -> dict[str, Any]:
 
 
 class TmuxPtyBridge:
-    """Attaches a live Linux PTY to a persistent tmux session for WebSocket streaming."""
+    """Attaches a live PTY to a persistent tmux session for WebSocket streaming."""
 
     def __init__(self, session_name: str, rows: int = 30, cols: int = 120) -> None:
         self.session_name = validate_session_name(session_name)
