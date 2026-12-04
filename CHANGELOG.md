@@ -6,6 +6,8 @@ All notable changes to the Agent Ops Dashboard. The format follows
 
 ## [Unreleased]
 
+## [0.3.9] - 2026-12-05
+
 ### Added
 - **Images in chat replies.** `![](…)` with an absolute, `file://` or workspace-relative path
   shows a thumbnail, and so does any `file://` link to an image, including bare `file:///…` URLs,
@@ -19,6 +21,21 @@ All notable changes to the Agent Ops Dashboard. The format follows
   `[Attached image: /path]`, which the chat shows as the picture, also after a transcript
   re-read. Codex and OpenCode get the image itself; the terminal-hosted agents open the path, and
   Claude sessions start with a read-only allow rule for that folder.
+- **Full-page standalone artifact viewer.** Artifacts can now be opened full screen in their own
+  browser tab via `/api/artifacts/<id>/render` (and `/versions/<v>/render`) with local CSS/JS
+  inlined, `Cache-Control: no-store`, and an HTTP `Content-Security-Policy` (`sandbox allow-scripts`,
+  no `allow-same-origin`, `connect-src 'none'`).
+
+### Changed
+- **Collapsible Artifacts sidebar.** The Artifacts list panel can be collapsed on both desktop and
+  mobile (saved in `localStorage`) and reopened from the workspace header.
+- **Prominent context compaction banner.** Chat compaction dividers now render as a high-contrast
+  amber pill with larger typography and token-reduction counts readable in both dark and light
+  themes.
+- **Agent-to-agent messaging hop limit disabled by default.** `MAX_HOPS` defaults to `None`
+  (rate limits remain active).
+- **Live e2e tests:** answer the Claude trust prompt automatically and detect hosted TUIs by
+  process tree.
 
 ## [0.3.8] - 2026-11-30
 
