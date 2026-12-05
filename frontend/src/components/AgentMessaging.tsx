@@ -59,7 +59,6 @@ export function AgentEnvelopeView({
   const harness = harnessOf(envelope.from)
   const title = envelope.from.split(' · ').slice(1).join(' · ')
   const canOpen = Boolean(onOpenThread && envelope.fromThread && envelope.fromThread !== 'unknown')
-  const preview = envelope.body.replace(/\s+/g, ' ').trim()
 
   return (
     <div className="py-1.5" data-agent-envelope={envelope.kind}>
@@ -90,16 +89,6 @@ export function AgentEnvelopeView({
             <span className="truncate max-w-[12rem]">{title || harness}</span>
           </button>
           {envelope.hop && <span className="shrink-0 font-mono text-[10px] text-slate-400">hop {envelope.hop}</span>}
-          {!open && preview && (
-            <button
-              type="button"
-              onClick={() => setOpen(true)}
-              className="hidden sm:inline min-w-0 max-w-[18rem] truncate text-[11px] text-slate-400 hover:text-slate-200"
-              title="Expand agent message"
-            >
-              — {preview}
-            </button>
-          )}
         </div>
         <span className="h-px flex-1 bg-violet-500/25" />
       </div>
