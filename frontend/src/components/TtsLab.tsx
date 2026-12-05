@@ -190,8 +190,8 @@ export function TtsLab({ active = true }: { active?: boolean }) {
       setSaved(false)
     })
 
-  const voiceList = tts?.engine === engine && tts.voices.length ? tts.voices : []
-  const recommended = tts?.engine === engine ? tts.recommended : []
+  const voiceList = tts?.engine === engine && tts.voices?.length ? tts.voices : []
+  const recommended = tts?.engine === engine ? (tts.recommended ?? []) : []
   const others = voiceList.filter((v) => !recommended.includes(v))
   const note = (v: string) => (tts?.engine === engine ? tts.notes?.[v] : undefined)
   const sweepable = knobs.filter((k) => (SWEEPS[k.name]?.length ?? 0) > 0 || k.kind === 'choice')

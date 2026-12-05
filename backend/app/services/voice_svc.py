@@ -474,9 +474,9 @@ async def tts_status() -> dict[str, Any]:
                 "configured_opts": saved["opts"].get(live.get("engine") or saved["engine"], {})}
     except (httpx.HTTPError, ValueError):
         pass
-    base = {"engine": saved["engine"], "voice": saved["voice"], "voices": [], "error": None,
-            "device": "", "languages": [], "defaults": {}, "knobs": [],
-            "configured_engine": saved["engine"], "configured_voice": saved["voice"],
+    base = {"engine": saved["engine"], "voice": saved["voice"], "voices": [], "notes": {},
+            "recommended": [], "error": None, "device": "", "languages": [], "defaults": {},
+            "knobs": [], "configured_engine": saved["engine"], "configured_voice": saved["voice"],
             "configured_opts": saved["opts"].get(saved["engine"], {})}
     if not _tts_python().is_file():
         return {**base, "status": "not_installed", "error": "Run scripts/install-voice.sh"}
