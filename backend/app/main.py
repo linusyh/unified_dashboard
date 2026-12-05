@@ -10,7 +10,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.config import settings
-from app.routers import agents, artifacts, brain, chat, comments, docker_ops, files, harnesses, mcp_http, system, terminal
+from app.routers import agents, artifacts, brain, chat, comments, docker_ops, files, harnesses, mcp_http, system, terminal, voice
 from app.services.brain_svc import brain_service
 from app.services.chat_store import chat_store
 from app.services.telemetry import warmup_telemetry
@@ -100,6 +100,7 @@ app.include_router(brain.router)
 app.include_router(mcp_http.router)
 app.include_router(files.router)
 app.include_router(artifacts.router)
+app.include_router(voice.router)
 
 
 if settings.frontend_dist.is_dir():

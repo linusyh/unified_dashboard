@@ -2,6 +2,7 @@ import { Menu, MessageSquare, MessageSquarePlus } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, wsUrl } from './api/client'
 import { ArtifactsView } from './components/ArtifactsView'
+import { VoiceView } from './components/VoiceView'
 import { BrainView } from './components/BrainView'
 import { ChatView } from './components/ChatView'
 import { CommentModeLayer } from './components/CommentModeLayer'
@@ -687,6 +688,12 @@ export default function App() {
                   }}
                   onOpenChatThread={openChatThread}
                 />
+              </div>
+            )}
+            {mountedTabs.includes('voice') && (
+              <div className={activeTab === 'voice' ? 'block' : 'hidden'}>
+                {/* `active` so a hidden Voice tab stops the microphone and any playback. */}
+                <VoiceView threads={threads} active={activeTab === 'voice'} />
               </div>
             )}
             {mountedTabs.includes('brain') && (
