@@ -62,12 +62,18 @@ export function AgentEnvelopeView({
 
   return (
     <div className="py-1.5" data-agent-envelope={envelope.kind}>
-      <div className="flex items-center gap-2.5">
-        <span className="h-px flex-1 bg-violet-500/25" />
-        <div className="flex min-w-0 max-w-full items-center gap-1.5 rounded-full border border-violet-500/35 bg-violet-500/10 px-3 py-1 text-xs text-slate-200">
+      <div
+        onClick={() => setOpen((v) => !v)}
+        className="group flex cursor-pointer items-center gap-2.5 select-none"
+      >
+        <span className="h-px flex-1 bg-violet-500/25 transition-colors group-hover:bg-violet-400/45" />
+        <div className="flex min-w-0 max-w-full items-center gap-1.5 rounded-full border border-violet-500/35 bg-violet-500/10 px-3 py-1 text-xs text-slate-200 transition-colors group-hover:border-violet-400/55 group-hover:bg-violet-500/15">
           <button
             type="button"
-            onClick={() => setOpen((v) => !v)}
+            onClick={(e) => {
+              e.stopPropagation()
+              setOpen((v) => !v)
+            }}
             aria-expanded={open}
             className="inline-flex min-w-0 items-center gap-1.5 text-left hover:text-white"
           >
@@ -81,8 +87,11 @@ export function AgentEnvelopeView({
           <button
             type="button"
             disabled={!canOpen}
-            onClick={() => canOpen && onOpenThread?.(envelope.fromThread)}
-            className="inline-flex min-w-0 shrink-0 items-center gap-1 rounded px-1 py-0.5 text-slate-200 enabled:hover:bg-violet-500/20 enabled:hover:text-white disabled:cursor-default"
+            onClick={(e) => {
+              e.stopPropagation()
+              if (canOpen) onOpenThread?.(envelope.fromThread)
+            }}
+            className="inline-flex min-w-0 shrink-0 items-center gap-1 rounded px-1 py-0.5 text-slate-200 enabled:hover:bg-violet-500/25 enabled:hover:text-white disabled:cursor-default"
             title={canOpen ? `Open thread ${envelope.fromThread}` : undefined}
           >
             <HarnessIcon harness={harness} className="h-3 w-3 shrink-0" />
@@ -90,7 +99,7 @@ export function AgentEnvelopeView({
           </button>
           {envelope.hop && <span className="shrink-0 font-mono text-[10px] text-slate-400">hop {envelope.hop}</span>}
         </div>
-        <span className="h-px flex-1 bg-violet-500/25" />
+        <span className="h-px flex-1 bg-violet-500/25 transition-colors group-hover:bg-violet-400/45" />
       </div>
 
       {open && (
