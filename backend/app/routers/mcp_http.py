@@ -39,7 +39,11 @@ _sent: dict[str, list[float]] = {}
 
 
 def _tools_for(scope: str) -> list[dict[str, Any]]:
-    tools = [t for t in mcp_server.TOOLS if scope == "write" or t["name"] not in WRITE_TOOLS]
+    tools = [
+        t
+        for t in mcp_server.TOOLS
+        if t["name"] != "spawn_agent" and (scope == "write" or t["name"] not in WRITE_TOOLS)
+    ]
     out = []
     for t in tools:
         if t["name"] == "send_agent_message":
@@ -62,6 +66,8 @@ def _remote_label(token: dict[str, Any]) -> str:
 
 async def _remote_tool(token: dict[str, Any], name: str, args: dict[str, Any]) -> str:
     """Agent-messaging tools, run in-process for a remote caller (never via local sender detection)."""
+    if name == "spawn_agent":
+        raise PermissionError("Remote MCP tokens are not permitted to spawn local agents.")
     if name == "send_agent_message":
         now = time.time()
         limit, window = REMOTE_SEND_LIMIT

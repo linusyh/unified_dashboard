@@ -29,6 +29,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
+from app.engines import get_engine
 from app.routers import chat as chat_router
 from app.services.chat_store import chat_store
 
@@ -41,6 +42,7 @@ MAX_HOPS: int | None = None
 MAX_BODY_CHARS = 20_000
 SENDER_LIMIT = (12, 600.0)  # messages per sender thread per window (seconds)
 TARGET_LIMIT = (24, 600.0)  # messages per target thread per window
+SPAWN_LIMIT = (10, 600.0)  # agent spawns per caller thread per window
 QUEUE_TIMEOUT_S = 6 * 3600.0  # give up on a message whose target never became free
 MAX_DELIVERY_ATTEMPTS = 5
 TERMINAL_STATUSES = ("answered", "failed", "rejected")
@@ -52,16 +54,31 @@ _wake: asyncio.Event | None = None  # created on the serving loop by start_dispa
 _dispatcher: asyncio.Task | None = None
 _reply_tasks: set[asyncio.Task] = set()
 _retry_at: dict[str, float] = {}  # message id -> monotonic time of the next delivery attempt
+_spawn_times: dict[str, list[float]] = {}  # caller thread id -> monotonic timestamps
 
 
-class SendAgentMessageRequest(BaseModel):
-    to_thread_id: str
-    body: str
+class SenderHints(BaseModel):
     from_thread_id: str | None = None
     # Hints for identifying the sender when it doesn't know its own thread id.
     from_harness: str | None = None
     from_session_id: str | None = None  # the caller's own provider session id, if it knows it
     from_cwd: str | None = None
+
+
+class SendAgentMessageRequest(SenderHints):
+    to_thread_id: str
+    body: str
+    auto_reply: bool = False
+
+
+class SpawnAgentRequest(SenderHints):
+    harness_id: str
+    title: str | None = None
+    workspace_path: str | None = None
+    model: str | None = None
+    effort: str | None = None
+    permission_mode: str = "auto"
+    initial_prompt: str | None = None
     auto_reply: bool = False
 
 
@@ -79,7 +96,7 @@ def _label(thread: dict[str, Any] | None, harness: str | None) -> str:
     return f"{harness or 'unknown'} agent (thread not identified)"
 
 
-def resolve_sender(req: SendAgentMessageRequest) -> tuple[dict[str, Any] | None, str | None]:
+def resolve_sender(req: SenderHints) -> tuple[dict[str, Any] | None, str | None]:
     """Identify the sending thread: explicit id, else the one thread of that harness that is
     mid-turn right now (the agent is executing our CLI as a tool call), preferring a cwd match."""
     if req.from_thread_id:
@@ -323,6 +340,7 @@ def _agent_row(t: dict[str, Any]) -> dict[str, Any]:
         "engine": t.get("engine"),
         "busy": _busy(t),
         "accept_agent_messages": bool(t.get("accept_agent_messages")),
+        "can_spawn_agents": bool(t.get("can_spawn_agents")),
         "updated_at": t.get("updated_at"),
     }
 
@@ -336,9 +354,74 @@ async def list_agents(accepting_only: bool = False) -> dict:
 
 
 @router.post("/api/agents/whoami")
-async def whoami(req: SendAgentMessageRequest) -> dict:
+async def whoami(req: SenderHints) -> dict:
     thread, harness = resolve_sender(req)
     return {"thread": _agent_row(thread) if thread else None, "harness_id": harness}
+
+
+@router.post("/api/agents/spawn")
+async def spawn_agent(req: SpawnAgentRequest) -> dict:
+    """Spawn a new live/tmux agent thread of any harness; requires caller `can_spawn_agents` IAM."""
+    caller, _ = resolve_sender(req)
+    if caller is None:
+        raise HTTPException(
+            status_code=403,
+            detail="Cannot identify caller thread; pass from_thread_id or run from a managed agent session.",
+        )
+    if not caller.get("can_spawn_agents"):
+        raise HTTPException(
+            status_code=403,
+            detail=(
+                f"Permission denied: thread {caller['id']} ({caller['harness_id']} · {caller['title']}) "
+                "does not have 'can_spawn_agents' IAM permission. The user can grant it in the Unified Chat header."
+            ),
+        )
+    now = time.monotonic()
+    limit, window = SPAWN_LIMIT
+    recent = [t for t in _spawn_times.get(caller["id"], []) if now - t < window]
+    if len(recent) >= limit:
+        raise HTTPException(
+            status_code=429,
+            detail=f"Spawn rate limit: at most {limit} agents per {int(window / 60)} min from one thread.",
+        )
+    harness = req.harness_id.strip().lower()
+    engine = get_engine(harness)
+    if engine is None:
+        raise HTTPException(status_code=400, detail=f"Unknown or unavailable harness {req.harness_id!r}.")
+    workspace = (req.workspace_path or "").strip() or caller["workspace_path"]
+    if not os.path.isdir(workspace):
+        raise HTTPException(status_code=400, detail=f"Workspace directory does not exist: {workspace!r}")
+    _spawn_times[caller["id"]] = [*recent, now]
+
+    thread = chat_store.create_thread(
+        harness_id=harness,
+        title=(req.title or "").strip() or f"Spawned {harness.capitalize()} Agent",
+        workspace_path=workspace,
+        model=req.model,
+        effort=req.effort,
+        permission_mode=req.permission_mode,
+        engine="live",
+        accept_agent_messages=True,
+        can_spawn_agents=False,  # Never escalate IAM permission to spawned children.
+    )
+    tmux_session = None
+    if chat_router._hosted(engine):
+        st = await engine.ensure_hosted(chat_router._engine_session(thread))  # type: ignore[union-attr]
+        tmux_session = st.tmux_session
+
+    out: dict[str, Any] = {"thread": _agent_row(thread), "tmux_session": tmux_session}
+    initial = (req.initial_prompt or "").strip()
+    if initial:
+        msg_res = await create_agent_message(
+            SendAgentMessageRequest(
+                to_thread_id=thread["id"],
+                body=initial,
+                from_thread_id=caller["id"],
+                auto_reply=req.auto_reply,
+            )
+        )
+        out["message"] = msg_res["message"]
+    return out
 
 
 @router.post("/api/agents/messages")

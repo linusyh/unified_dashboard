@@ -218,3 +218,48 @@ def test_message_sent_mid_turn_waits_for_engines_that_cannot_queue(c, fake_engin
     assert [m["role"] for m in msgs][-4:] == ["user", "assistant", "user", "assistant"]
     assert msgs[-1]["content"] == "Hello from the live engine"
     assert fake_engine.prompts[-1][1] == "follow-up question"
+
+
+def test_spawn_agent_requires_iam_permission_and_never_escalates(c, fake_engine, tmp_path):
+    # 1. Default thread has can_spawn_agents=False -> 403
+    caller = _thread(c, tmp_path)
+    assert caller.get("can_spawn_agents") is False
+    denied = c.post(
+        "/api/agents/spawn",
+        json={"harness_id": "claude", "from_thread_id": caller["id"]},
+    )
+    assert denied.status_code == 403
+    assert "can_spawn_agents" in denied.json()["detail"]
+
+    # 2. Unidentified caller -> 403
+    anon = c.post("/api/agents/spawn", json={"harness_id": "claude"})
+    assert anon.status_code == 403
+
+    # 3. Grant IAM permission via PATCH -> spawn succeeds, child stays unprivileged
+    patched = c.patch(f"/api/chat/threads/{caller['id']}", json={"can_spawn_agents": True}).json()["thread"]
+    assert patched["can_spawn_agents"] is True
+
+    res = c.post(
+        "/api/agents/spawn",
+        json={
+            "harness_id": "claude",
+            "title": "Worker",
+            "from_thread_id": caller["id"],
+            "initial_prompt": "run check",
+        },
+    )
+    assert res.status_code == 200, res.text
+    data = res.json()
+    child = data["thread"]
+    assert child["harness_id"] == "claude"
+    assert child["title"] == "Worker"
+    assert child["accept_agent_messages"] is True
+    assert child["can_spawn_agents"] is False  # no privilege escalation
+    assert data["message"]["to_thread_id"] == child["thread_id"]
+
+    # 4. Child cannot spawn another agent
+    child_denied = c.post(
+        "/api/agents/spawn",
+        json={"harness_id": "claude", "from_thread_id": child["thread_id"]},
+    )
+    assert child_denied.status_code == 403

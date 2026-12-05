@@ -277,6 +277,37 @@ def _cmd_send(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_spawn(args: argparse.Namespace) -> int:
+    from app.agent_client import request, sender_hints
+
+    payload: dict[str, Any] = {
+        "harness_id": args.harness_id,
+        "permission_mode": args.permission_mode,
+        "auto_reply": args.auto_reply,
+        **sender_hints(args.from_thread),
+    }
+    if args.title:
+        payload["title"] = args.title
+    if args.workspace:
+        payload["workspace_path"] = args.workspace
+    if args.model:
+        payload["model"] = args.model
+    if args.effort:
+        payload["effort"] = args.effort
+    if args.prompt:
+        payload["initial_prompt"] = args.prompt
+    data = request("POST", "/api/agents/spawn", payload, timeout=60)
+    if args.json:
+        _print_json(data)
+        return 0
+    t = data["thread"]
+    tmux = f" (tmux: {data['tmux_session']})" if data.get("tmux_session") else ""
+    print(f"Spawned {t['thread_id']} ({t['harness_id']} · {t['title']}){tmux}.")
+    if data.get("message"):
+        print(f"Queued initial message {data['message']['id']}.")
+    return 0
+
+
 def _cmd_wait_reply(args: argparse.Namespace) -> int:
     from app.agent_client import request
 
@@ -404,6 +435,19 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--from", dest="from_thread")
     sp.add_argument("--json", action="store_true")
     sp.set_defaults(func=_cmd_whoami)
+
+    sp = sub.add_parser("spawn", help="Spawn a new live/tmux agent thread (requires can_spawn_agents IAM permission).")
+    sp.add_argument("harness_id", choices=["claude", "antigravity", "codex", "opencode", "hermes"])
+    sp.add_argument("--title")
+    sp.add_argument("--workspace")
+    sp.add_argument("--model")
+    sp.add_argument("--effort", choices=["low", "medium", "high", "xhigh", "max"])
+    sp.add_argument("--permission-mode", default="auto", choices=["auto", "acceptEdits", "plan", "bypass"])
+    sp.add_argument("--prompt")
+    sp.add_argument("--auto-reply", action="store_true")
+    sp.add_argument("--from", dest="from_thread")
+    sp.add_argument("--json", action="store_true")
+    sp.set_defaults(func=_cmd_spawn)
 
     return p
 

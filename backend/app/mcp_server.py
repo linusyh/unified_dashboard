@@ -155,6 +155,36 @@ TOOLS = [
         },
     },
     {
+        "name": "spawn_agent",
+        "description": (
+            "Spawn a new live/tmux agent thread of any harness (requires the caller thread to have "
+            "'can_spawn_agents' IAM permission). Returns the new thread_id and tmux_session."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "harness_id": {
+                    "type": "string",
+                    "enum": ["claude", "antigravity", "codex", "opencode", "hermes"],
+                    "description": "Target agent harness to launch",
+                },
+                "title": {"type": "string", "description": "Optional title for the spawned thread"},
+                "workspace_path": {"type": "string", "description": "Working directory (defaults to caller's workspace)"},
+                "model": {"type": "string", "description": "Optional model override"},
+                "effort": {"type": "string", "enum": ["low", "medium", "high", "xhigh", "max"]},
+                "permission_mode": {
+                    "type": "string",
+                    "enum": ["auto", "acceptEdits", "plan", "bypass"],
+                    "description": "Permission mode for the spawned agent (default: auto)",
+                },
+                "initial_prompt": {"type": "string", "description": "Optional initial message to send once started"},
+                "auto_reply": {"type": "boolean", "description": "If initial_prompt is set, send its answer back to you"},
+                "from_thread_id": {"type": "string", "description": "Your own thread ID, if known (otherwise detected)"},
+            },
+            "required": ["harness_id"],
+        },
+    },
+    {
         "name": "list_artifacts",
         "description": "List interactive dashboard artifacts (HTML/SVG pages created by agents or users).",
         "inputSchema": {
@@ -358,6 +388,20 @@ def _execute_tool(name: str, args: dict[str, Any]) -> str:
 
         wait = max(0, min(int(args.get("wait_seconds") or 0), 600))
         return json.dumps(request("GET", f"/api/agents/messages/{args['message_id']}?wait={wait}", timeout=wait + 15)["message"], indent=2)
+
+    if name == "spawn_agent":
+        from app.agent_client import request, sender_hints
+
+        payload: dict[str, Any] = {
+            "harness_id": str(args["harness_id"]),
+            **sender_hints(args.get("from_thread_id")),
+        }
+        for key in ("title", "workspace_path", "model", "effort", "permission_mode", "initial_prompt"):
+            if args.get(key) is not None:
+                payload[key] = str(args[key])
+        if "auto_reply" in args:
+            payload["auto_reply"] = bool(args["auto_reply"])
+        return json.dumps(request("POST", "/api/agents/spawn", payload, timeout=60), indent=2)
 
     if name == "list_artifacts":
         items = artifact_service.list_artifacts(

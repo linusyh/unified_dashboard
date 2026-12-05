@@ -508,6 +508,7 @@ def test_shared_brain_memory_skills_context_and_mcp(tmp_path, monkeypatch):
         "list_agents",
         "send_agent_message",
         "get_agent_reply",
+        "spawn_agent",
         "list_artifacts",
         "get_artifact",
         "create_artifact",
@@ -753,3 +754,28 @@ def test_recover_stale_runs_and_auto_heal_from_native(tmp_path, monkeypatch):
     assert [m["status"] for m in healed["messages"]] == ["complete", "complete", "complete"]
     assert healed["messages"][1]["content"] == "full answer"
     assert healed["messages"][1]["error"] is None
+
+
+def test_apply_native_history_recovers_tail_when_db_has_more_earlier_messages():
+    from app.routers import chat as chat_router
+    from app.services.chat_store import chat_store
+
+    t = chat_store.create_thread("claude", title="tail-sync")
+    chat_store.add_message(t["id"], "user", "q1", status="complete")
+    chat_store.add_message(t["id"], "assistant", "a1-part1", status="complete")
+    chat_store.add_message(t["id"], "assistant", "a1-part2", status="complete")
+    chat_store.add_message(t["id"], "user", "q2", status="complete")
+    chat_store.add_message(t["id"], "assistant", "", status="cancelled")
+
+    snap = chat_store.get_thread(t["id"])
+    # Native grouped a1 into 1 message (4 total, 2 nonempty) vs DB's 5 total, 2 nonempty (or even fewer).
+    native = [
+        {"role": "user", "content": "q1", "status": "complete"},
+        {"role": "assistant", "content": "a1-part1\na1-part2", "status": "complete"},
+        {"role": "user", "content": "q2", "status": "complete"},
+        {"role": "assistant", "content": "final reply from tmux", "status": "complete"},
+    ]
+    healed = chat_router._apply_native_history(snap, native)
+    assert len(healed["messages"]) == 4
+    assert healed["messages"][-1]["status"] == "complete"
+    assert healed["messages"][-1]["content"] == "final reply from tmux"
