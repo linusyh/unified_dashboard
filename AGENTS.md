@@ -12,6 +12,7 @@ Follow these branch naming conventions strictly:
 
 - **Mainline**: `master`
 - **Release staging**: `staging/v<version>` (e.g., `staging/v0.3.10`) — integration/deploy branch where feature work is rebased, merged, and tested live before merging into `master`
+- **Release UI refinements**: `staging/v<version>_ui_refinement` (e.g., `staging/v0.3.10_ui_refinement`) — holds small iterative UI refinement commits for a staging release; squashed into `staging/v<version>` at release time before merging into `master`
 - **Long-term feature building**: `trunk/<feature_name>` (e.g., `trunk/unified-chat`, `trunk/shared-brain`)
 - **Short-term fixes / patches**: `tmp/<name>` (e.g., `tmp/docker-log-fix`)
 - **Gradual feature merges**: `merge/<src_branch>/<target_branch>`
