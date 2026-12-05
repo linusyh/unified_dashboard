@@ -66,8 +66,8 @@ export function AgentEnvelopeView({
         onClick={() => setOpen((v) => !v)}
         className="group flex cursor-pointer items-center gap-2.5 select-none"
       >
-        <span className="h-px flex-1 bg-violet-500/25 transition-colors group-hover:bg-violet-400/45" />
-        <div className="flex min-w-0 max-w-full items-center gap-1.5 rounded-full border border-violet-500/35 bg-violet-500/10 px-3 py-1 text-xs text-slate-200 transition-colors group-hover:border-violet-400/55 group-hover:bg-violet-500/15">
+        <span className="h-px flex-1 bg-violet-500/40 transition-colors group-hover:bg-violet-400/65" />
+        <div className="flex min-w-0 max-w-full items-center gap-1.5 rounded-full border border-violet-400/55 bg-violet-500/15 px-3 py-1 text-xs text-slate-100 transition-colors group-hover:border-violet-400/80 group-hover:bg-violet-500/20">
           <button
             type="button"
             onClick={(e) => {
@@ -75,15 +75,15 @@ export function AgentEnvelopeView({
               setOpen((v) => !v)
             }}
             aria-expanded={open}
-            className="inline-flex min-w-0 items-center gap-1.5 text-left hover:text-white"
+            className="inline-flex min-w-0 items-center gap-1.5 text-left"
           >
             <ChevronRight className={`h-3.5 w-3.5 shrink-0 text-violet-300 transition-transform ${open ? 'rotate-90' : ''}`} />
             <Network className="h-3.5 w-3.5 shrink-0 text-violet-300" />
-            <span className="shrink-0 font-medium text-violet-200">
+            <span className="shrink-0 font-semibold text-violet-200">
               {envelope.kind === 'reply' ? 'Agent reply' : 'Agent message'}
             </span>
           </button>
-          <span className="shrink-0 text-slate-500">from</span>
+          <span className="shrink-0 text-slate-300">from</span>
           <button
             type="button"
             disabled={!canOpen}
@@ -91,15 +91,15 @@ export function AgentEnvelopeView({
               e.stopPropagation()
               if (canOpen) onOpenThread?.(envelope.fromThread)
             }}
-            className="inline-flex min-w-0 shrink-0 items-center gap-1 rounded px-1 py-0.5 text-slate-200 enabled:hover:bg-violet-500/25 enabled:hover:text-white disabled:cursor-default"
+            className="inline-flex min-w-0 shrink-0 items-center gap-1 rounded px-1 py-0.5 font-medium text-slate-100 enabled:hover:bg-violet-500/25 disabled:cursor-default"
             title={canOpen ? `Open thread ${envelope.fromThread}` : undefined}
           >
             <HarnessIcon harness={harness} className="h-3 w-3 shrink-0" />
             <span className="truncate max-w-[12rem]">{title || harness}</span>
           </button>
-          {envelope.hop && <span className="shrink-0 font-mono text-[10px] text-slate-400">hop {envelope.hop}</span>}
+          {envelope.hop && <span className="shrink-0 font-mono text-[11px] text-slate-300">hop {envelope.hop}</span>}
         </div>
-        <span className="h-px flex-1 bg-violet-500/25 transition-colors group-hover:bg-violet-400/45" />
+        <span className="h-px flex-1 bg-violet-500/40 transition-colors group-hover:bg-violet-400/65" />
       </div>
 
       {open && (
