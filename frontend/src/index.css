@@ -297,3 +297,68 @@
 @media (prefers-reduced-motion: reduce) {
   .aod-shimmer { animation: none; color: var(--color-slate-400); background: none; }
 }
+
+/* Slide-over navigation drawer (<dialog>) with gradual backdrop blur. */
+dialog.aod-drawer-dialog {
+  transform: translateX(-100%);
+  opacity: 0;
+  transition:
+    transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 180ms ease,
+    display 220ms allow-discrete,
+    overlay 220ms allow-discrete;
+}
+dialog.aod-drawer-dialog[open] {
+  transform: translateX(0);
+  opacity: 1;
+}
+@starting-style {
+  dialog.aod-drawer-dialog[open] {
+    transform: translateX(-100%);
+    opacity: 0;
+  }
+}
+dialog.aod-drawer-dialog::backdrop {
+  background: rgb(0 0 0 / 0);
+  backdrop-filter: blur(0px);
+  transition:
+    background-color 220ms ease,
+    backdrop-filter 220ms ease,
+    display 220ms allow-discrete,
+    overlay 220ms allow-discrete;
+}
+dialog.aod-drawer-dialog[open]::backdrop {
+  background: rgb(0 0 0 / 0.65);
+  backdrop-filter: blur(6px);
+}
+@starting-style {
+  dialog.aod-drawer-dialog[open]::backdrop {
+    background: rgb(0 0 0 / 0);
+    backdrop-filter: blur(0px);
+  }
+}
+
+/* Popover / dropdown entrance */
+.aod-pop-in {
+  animation: aod-pop-in 150ms cubic-bezier(0.22, 1, 0.36, 1);
+  transform-origin: top left;
+}
+@keyframes aod-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  dialog.aod-drawer-dialog,
+  dialog.aod-drawer-dialog::backdrop {
+    transition: none;
+  }
+  .aod-pop-in {
+    animation: none;
+  }
+}

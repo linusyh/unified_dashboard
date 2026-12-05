@@ -120,7 +120,7 @@ export function DesktopCollapsedBar({
           {menuOpen && (
             <div
               role="menu"
-              className="absolute left-0 top-full z-50 mt-1.5 w-64 max-h-[75vh] overflow-y-auto rounded-xl border border-slate-800 bg-slate-950 p-1.5 shadow-2xl"
+              className="aod-pop-in absolute left-0 top-full z-50 mt-1.5 w-64 max-h-[75vh] overflow-y-auto rounded-xl border border-slate-800 bg-slate-950 p-1.5 shadow-2xl"
             >
               {NAV_ITEMS.map((item) => {
                 const Icon = item.icon

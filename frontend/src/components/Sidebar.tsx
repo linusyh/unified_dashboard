@@ -29,7 +29,7 @@ import {
   Wrench,
   X,
 } from 'lucide-react'
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { usePingLatency } from '../hooks/usePingLatency'
 import type { AccentColor, NavTab, TailscaleStatus, ThemeMode } from '../types/api'
 import type { SectionedTab } from '../utils/route'
@@ -149,6 +149,17 @@ export function Sidebar({
   const pingMs = usePingLatency()
   const drawerDialogRef = useRef<HTMLDialogElement>(null)
   const drawerOpen = mobileOpen || (desktopHidden && desktopOverlayOpen)
+  // Keep drawer content mounted briefly during close so the slide-out transition is visible.
+  const [drawerMounted, setDrawerMounted] = useState(drawerOpen)
+
+  useEffect(() => {
+    if (drawerOpen) {
+      setDrawerMounted(true)
+      return
+    }
+    const timer = window.setTimeout(() => setDrawerMounted(false), 240)
+    return () => window.clearTimeout(timer)
+  }, [drawerOpen])
 
   const closeDrawer = () => {
     if (mobileOpen) onCloseMobile()
@@ -505,11 +516,11 @@ export function Sidebar({
         onClick={(event) => {
           if (event.target === event.currentTarget) closeDrawer()
         }}
-        className={`fixed inset-y-0 left-0 m-0 h-[var(--dashboard-height,100dvh)] max-h-none w-64 max-w-[calc(100%-2rem)] overflow-y-auto overscroll-contain bg-slate-950 text-slate-100 backdrop:bg-black/70 backdrop:backdrop-blur-xs ${
+        className={`aod-drawer-dialog fixed inset-y-0 left-0 m-0 h-[var(--dashboard-height,100dvh)] max-h-none w-64 max-w-[calc(100%-2rem)] overflow-y-auto overscroll-contain bg-slate-950 text-slate-100 ${
           desktopHidden ? '' : 'md:hidden'
         }`}
       >
-        {drawerOpen && content}
+        {drawerMounted && content}
       </dialog>
     </>
   )
