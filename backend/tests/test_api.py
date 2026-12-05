@@ -715,3 +715,41 @@ def test_replace_messages_keeps_ids(tmp_path):
     assert [m["id"] for m in again][:2] == ids
     assert again[2]["id"] not in ids
     assert len({m["id"] for m in again}) == 3
+
+
+def test_recover_stale_runs_and_auto_heal_from_native(tmp_path, monkeypatch):
+    store = ChatStore(db_path=tmp_path / "chat.db")
+    monkeypatch.setattr(chat_router, "chat_store", store)
+
+    t = store.create_thread("claude", "Restart Recovery", str(tmp_path))
+    store.add_message(t["id"], "user", "hello", status="complete")
+    m_stream = store.add_message(t["id"], "assistant", "partial", status="streaming")
+    m_legacy = store.add_message(
+        t["id"],
+        "assistant",
+        "old",
+        status="cancelled",
+        error="Interrupted by server restart — click Sync to pull native transcript.",
+    )
+    store.update_thread(t["id"], status="running")
+
+    assert store.recover_stale_runs() == 1
+    after = store.get_thread(t["id"])
+    assert after is not None
+    assert after["status"] == "idle"
+    by_id = {m["id"]: m for m in after["messages"]}
+    assert by_id[m_stream["id"]]["status"] == "cancelled"
+    assert by_id[m_stream["id"]]["error"] == "Interrupted by server restart."
+    assert by_id[m_legacy["id"]]["error"] == "Interrupted by server restart."
+    assert "Sync" not in (by_id[m_stream["id"]]["error"] or "")
+
+    # Native transcript of the same message count & non-empty assistant count should heal the interrupted reply.
+    native = [
+        {"role": "user", "content": "hello", "status": "complete"},
+        {"role": "assistant", "content": "full answer", "status": "complete"},
+        {"role": "assistant", "content": "old complete", "status": "complete"},
+    ]
+    healed = chat_router._apply_native_history(after, native)
+    assert [m["status"] for m in healed["messages"]] == ["complete", "complete", "complete"]
+    assert healed["messages"][1]["content"] == "full answer"
+    assert healed["messages"][1]["error"] is None

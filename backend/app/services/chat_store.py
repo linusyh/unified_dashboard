@@ -115,6 +115,9 @@ class ChatStore:
         if "accept_agent_messages" not in cols:
             # Opt-in: other agents may only message threads that allow it.
             conn.execute("ALTER TABLE threads ADD COLUMN accept_agent_messages INTEGER NOT NULL DEFAULT 0")
+        if "can_spawn_agents" not in cols:
+            # IAM-like opt-in: only threads explicitly granted this permission may spawn new agents.
+            conn.execute("ALTER TABLE threads ADD COLUMN can_spawn_agents INTEGER NOT NULL DEFAULT 0")
         conn.executescript(
             """
             CREATE TABLE IF NOT EXISTS agent_messages (
@@ -148,7 +151,10 @@ class ChatStore:
         with self._connect() as conn:
             cur = conn.execute("UPDATE threads SET status = 'idle' WHERE status = 'running'")
             conn.execute(
-                "UPDATE messages SET status = 'cancelled', error = COALESCE(error, 'Interrupted by server restart — click Sync to pull native transcript.') WHERE status = 'streaming'"
+                "UPDATE messages SET status = 'cancelled', error = COALESCE(error, 'Interrupted by server restart.') WHERE status = 'streaming'"
+            )
+            conn.execute(
+                "UPDATE messages SET error = 'Interrupted by server restart.' WHERE error = 'Interrupted by server restart — click Sync to pull native transcript.'"
             )
             conn.commit()
             return cur.rowcount
@@ -169,6 +175,7 @@ class ChatStore:
             "forked_from_message_id": row["forked_from_message_id"] if "forked_from_message_id" in keys else None,
             "engine": (row["engine"] if "engine" in keys else None) or "legacy",
             "accept_agent_messages": bool(row["accept_agent_messages"]) if "accept_agent_messages" in keys else False,
+            "can_spawn_agents": bool(row["can_spawn_agents"]) if "can_spawn_agents" in keys else False,
             "status": row["status"],
             "total_cost_usd": row["total_cost_usd"],
             "input_tokens": row["input_tokens"],
@@ -230,6 +237,7 @@ class ChatStore:
         forked_from_message_id: str | None = None,
         engine: str = "live",
         accept_agent_messages: bool = True,
+        can_spawn_agents: bool = False,
     ) -> dict[str, Any]:
         """New threads accept agent messages (inbox on) unless created with it off."""
         now = time.time()
@@ -250,8 +258,8 @@ class ChatStore:
                 INSERT INTO threads (
                     id, harness_id, title, workspace_path, model, effort, permission_mode,
                     archived, provider_session_id, forked_from_thread_id, forked_from_message_id,
-                    engine, accept_agent_messages, status, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, 'idle', ?, ?)
+                    engine, accept_agent_messages, can_spawn_agents, status, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, 'idle', ?, ?)
                 """,
                 (
                     thread_id,
@@ -266,6 +274,7 @@ class ChatStore:
                     forked_from_message_id,
                     clean_engine,
                     int(accept_agent_messages),
+                    int(can_spawn_agents),
                     now,
                     now,
                 ),
@@ -350,6 +359,7 @@ class ChatStore:
         status: str | None = None,
         engine: str | None = None,
         accept_agent_messages: bool | None = None,
+        can_spawn_agents: bool | None = None,
         add_cost_usd: float = 0.0,
         add_input_tokens: int = 0,
         add_output_tokens: int = 0,
@@ -386,6 +396,13 @@ class ChatStore:
                 if accept_agent_messages is not None
                 else int(existing["accept_agent_messages"] or 0)
             )
+            new_spawn = (
+                int(can_spawn_agents)
+                if can_spawn_agents is not None
+                else int(existing["can_spawn_agents"] or 0)
+                if "can_spawn_agents" in existing.keys()
+                else 0
+            )
             new_cost = (existing["total_cost_usd"] or 0.0) + add_cost_usd
             new_in = (existing["input_tokens"] or 0) + add_input_tokens
             new_out = (existing["output_tokens"] or 0) + add_output_tokens
@@ -395,7 +412,7 @@ class ChatStore:
                 UPDATE threads
                 SET title = ?, model = ?, effort = ?, permission_mode = ?, archived = ?,
                     provider_session_id = ?, status = ?, engine = ?, accept_agent_messages = ?,
-                    total_cost_usd = ?, input_tokens = ?, output_tokens = ?,
+                    can_spawn_agents = ?, total_cost_usd = ?, input_tokens = ?, output_tokens = ?,
                     updated_at = ?
                 WHERE id = ?
                 """,
@@ -409,6 +426,7 @@ class ChatStore:
                     new_status,
                     new_engine,
                     new_accept,
+                    new_spawn,
                     new_cost,
                     new_in,
                     new_out,
