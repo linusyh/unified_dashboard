@@ -215,7 +215,6 @@ export function DesktopCollapsedBar({
                   : 'border-slate-800/80 bg-slate-900/30 text-slate-400 hover:border-slate-700/80 hover:bg-slate-900/70 hover:text-slate-200'
               }`}
             >
-              {active && <span className="absolute inset-x-1.5 top-0 h-0.5 rounded-full bg-cyan-400" aria-hidden />}
               <button
                 type="button"
                 aria-current={active ? 'page' : undefined}
