@@ -570,6 +570,8 @@ type MessageActions = {
   openThread: (id: string) => void
   openTerminalView: () => Promise<void> | void
   speakMessage: (msgId: string, text: string) => void
+  /** Load the speech model before it is needed, so the first Listen does not wait for it. */
+  warmSpeech: () => void
 }
 
 /**
@@ -662,6 +664,8 @@ const MessageItem = memo(function MessageItem({
                 {m.role === 'assistant' && (
                   <button
                     onClick={() => act().speakMessage(m.id, m.content)}
+                    onPointerEnter={() => act().warmSpeech()}
+                    onFocus={() => act().warmSpeech()}
                     title={
                       speaking === 'playing'
                         ? 'Stop reading'
@@ -968,6 +972,7 @@ const ChatPanel = memo(function ChatPanel({
     if (dictation.error) setError(dictation.error)
   }, [dictation.error])
   const speech = useSpeech()
+  const warmedSpeech = useRef(false)
   useEffect(() => {
     if (speech.error) setError(speech.error)
   }, [speech.error])
@@ -2046,6 +2051,12 @@ const ChatPanel = memo(function ChatPanel({
     openThread: (id) => openThread(id),
     openTerminalView,
     speakMessage: (msgId, text) => void speech.speak(msgId, text),
+    warmSpeech: () => {
+      // Once per session: the model takes ~10 s to load and then stays warm by itself.
+      if (warmedSpeech.current) return
+      warmedSpeech.current = true
+      void api.startTts().catch(() => undefined)
+    },
   }
 
   const activeThreadsCount = threads.filter((t) => !t.archived).length

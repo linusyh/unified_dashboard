@@ -1,9 +1,9 @@
-import { Loader2, Mic, Play, Save, Speaker, Square, Trash2 } from 'lucide-react'
+import { Loader2, Mic, Play, Save, Square, Trash2 } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import { api, errorText } from '../api/client'
 import { useDictation, type DictationResult } from '../hooks/useDictation'
-import { useSpeech } from '../hooks/useSpeech'
-import type { ChatThread, TtsStatus, VoiceClip, VoiceContext, VoiceStatus } from '../types/api'
+import { TtsLab } from './TtsLab'
+import type { ChatThread, VoiceClip, VoiceContext, VoiceStatus } from '../types/api'
 
 const CARD = 'rounded-xl bg-slate-900/75 border border-slate-800/80 p-4'
 const FIELD =
@@ -20,14 +20,6 @@ const STATUS_TEXT: Record<VoiceStatus['status'], string> = {
 }
 
 const VARIANT_LABEL = { none: 'No context', terms: 'Terms only', summary: 'Summary only', both: 'Both' } as const
-
-const TTS_ENGINES = [
-  { id: 'qwen', label: 'Qwen3-TTS 0.6B (NVIDIA GPU)', note: 'Richer voices. ~2x faster than real time, needs ~2.6 GB of GPU memory.' },
-  { id: 'kokoro', label: 'Kokoro-82M (CPU)', note: 'Plainer but ~15x faster than real time, and leaves both GPUs alone.' },
-] as const
-
-const SAMPLE_TEXT =
-  'I restarted the FastAPI backend and all of the tests pass. Nothing has been committed yet.'
 
 function toBase64(bytes: Uint8Array): string {
   let out = ''
@@ -47,9 +39,6 @@ export function VoiceView({ threads, active = true }: { threads: ChatThread[]; a
   const [glossary, setGlossary] = useState('')
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const speech = useSpeech()
-  const [tts, setTts] = useState<TtsStatus | null>(null)
-  const [sample, setSample] = useState(SAMPLE_TEXT)
 
   const guard = useCallback(async (key: string, fn: () => Promise<void>) => {
     setBusy(key)
@@ -65,18 +54,14 @@ export function VoiceView({ threads, active = true }: { threads: ChatThread[]; a
 
   // The tab stays mounted when you switch away, so release the microphone and stop playback.
   const { cancel: cancelDictation } = dictation
-  const stopSpeech = speech.stop
   useEffect(() => {
-    if (active) return
-    cancelDictation()
-    stopSpeech()
-  }, [active, cancelDictation, stopSpeech])
+    if (!active) cancelDictation()
+  }, [active, cancelDictation])
 
   useEffect(() => {
     if (!active) return  // no polling behind a hidden tab
     const poll = () => {
       void api.voiceStatus().then(setStatus).catch(() => setStatus(null))
-      void api.ttsStatus().then(setTts).catch(() => setTts(null))
     }
     poll()
     const timer = setInterval(poll, 4000)
@@ -144,7 +129,7 @@ export function VoiceView({ threads, active = true }: { threads: ChatThread[]; a
 
       {(error || dictation.error) && (
         <div role="alert" className="rounded-lg bg-rose-500/10 border border-rose-500/30 px-4 py-2.5 text-xs text-rose-200 wrap-anywhere">
-          {error || dictation.error || speech.error}
+          {error || dictation.error}
         </div>
       )}
 
@@ -288,78 +273,7 @@ export function VoiceView({ threads, active = true }: { threads: ChatThread[]; a
         ))}
       </div>
 
-      <div className={`${CARD} space-y-3`}>
-        <div>
-          <h2 className="text-sm font-semibold text-slate-100">Read aloud</h2>
-          <p className="text-xs text-slate-400">
-            {tts ? STATUS_TEXT[tts.status] : 'Speech status unavailable'}
-            {tts?.error && tts.status === 'error' ? `: ${tts.error}` : ''}
-            {tts?.device ? ` · ${tts.device}` : ''}
-          </p>
-        </div>
-        <div className="grid gap-3 sm:grid-cols-2">
-          <label className="block text-xs text-slate-400">
-            Engine
-            <select
-              value={tts?.configured_engine ?? 'qwen'}
-              disabled={busy !== null || speech.state !== 'idle'}
-              onChange={(e) =>
-                guard('engine', async () => {
-                  await api.saveTtsSettings(e.target.value, '')
-                  setTts(await api.ttsStatus())
-                })
-              }
-              className={`${FIELD} mt-1`}
-            >
-              {TTS_ENGINES.map((o) => (
-                <option key={o.id} value={o.id}>{o.label}</option>
-              ))}
-            </select>
-          </label>
-          <label className="block text-xs text-slate-400">
-            Voice
-            <select
-              value={tts?.configured_voice ?? ''}
-              disabled={busy !== null || speech.state !== 'idle' || !tts?.voices.length}
-              onChange={(e) =>
-                guard('voice', async () => {
-                  await api.saveTtsSettings(tts?.configured_engine ?? 'qwen', e.target.value)
-                  setTts(await api.ttsStatus())
-                })
-              }
-              className={`${FIELD} mt-1`}
-            >
-              {(tts?.voices.length ? tts.voices : [tts?.configured_voice ?? '']).map((v) => (
-                <option key={v} value={v}>{v || 'Load the engine to list voices'}</option>
-              ))}
-            </select>
-          </label>
-        </div>
-        <p className="text-xs text-slate-500">
-          {TTS_ENGINES.find((o) => o.id === (tts?.configured_engine ?? 'qwen'))?.note}
-          {' Switching engine replaces the model, so the next play reloads it.'}
-        </p>
-        <textarea rows={2} value={sample} onChange={(e) => setSample(e.target.value)} className={FIELD} />
-        <div className="flex flex-wrap items-center gap-3">
-          <button
-            onClick={() => void speech.speak('voice-sample', sample)}
-            disabled={!sample.trim() || busy !== null}
-            className={BUTTON}
-          >
-            {speech.state === 'loading' ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : speech.state === 'playing' ? (
-              <Square className="h-3.5 w-3.5" />
-            ) : (
-              <Speaker className="h-3.5 w-3.5" />
-            )}
-            {speech.state === 'playing' ? 'Stop' : speech.state === 'loading' ? 'Preparing…' : 'Play sample'}
-          </button>
-          <span aria-live="polite" className="text-xs text-slate-400">
-            {speech.state === 'loading' && tts?.status !== 'ready' && 'Loading the model (once per session)…'}
-          </span>
-        </div>
-      </div>
+      <TtsLab active={active} />
 
       <div className={`${CARD} space-y-2`}>
         <label className="block text-sm font-semibold text-slate-100">

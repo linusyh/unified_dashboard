@@ -159,6 +159,40 @@ def test_tts_speak_validates_before_touching_the_gpu():
     assert client.post("/api/voice/tts/speak", json={"text": "x" * 601}).status_code == 413
 
 
-def test_tts_speak_reports_missing_install():
+def test_tts_speak_reports_missing_install(monkeypatch):
+    # The venv is pointed somewhere that does not exist: on a machine where speech really is
+    # installed this test would otherwise try to reach the speech server and fail on that.
+    monkeypatch.setattr(voice_svc, "_tts_python", lambda: voice_svc.voice_dir() / "no-such-venv")
     resp = client.post("/api/voice/tts/speak", json={"text": "hello"})
     assert resp.status_code == 503 and "install-voice" in resp.json()["detail"]
+
+
+def test_tts_settings_keep_tuning_per_engine(tmp_path, monkeypatch):
+    monkeypatch.setattr(voice_svc.settings, "data_dir", tmp_path)
+    (tmp_path / "voice").mkdir()
+    voice_svc.write_tts_settings("qwen", "Ryan", {"temperature": 0.55})
+    voice_svc.write_tts_settings("kokoro", "bm_george", {"speed": 1.15})
+    saved = voice_svc.read_tts_settings()
+    assert saved == {"engine": "kokoro", "voice": "bm_george",
+                     "opts": {"qwen": {"temperature": 0.55}, "kokoro": {"speed": 1.15}}}
+    # Switching back must find the Qwen tuning again, not Kokoro's speed.
+    voice_svc.write_tts_settings("qwen", None, None)
+    assert voice_svc.tuned_opts() == {"temperature": 0.55}
+
+
+def test_tts_settings_drop_junk_options(tmp_path, monkeypatch):
+    monkeypatch.setattr(voice_svc.settings, "data_dir", tmp_path)
+    (tmp_path / "voice").mkdir()
+    saved = voice_svc.write_tts_settings("qwen", "Ryan", {"temperature": 0.5, "evil": {"a": 1}, "note": "x" * 200})
+    assert saved["opts"]["qwen"] == {"temperature": 0.5}
+
+
+def test_speech_segments_cut_a_long_opening_sentence_early():
+    long_open = ("The dashboard reads the message aloud in order, which means the very first "
+                 "chunk is the only one you ever wait for, so it is kept short. Then the rest.")
+    segs = voice_svc.speech_segments(long_open)
+    # The opening clause stands alone; everything after it is one chunk synthesised while it plays.
+    assert len(segs) == 2
+    assert segs[0] == "The dashboard reads the message aloud in order,"
+    assert voice_svc._cost(segs[0]) <= 70
+    assert " ".join(segs) == long_open.replace("  ", " ")

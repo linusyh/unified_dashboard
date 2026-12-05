@@ -39,6 +39,8 @@ import type {
   TmuxSession,
   UiComment,
   SpeechSegments,
+  SpokenClip,
+  TtsOpts,
   TtsStatus,
   VoiceClip,
   VoiceContext,
@@ -82,21 +84,37 @@ export const api = {
   // ---- Voice ----
   ttsStatus: () => fetchJson<TtsStatus>('/api/voice/tts/status'),
   startTts: () => fetchJson<TtsStatus>('/api/voice/tts/start', { method: 'POST' }),
-  saveTtsSettings: (engine: string, voice: string) =>
-    fetchJson<{ engine: string; voice: string; restarted: boolean }>('/api/voice/tts/settings', {
-      method: 'PUT',
-      body: JSON.stringify({ engine, voice }),
-    }),
+  saveTtsSettings: (engine: string, voice: string, opts?: TtsOpts) =>
+    fetchJson<{ engine: string; voice: string; opts: Record<string, TtsOpts>; restarted: boolean }>(
+      '/api/voice/tts/settings',
+      { method: 'PUT', body: JSON.stringify({ engine, voice, opts: opts ?? null }) },
+    ),
   planSpeech: (text: string) =>
     fetchJson<SpeechSegments>('/api/voice/tts/plan', { method: 'POST', body: JSON.stringify({ text }) }),
-  speak: async (text: string, voice?: string) => {
+  /**
+   * Synthesise one chunk. `opts` left out means "use the saved tuning", which is what read-aloud
+   * wants; the tuning lab passes a dict so a trial never depends on what happens to be saved.
+   */
+  speak: async (
+    text: string,
+    voice?: string,
+    opts?: TtsOpts,
+    signal?: AbortSignal,
+  ): Promise<SpokenClip> => {
     const resp = await fetch('/api/voice/tts/speak', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text, voice }),
+      body: JSON.stringify({ text, voice, opts: opts ?? null }),
+      signal,
     })
     if (!resp.ok) throw new Error(await resp.text())
-    return resp.blob()
+    const num = (name: string) => Number(resp.headers.get(name) ?? '0') || 0
+    return {
+      blob: await resp.blob(),
+      synthSeconds: num('X-Synth-Seconds'),
+      audioSeconds: num('X-Audio-Seconds'),
+      rtf: num('X-Rtf'),
+    }
   },
   voiceStatus: () => fetchJson<VoiceStatus>('/api/voice/status'),
   startVoice: () => fetchJson<VoiceStatus>('/api/voice/start', { method: 'POST' }),
