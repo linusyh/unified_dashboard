@@ -1,6 +1,6 @@
 [project]
 name = "agent-ops-dashboard-backend"
-version = "0.3.9"
+version = "0.3.10"
 description = "Personal CachyOS Agent, System Health, Docker, and Persistent Terminal Control Plane"
 requires-python = ">=3.11"
 dependencies = [

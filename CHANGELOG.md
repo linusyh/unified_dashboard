@@ -6,6 +6,43 @@ All notable changes to the Agent Ops Dashboard. The format follows
 
 ## [Unreleased]
 
+## [0.3.10] - 2026-12-05
+
+### Added
+- **Voice dictation & read-aloud (partial voice support).**
+  - **Dictation (`Qwen3-ASR 1.7B` on AMD ROCm):** Composer mic button dictates live at the caret
+    without auto-sending, biased with thread context and a personal glossary (`glossary.txt`), and
+    auto-stops after 10 s of silence. Send/Enter works mid-recording and cancels dictation cleanly.
+  - **Read-aloud (`Kokoro-82M` on CPU default / `Qwen3-TTS 0.6B` on CUDA):** Listen button on
+    assistant replies plays gap-free sentence/clause chunks over Web Audio, starting within ~300 ms
+    once warm.
+  - **Voice tab (`Dictation` / `Read aloud`):** Manage glossary, record/score context variants, and
+    tune/audition voices and engine knobs in `Voice Lab` (`Default voice` + `Try it out`).
+  - Both model servers run opt-in, loopback-only, and idle-exit; `scripts/install-voice.sh`
+    installs the optional venvs and models (degrading to `not_installed` without it).
+- **Collapsed desktop top bar with browser-style tabs & temporary slide-over sidebar.** When the
+  sidebar is hidden, the top bar shows an icon-only slide-over trigger, a fixed-width page/section
+  dropdown, stable MRU-opened browser tabs (keeping visited tabs mounted across switches with no
+  reload), and a compact grouped comment control.
+- **Agent spawning (`spawn_agent`).** Threads granted `can_spawn_agents` can spawn new live/tmux
+  child threads of any harness via `POST /api/agents/spawn`, `shared-brain spawn`, or the MCP
+  `spawn_agent` tool (with rate limits and no IAM escalation).
+- **Skip permissions & per-thread drafts.** `Skip permissions` toggle when launching agent CLIs or
+  creating threads, `Perm: Bypass` live settings sync, auto-growing chat composer, and
+  per-thread `localStorage` draft persistence.
+- **ErrorBoundary wrapper** around `<App />` so render/HMR errors show a reload card instead of a
+  blank black screen.
+
+### Changed
+- **Agent-to-agent messages in chat** now render as their own collapsed-by-default violet event
+  banners (expandable on click, with clickable sender thread link) rather than user chat bubbles.
+- **Smooth drawer & chat sidebar animations** (`330ms` slide + gradual backdrop blur on the
+  navigation drawer; GPU-composited `transform` slide on Unified Chat's thread list).
+- **Server restart recovery** removes the obsolete "click Sync" hint and auto-heals interrupted
+  replies from the native transcript on reconnect.
+- **Tmux input-box parser** handles multi-line or boxed bottom-bar agent/task listings in `agy`
+  and `claude`.
+
 ## [0.3.9] - 2026-12-05
 
 ### Added
