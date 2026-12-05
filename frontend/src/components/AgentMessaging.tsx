@@ -1,4 +1,4 @@
-import { ArrowDownLeft, ArrowUpRight, Check, ChevronDown, Copy, Inbox, MailX, Network } from 'lucide-react'
+import { ArrowDownLeft, ArrowUpRight, Check, ChevronDown, ChevronRight, Copy, Inbox, MailX, Network } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { api } from '../api/client'
 import type { AgentMessage, ChatThread } from '../types/api'
@@ -54,45 +54,79 @@ export function AgentEnvelopeView({
   envelope: AgentEnvelope
   onOpenThread?: (threadId: string) => void
 }) {
+  const [open, setOpen] = useState(false)
   const [showNote, setShowNote] = useState(false)
   const harness = harnessOf(envelope.from)
   const title = envelope.from.split(' · ').slice(1).join(' · ')
   const canOpen = Boolean(onOpenThread && envelope.fromThread && envelope.fromThread !== 'unknown')
+  const preview = envelope.body.replace(/\s+/g, ' ').trim()
+
   return (
-    <div className="space-y-2" data-agent-envelope={envelope.kind}>
-      <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-        <span className="inline-flex items-center gap-1 rounded-full border border-violet-400/40 bg-violet-500/15 px-2 py-0.5 font-medium text-violet-200">
-          <Network className="h-3 w-3" />
-          {envelope.kind === 'reply' ? 'Agent reply' : 'Agent message'}
-        </span>
-        <span className="text-slate-400">from</span>
-        <button
-          type="button"
-          disabled={!canOpen}
-          onClick={() => canOpen && onOpenThread?.(envelope.fromThread)}
-          className="inline-flex min-w-0 items-center gap-1 rounded px-1 text-slate-200 enabled:hover:bg-slate-800 enabled:hover:text-white disabled:cursor-default"
-          title={canOpen ? `Open thread ${envelope.fromThread}` : undefined}
-        >
-          <HarnessIcon harness={harness} className="h-3 w-3 shrink-0" />
-          <span className="truncate max-w-[16rem]">{title || harness}</span>
-        </button>
-        {envelope.hop && <span className="font-mono text-slate-500">hop {envelope.hop}</span>}
+    <div className="py-1.5" data-agent-envelope={envelope.kind}>
+      <div className="flex items-center gap-2.5">
+        <span className="h-px flex-1 bg-violet-500/25" />
+        <div className="flex min-w-0 max-w-full items-center gap-1.5 rounded-full border border-violet-500/35 bg-violet-500/10 px-3 py-1 text-xs text-slate-200">
+          <button
+            type="button"
+            onClick={() => setOpen((v) => !v)}
+            aria-expanded={open}
+            className="inline-flex min-w-0 items-center gap-1.5 text-left hover:text-white"
+          >
+            <ChevronRight className={`h-3.5 w-3.5 shrink-0 text-violet-300 transition-transform ${open ? 'rotate-90' : ''}`} />
+            <Network className="h-3.5 w-3.5 shrink-0 text-violet-300" />
+            <span className="shrink-0 font-medium text-violet-200">
+              {envelope.kind === 'reply' ? 'Agent reply' : 'Agent message'}
+            </span>
+          </button>
+          <span className="shrink-0 text-slate-500">from</span>
+          <button
+            type="button"
+            disabled={!canOpen}
+            onClick={() => canOpen && onOpenThread?.(envelope.fromThread)}
+            className="inline-flex min-w-0 shrink-0 items-center gap-1 rounded px-1 py-0.5 text-slate-200 enabled:hover:bg-violet-500/20 enabled:hover:text-white disabled:cursor-default"
+            title={canOpen ? `Open thread ${envelope.fromThread}` : undefined}
+          >
+            <HarnessIcon harness={harness} className="h-3 w-3 shrink-0" />
+            <span className="truncate max-w-[12rem]">{title || harness}</span>
+          </button>
+          {envelope.hop && <span className="shrink-0 font-mono text-[10px] text-slate-400">hop {envelope.hop}</span>}
+          {!open && preview && (
+            <button
+              type="button"
+              onClick={() => setOpen(true)}
+              className="hidden sm:inline min-w-0 max-w-[18rem] truncate text-[11px] text-slate-400 hover:text-slate-200"
+              title="Expand agent message"
+            >
+              — {preview}
+            </button>
+          )}
+        </div>
+        <span className="h-px flex-1 bg-violet-500/25" />
       </div>
-      <div className="text-sm text-slate-100">
-        <MarkdownMessage content={envelope.body} streaming={false} />
-      </div>
-      {envelope.note && (
-        <button
-          type="button"
-          onClick={() => setShowNote((v) => !v)}
-          className="inline-flex items-center gap-1 text-[11px] text-slate-500 hover:text-slate-300"
-          aria-expanded={showNote}
-        >
-          <ChevronDown className={`h-3 w-3 transition-transform ${showNote ? 'rotate-180' : ''}`} />
-          Instructions the agent received
-        </button>
+
+      {open && (
+        <div className="mt-2 rounded-xl border border-dashed border-violet-500/35 bg-violet-950/15 px-4 py-3 text-slate-100 space-y-2">
+          <div className="text-sm">
+            <MarkdownMessage content={envelope.body} streaming={false} />
+          </div>
+          {envelope.note && (
+            <div>
+              <button
+                type="button"
+                onClick={() => setShowNote((v) => !v)}
+                className="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-slate-200"
+                aria-expanded={showNote}
+              >
+                <ChevronDown className={`h-3 w-3 transition-transform ${showNote ? 'rotate-180' : ''}`} />
+                Instructions the agent received
+              </button>
+              {showNote && (
+                <p className="mt-1.5 text-[11px] leading-relaxed text-slate-400 whitespace-pre-wrap">{envelope.note}</p>
+              )}
+            </div>
+          )}
+        </div>
       )}
-      {showNote && <p className="text-[11px] leading-relaxed text-slate-400 whitespace-pre-wrap">{envelope.note}</p>}
     </div>
   )
 }
