@@ -27,8 +27,14 @@ MAX_CLIP_BYTES = 600 * SAMPLE_RATE * 2
 CLIP_ID = re.compile(r"[0-9a-f]{12}")
 
 _SERVER = Path(__file__).resolve().parents[2] / "voice_server" / "server.py"
+_TTS_SERVER = Path(__file__).resolve().parents[2] / "voice_server" / "tts_server.py"
 _start_lock = asyncio.Lock()
+_tts_lock = asyncio.Lock()
 _proc: subprocess.Popen | None = None
+_tts_proc: subprocess.Popen | None = None
+
+TTS_ENGINES = ("qwen", "kokoro")
+MAX_SPEAK_CHARS = 600
 
 
 def voice_dir() -> Path:
@@ -262,3 +268,214 @@ def word_errors(reference: str, text: str) -> float:
         for j, h in enumerate(hyp, 1):
             prev, row[j] = row[j], min(row[j] + 1, row[j - 1] + 1, prev + (r != h))
     return row[-1] / max(1, len(ref))
+
+
+# ---- Read aloud -----------------------------------------------------------
+
+_FENCE = re.compile(r"```.*?(?:```|\Z)", re.S)
+_INDENTED_CODE = re.compile(r"^(?: {4}|\t)\S.*$", re.M)
+_TABLE_ROW = re.compile(r"^\s*\|.*$", re.M)
+_IMAGE = re.compile(r"!\[([^\]]*)\]\([^)]*\)")
+_LINK = re.compile(r"\[([^\]]+)\]\([^)]*\)")
+_BARE_URL = re.compile(r"<?https?://\S+>?")
+_INLINE_CODE = re.compile(r"`([^`]+)`")
+_PATHISH = re.compile(r"(?<![\w/])[\w.\-]*(?:/[\w.\-]+){2,}/?")
+# Emphasis is only stripped where it really wraps text, so voice_svc.py and __init__.py survive.
+_BOLD = re.compile(r"(?<!\w)\*\*(?!\s)(.+?)(?<!\s)\*\*(?!\w)", re.S)
+_BOLD_U = re.compile(r"(?<![\w_])__(?!\s)(.+?)(?<!\s)__(?![\w_])", re.S)
+_STRIKE = re.compile(r"(?<!~)~~(?!\s)(.+?)(?<!\s)~~(?!~)", re.S)
+_STAR = re.compile(r"(?<![\w*])\*(?!\s)([^*\n]+?)(?<!\s)\*(?![\w*])")
+_UNDER = re.compile(r"(?<![\w_])_(?!\s)([^_\n]+?)(?<!\s)_(?![\w_])")
+_LEADING = re.compile(r"^\s{0,3}(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s*|>\s*)", re.M)
+_SENTENCE_END = re.compile(r"(?<=[.!?;:])\s+|(?<=[。！？；：])|\n{2,}")
+_CLAUSE = re.compile(r"(?<=[,，、])\s*")
+
+
+def _speakable_inline(match: re.Match) -> str:
+    """Read short inline code (a flag, a name); drop a long snippet rather than spell it out."""
+    body = match.group(1).strip()
+    if len(body) > 40 or body.count(" ") > 6:
+        return " "
+    return _PATHISH.sub(lambda m: m.group().rstrip("/").rsplit("/", 1)[-1], body)
+
+
+def spoken_text(text: str) -> str:
+    """Markdown as it should be read aloud: code, tables and URLs are skipped, not spelled out."""
+    out = _FENCE.sub(" ", text or "")
+    out = _TABLE_ROW.sub(" ", out)
+    out = _INDENTED_CODE.sub(" ", out)
+    out = _IMAGE.sub(r"\1", out)
+    out = _LINK.sub(r"\1", out)
+    out = _BARE_URL.sub(" link ", out)
+    out = _INLINE_CODE.sub(_speakable_inline, out)
+    out = _PATHISH.sub(lambda m: m.group().rstrip("/").rsplit("/", 1)[-1], out)
+    out = _LEADING.sub("", out)
+    for _ in range(2):  # nested emphasis, e.g. **bold _and_ italic**
+        for pattern in (_BOLD, _BOLD_U, _STRIKE):
+            out = pattern.sub(r"\1", out)
+    out = _UNDER.sub(r"\1", _STAR.sub(r"\1", out))
+    out = re.sub(r"^\s*[-=_*]{3,}\s*$", " ", out, flags=re.M)
+    return re.sub(r"[ \t]*\n[ \t]*", "\n", re.sub(r"[ \t]{2,}", " ", out)).strip()
+
+
+def _split_long(part: str, limit: int) -> list[str]:
+    """Break an over-long sentence at clause boundaries, then hard-wrap whatever is still long."""
+    out: list[str] = []
+    for piece in _CLAUSE.split(part):
+        if out and len(out[-1]) + len(piece) + 1 <= limit:
+            out[-1] = f"{out[-1]} {piece}".strip()
+        elif len(piece) <= limit:
+            out.append(piece.strip())
+        else:
+            words, line = piece.split(), ""
+            for word in words:
+                if len(line) + len(word) + 1 > limit:
+                    out.append(line.strip())
+                    line = word
+                else:
+                    line = f"{line} {word}".strip()
+            if line:
+                out.append(line.strip())
+    return [p for p in out if p]
+
+
+def _cost(text: str) -> float:
+    """Rough speaking length. A Chinese character is one syllable, so it is worth ~2.5 letters."""
+    return len(text) + 1.5 * sum("\u4e00" <= c <= "\u9fff" for c in text)
+
+
+def speech_segments(text: str, limit: int = 300, first: int = 80, rest: int = 200) -> list[str]:
+    """Chunks to synthesise one at a time. Sentences are packed up to a target length, with a
+    deliberately short first chunk so playback starts quickly while the rest is still queued."""
+    body = spoken_text(text)
+    sentences: list[str] = []
+    for part in (p.strip() for p in _SENTENCE_END.split(body) if p and p.strip()):
+        if not re.search(r"[\w\u4e00-\u9fff]", part):
+            continue  # punctuation, symbols or rules only: nothing to read
+        sentences.extend([part] if _cost(part) <= limit else _split_long(part, limit))
+    out: list[str] = []
+    for sentence in sentences:
+        target = first if len(out) <= 1 else rest
+        if out and _cost(out[-1]) + _cost(sentence) + 1 <= target:
+            out[-1] = f"{out[-1]} {sentence}"
+        else:
+            out.append(sentence)
+    return out[:200]
+
+
+# ---- Speech (TTS) server --------------------------------------------------
+
+
+def _tts_settings_path() -> Path:
+    return voice_dir() / "tts.json"
+
+
+def read_tts_settings() -> dict[str, Any]:
+    settings_ = {"engine": settings.voice_tts_engine, "voice": settings.voice_tts_voice}
+    try:
+        saved = json.loads(_tts_settings_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return settings_
+    if saved.get("engine") in TTS_ENGINES:
+        settings_["engine"] = saved["engine"]
+    if isinstance(saved.get("voice"), str) and saved["voice"]:
+        settings_["voice"] = saved["voice"]
+    return settings_
+
+
+def write_tts_settings(engine: str | None, voice: str | None) -> dict[str, Any]:
+    current = read_tts_settings()
+    if engine is not None:
+        if engine not in TTS_ENGINES:
+            raise ValueError(f"unknown engine {engine!r}")
+        current["engine"] = engine
+    if voice is not None:
+        current["voice"] = voice.strip()[:60]
+    _tts_settings_path().write_text(json.dumps(current, indent=2), encoding="utf-8")
+    return current
+
+
+def tts_url() -> str:
+    return f"http://127.0.0.1:{settings.voice_tts_port}"
+
+
+def _tts_python() -> Path:
+    """The CUDA venv for Qwen3-TTS; Kokoro is CPU-only and runs in either."""
+    cuda = settings.data_dir / "voice" / ".venv-tts-cuda" / "bin" / "python"
+    rocm = settings.data_dir / "voice" / ".venv-tts-rocm" / "bin" / "python"
+    return cuda if cuda.is_file() else rocm
+
+
+def _tts_env() -> dict[str, str]:
+    """Expose only the configured NVIDIA GPU. ROCR_VISIBLE_DEVICES is dropped so a CUDA build
+    is unaffected by the ASR server's AMD selection."""
+    env = {k: v for k, v in os.environ.items() if k not in ("ROCR_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES")}
+    return {**env, "CUDA_VISIBLE_DEVICES": settings.voice_tts_cuda_device}
+
+
+async def tts_status() -> dict[str, Any]:
+    saved = read_tts_settings()
+    try:
+        async with httpx.AsyncClient(timeout=2) as client:
+            live = (await client.get(tts_url() + "/health")).json()
+        # A running server was started with one engine; the saved choice wins after a restart.
+        return {**live, "configured_engine": saved["engine"], "configured_voice": saved["voice"]}
+    except (httpx.HTTPError, ValueError):
+        pass
+    base = {"engine": saved["engine"], "voice": saved["voice"], "voices": [], "error": None,
+            "device": "", "configured_engine": saved["engine"], "configured_voice": saved["voice"]}
+    if not _tts_python().is_file():
+        return {**base, "status": "not_installed", "error": "Run scripts/install-voice.sh"}
+    starting = _tts_proc is not None and _tts_proc.poll() is None
+    return {**base, "status": "loading" if starting else "stopped"}
+
+
+async def ensure_tts_server() -> dict[str, Any]:
+    """Start the speech server if it is not running. Detached: survives backend reloads."""
+    global _tts_proc
+    async with _tts_lock:
+        status = await tts_status()
+        if status["status"] != "stopped":
+            return status
+        saved = read_tts_settings()
+        log = open(voice_dir() / "tts-server.log", "ab")  # noqa: SIM115 - handed to the child
+        try:
+            _tts_proc = subprocess.Popen(
+                [
+                    str(_tts_python()), str(_TTS_SERVER),
+                    "--port", str(settings.voice_tts_port),
+                    "--engine", saved["engine"],
+                    "--voice", saved["voice"],
+                    "--idle-minutes", str(settings.voice_tts_idle_minutes),
+                ],
+                stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                cwd=str(voice_dir()), start_new_session=True, env=_tts_env(),
+            )
+        finally:
+            log.close()
+        return {**status, "status": "loading"}
+
+
+async def stop_tts_server() -> None:
+    """Used when the engine changes: the next request starts the newly chosen one."""
+    try:
+        async with httpx.AsyncClient(timeout=2) as client:
+            await client.post(tts_url() + "/shutdown")
+    except httpx.HTTPError:
+        pass
+    global _tts_proc
+    if _tts_proc is not None and _tts_proc.poll() is None:
+        _tts_proc.terminate()
+        try:
+            await asyncio.to_thread(_tts_proc.wait, 10)
+        except subprocess.TimeoutExpired:
+            _tts_proc.kill()
+    _tts_proc = None
+
+
+async def speak(text: str, voice: str | None) -> bytes:
+    async with httpx.AsyncClient(timeout=180) as client:
+        resp = await client.post(tts_url() + "/speak", json={"text": text, "voice": voice})
+        if resp.status_code >= 400:
+            raise RuntimeError(resp.json().get("detail") or resp.text)
+        return resp.content

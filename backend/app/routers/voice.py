@@ -10,7 +10,7 @@ from typing import Any
 import httpx
 import websockets
 from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel
 
 from app.config import settings
@@ -134,6 +134,68 @@ async def compare(clip_id: str) -> dict[str, Any]:
             "term_hits": hits, "terms_spoken": spoken,
         })
     return {"clip": voice_svc.update_clip(clip_id, {"results": results})}
+
+
+class TtsSettings(BaseModel):
+    engine: str | None = None
+    voice: str | None = None
+
+
+class SpeakRequest(BaseModel):
+    text: str
+    voice: str | None = None
+
+
+@router.get("/api/voice/tts/status")
+async def tts_status() -> dict[str, Any]:
+    return await voice_svc.tts_status()
+
+
+@router.post("/api/voice/tts/start")
+async def tts_start() -> dict[str, Any]:
+    return await voice_svc.ensure_tts_server()
+
+
+@router.put("/api/voice/tts/settings")
+async def tts_settings(body: TtsSettings) -> dict[str, Any]:
+    before = voice_svc.read_tts_settings()
+    try:
+        saved = voice_svc.write_tts_settings(body.engine, body.voice)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    # The engine is fixed when the process starts, so changing it means replacing the process.
+    if saved["engine"] != before["engine"]:
+        await voice_svc.stop_tts_server()
+    return {**saved, "restarted": saved["engine"] != before["engine"]}
+
+
+@router.post("/api/voice/tts/plan")
+def tts_plan(body: SpeakRequest) -> dict[str, Any]:
+    """Split a message into the chunks that will be synthesised, with code and tables dropped."""
+    return {"segments": voice_svc.speech_segments(body.text)}
+
+
+@router.post("/api/voice/tts/speak")
+async def tts_speak(body: SpeakRequest) -> Response:
+    text = body.text.strip()
+    if not text:
+        raise HTTPException(400, "nothing to say")
+    if len(text) > voice_svc.MAX_SPEAK_CHARS:
+        raise HTTPException(413, f"text longer than {voice_svc.MAX_SPEAK_CHARS} characters")
+    state = await voice_svc.ensure_tts_server()
+    if state["status"] in ("not_installed", "error"):
+        raise HTTPException(503, state["error"] or "the speech model failed to load")
+    for _ in range(120):  # the model loads once; later sentences are served straight away
+        if (await voice_svc.tts_status())["status"] == "ready":
+            break
+        await asyncio.sleep(1)
+    else:
+        raise HTTPException(504, "the speech model is still loading")
+    try:
+        audio = await voice_svc.speak(text, body.voice)
+    except (httpx.HTTPError, RuntimeError) as exc:
+        raise HTTPException(503, str(exc)) from exc
+    return Response(audio, media_type="audio/wav", headers={"Cache-Control": "no-store"})
 
 
 @router.websocket("/ws/voice")

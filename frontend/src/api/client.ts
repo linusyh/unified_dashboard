@@ -38,6 +38,8 @@ import type {
   TailscaleStatus,
   TmuxSession,
   UiComment,
+  SpeechSegments,
+  TtsStatus,
   VoiceClip,
   VoiceContext,
   VoiceStatus,
@@ -78,6 +80,24 @@ export function wsUrl(path: string): string {
 export const api = {
   health: () => fetchJson<HealthInfo>('/api/health'),
   // ---- Voice ----
+  ttsStatus: () => fetchJson<TtsStatus>('/api/voice/tts/status'),
+  startTts: () => fetchJson<TtsStatus>('/api/voice/tts/start', { method: 'POST' }),
+  saveTtsSettings: (engine: string, voice: string) =>
+    fetchJson<{ engine: string; voice: string; restarted: boolean }>('/api/voice/tts/settings', {
+      method: 'PUT',
+      body: JSON.stringify({ engine, voice }),
+    }),
+  planSpeech: (text: string) =>
+    fetchJson<SpeechSegments>('/api/voice/tts/plan', { method: 'POST', body: JSON.stringify({ text }) }),
+  speak: async (text: string, voice?: string) => {
+    const resp = await fetch('/api/voice/tts/speak', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text, voice }),
+    })
+    if (!resp.ok) throw new Error(await resp.text())
+    return resp.blob()
+  },
   voiceStatus: () => fetchJson<VoiceStatus>('/api/voice/status'),
   startVoice: () => fetchJson<VoiceStatus>('/api/voice/start', { method: 'POST' }),
   voiceContext: (threadId: string | null) =>

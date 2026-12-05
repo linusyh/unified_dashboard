@@ -17,6 +17,13 @@ class Settings(BaseSettings):
     voice_model: str = "Qwen/Qwen3-ASR-1.7B"
     # ROCm GPU index for the speech server (see rocminfo); it never sees NVIDIA GPUs.
     voice_rocm_device: str = "0"
+    # Read-aloud server. Qwen3-TTS needs CUDA (its vocoder is ~60x slower under ROCm); Kokoro
+    # runs on the CPU. voice_tts_cuda_device is an index into the NVIDIA GPUs.
+    voice_tts_port: int = 8431
+    voice_tts_engine: str = "qwen"
+    voice_tts_voice: str = "Ryan"
+    voice_tts_cuda_device: str = "0"
+    voice_tts_idle_minutes: float = 20
     voice_idle_minutes: float = 20
     telemetry_interval_sec: float = 2.0
     # Install ~/.local/bin/shared-brain and harness skill links at startup. Sandboxed

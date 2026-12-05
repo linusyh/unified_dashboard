@@ -592,3 +592,18 @@ export interface VoiceClip {
     terms_spoken: number
   }>
 }
+
+export interface TtsStatus {
+  status: 'ready' | 'loading' | 'stopped' | 'not_installed' | 'error'
+  error: string | null
+  engine: string
+  device: string
+  voice: string
+  voices: string[]
+  configured_engine: string
+  configured_voice: string
+}
+
+export interface SpeechSegments {
+  segments: string[]
+}

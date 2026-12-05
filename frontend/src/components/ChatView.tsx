@@ -33,6 +33,7 @@ import {
   PanelLeftOpen,
   Pencil,
   Send,
+  Speaker,
   Shield,
   SlidersHorizontal,
   Square,
@@ -47,6 +48,7 @@ import { IMAGE_ACCEPT, imageFiles, MAX_CHAT_IMAGES, prepareImage } from '../util
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { api, errorText, wsUrl } from '../api/client'
 import { useDictation } from '../hooks/useDictation'
+import { useSpeech, type SpeechState } from '../hooks/useSpeech'
 import type {
   ChatEngine,
   ChatMessage,
@@ -567,6 +569,7 @@ type MessageActions = {
   answerPermission: (requestId: string, decision: string) => void
   openThread: (id: string) => void
   openTerminalView: () => Promise<void> | void
+  speakMessage: (msgId: string, text: string) => void
 }
 
 /**
@@ -584,6 +587,7 @@ const MessageItem = memo(function MessageItem({
   forkingAny,
   forkingThis,
   cards,
+  speaking,
   wsReady,
   terminalBlocked,
   actions,
@@ -597,6 +601,7 @@ const MessageItem = memo(function MessageItem({
   forkingAny: boolean
   forkingThis: boolean
   cards: PermissionCardState[] | undefined
+  speaking: SpeechState | null
   wsReady: boolean
   terminalBlocked: boolean
   actions: { current: MessageActions }
@@ -654,6 +659,34 @@ const MessageItem = memo(function MessageItem({
                   openMenuKind ? 'opacity-100' : 'opacity-75 group-hover/msg:opacity-100'
                 } ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}
               >
+                {m.role === 'assistant' && (
+                  <button
+                    onClick={() => act().speakMessage(m.id, m.content)}
+                    title={
+                      speaking === 'playing'
+                        ? 'Stop reading'
+                        : speaking === 'loading'
+                          ? 'Preparing audio (click to stop)'
+                          : 'Read this message aloud'
+                    }
+                    aria-label={speaking ? 'Stop reading this message' : 'Read this message aloud'}
+                    className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] transition-colors ${
+                      speaking
+                        ? 'border-cyan-500/40 bg-cyan-500/15 text-cyan-200'
+                        : 'border-slate-800/80 bg-slate-900/80 text-slate-400 hover:bg-slate-800 hover:text-slate-100'
+                    }`}
+                  >
+                    {speaking === 'loading' ? (
+                      <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                    ) : speaking === 'playing' ? (
+                      <Square className="h-2.5 w-2.5" />
+                    ) : (
+                      <Speaker className="h-2.5 w-2.5" />
+                    )}
+                    {speaking === 'playing' ? 'Stop' : 'Listen'}
+                  </button>
+                )}
+
                 {/* Split Copy button: default copies message text; dropdown offers Copy Ref & Copy Ref + Context */}
                 <div className="relative inline-flex" data-msg-menu-root="true">
                   <div className="inline-flex items-stretch rounded-md bg-slate-900/80 border border-slate-800/80 overflow-hidden">
@@ -934,6 +967,12 @@ const ChatPanel = memo(function ChatPanel({
   useEffect(() => {
     if (dictation.error) setError(dictation.error)
   }, [dictation.error])
+  const speech = useSpeech()
+  useEffect(() => {
+    if (speech.error) setError(speech.error)
+  }, [speech.error])
+  const stopSpeech = speech.stop
+  useEffect(() => stopSpeech, [activeThreadId, stopSpeech])
   const [running, setRunning] = useState(false)
   const [wsReady, setWsReady] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -2006,6 +2045,7 @@ const ChatPanel = memo(function ChatPanel({
     answerPermission,
     openThread: (id) => openThread(id),
     openTerminalView,
+    speakMessage: (msgId, text) => void speech.speak(msgId, text),
   }
 
   const activeThreadsCount = threads.filter((t) => !t.archived).length
@@ -2924,6 +2964,7 @@ const ChatPanel = memo(function ChatPanel({
                 forkingAny={forkingMsgId !== null}
                 forkingThis={forkingMsgId === m.id}
                 cards={permCards[m.id]}
+                speaking={speech.speakingId === m.id ? speech.state : null}
                 wsReady={wsReady}
                 terminalBlocked={terminalBlocked}
                 actions={messageActions}
