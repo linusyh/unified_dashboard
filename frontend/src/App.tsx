@@ -577,7 +577,13 @@ export default function App() {
             onSelect={navigateTab}
             onSelectSection={navigateSection}
             onCloseTab={(tab) => {
-              setRecentTabs((prev) => prev.filter((t) => t !== tab))
+              const remaining = recentTabs.filter((t) => t !== tab)
+              if (remaining.length === 0) return
+              if (activeTab === tab) {
+                const idx = recentTabs.indexOf(tab)
+                navigateTab(recentTabs[idx - 1] ?? remaining[0])
+              }
+              setRecentTabs(remaining)
               setMountedTabs((prev) => prev.filter((t) => t !== tab))
             }}
             onOpenOverlay={() => setDesktopOverlayOpen(true)}

@@ -221,8 +221,8 @@ export function DesktopCollapsedBar({
                 aria-current={active ? 'page' : undefined}
                 onClick={() => onSelect(item.id)}
                 title={item.label}
-                className={`inline-flex items-center gap-1.5 pl-2.5 py-1.5 text-xs font-medium whitespace-nowrap ${
-                  active ? 'pr-2.5 pb-[7px]' : 'pr-1.5'
+                className={`inline-flex items-center gap-1.5 pl-2.5 pr-1 py-1.5 text-xs font-medium whitespace-nowrap ${
+                  active ? 'pb-[7px]' : ''
                 }`}
               >
                 <Icon className={`h-3.5 w-3.5 shrink-0 ${active ? 'text-cyan-400' : ''}`} />
@@ -237,20 +237,25 @@ export function DesktopCollapsedBar({
                   </span>
                 )}
               </button>
-              {!active && (
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    onCloseTab(item.id)
-                  }}
-                  title={`Close ${item.label} tab`}
-                  aria-label={`Close ${item.label} tab`}
-                  className="mr-1 rounded p-0.5 text-slate-500 opacity-0 group-hover:opacity-100 hover:bg-slate-800 hover:text-slate-200 transition-opacity"
-                >
-                  <X className="h-3 w-3" />
-                </button>
-              )}
+              <button
+                type="button"
+                disabled={recentTabs.length <= 1}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  onCloseTab(item.id)
+                }}
+                title={`Close ${item.label} tab`}
+                aria-label={`Close ${item.label} tab`}
+                className={`mr-1 rounded p-0.5 transition-opacity ${
+                  recentTabs.length <= 1
+                    ? 'invisible pointer-events-none'
+                    : active
+                      ? 'text-slate-400 opacity-60 hover:opacity-100 hover:bg-slate-800 hover:text-slate-100'
+                      : 'text-slate-500 opacity-0 group-hover:opacity-100 hover:bg-slate-800 hover:text-slate-200'
+                }`}
+              >
+                <X className="h-3 w-3" />
+              </button>
             </div>
           )
         })}
