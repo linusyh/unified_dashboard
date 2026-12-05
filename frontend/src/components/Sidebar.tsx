@@ -190,13 +190,10 @@ export function Sidebar({
     <div className="flex min-h-full flex-col bg-slate-950 border-r border-slate-800/80 w-64 max-w-full md:h-full">
       <div className="px-4 py-3.5 border-b border-slate-800/80 space-y-3">
         <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-cyan-500/15 border border-cyan-500/30 text-cyan-400">
-              <Activity className="h-4 w-4" />
-            </div>
+          <div className="flex items-center">
             <div>
               <div className="text-sm font-semibold tracking-tight text-slate-100">Agent Ops</div>
-              <div className="text-[11px] text-slate-400">CachyOS · Phase 3</div>
+              <div className="text-[11px] text-slate-400">CachyOS · v{__APP_VERSION__}</div>
             </div>
           </div>
           <div className="flex items-center gap-1">
