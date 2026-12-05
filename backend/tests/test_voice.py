@@ -80,7 +80,23 @@ def test_ws_rejects_foreign_origin():
             pass
 
 
-def test_ws_reports_missing_install():
+@pytest.fixture
+def speech_uninstalled(monkeypatch):
+    """Make both speech servers look uninstalled and unreachable.
+
+    Without this these tests only pass on a machine that has never run install-voice.sh. On one
+    that has, they reach whichever server the live dashboard happens to be running - or start
+    one, which loads a model onto a GPU from a unit test.
+    """
+    missing = voice_svc.voice_dir() / "no-such-venv" / "bin" / "python"
+    monkeypatch.setattr(voice_svc, "_python", lambda: missing)
+    monkeypatch.setattr(voice_svc, "_tts_python", lambda: missing)
+    # Nothing ever listens on port 1, so the health probes refuse at once.
+    monkeypatch.setattr(voice_svc, "server_url", lambda: "http://127.0.0.1:1")
+    monkeypatch.setattr(voice_svc, "tts_url", lambda: "http://127.0.0.1:1")
+
+
+def test_ws_reports_missing_install(speech_uninstalled):
     with client.websocket_connect("/ws/voice") as ws:
         ws.send_json({"context": ""})
         msg = ws.receive_json()
@@ -159,10 +175,7 @@ def test_tts_speak_validates_before_touching_the_gpu():
     assert client.post("/api/voice/tts/speak", json={"text": "x" * 601}).status_code == 413
 
 
-def test_tts_speak_reports_missing_install(monkeypatch):
-    # The venv is pointed somewhere that does not exist: on a machine where speech really is
-    # installed this test would otherwise try to reach the speech server and fail on that.
-    monkeypatch.setattr(voice_svc, "_tts_python", lambda: voice_svc.voice_dir() / "no-such-venv")
+def test_tts_speak_reports_missing_install(speech_uninstalled):
     resp = client.post("/api/voice/tts/speak", json={"text": "hello"})
     assert resp.status_code == 503 and "install-voice" in resp.json()["detail"]
 

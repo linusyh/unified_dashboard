@@ -1,4 +1,4 @@
-import { Loader2, Save, Speaker, Square, Wand2 } from 'lucide-react'
+import { Loader2, RotateCcw, Save, Speaker, Square, Wand2 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api, errorText } from '../api/client'
 import { useSpeech } from '../hooks/useSpeech'
@@ -9,6 +9,8 @@ const FIELD =
   'w-full rounded-lg bg-slate-950 border border-slate-800 px-3 py-2 text-base md:text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-500'
 const BUTTON =
   'inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 px-3 py-2 text-xs font-semibold text-slate-200 disabled:opacity-40'
+const PRIMARY =
+  'inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/50 bg-cyan-500/20 hover:bg-cyan-500/30 px-3 py-2 text-xs font-semibold text-cyan-100 disabled:opacity-40'
 
 const ENGINES = [
   {
@@ -80,7 +82,6 @@ export function TtsLab({ active = true }: { active?: boolean }) {
   const [trials, setTrials] = useState<Trial[]>([])
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const [saved, setSaved] = useState(false)
   const speech = useSpeech()
   const nextId = useRef(1)
   // Object URLs outlive React state, so they are revoked by hand when a trial is dropped.
@@ -99,22 +100,24 @@ export function TtsLab({ active = true }: { active?: boolean }) {
     })
   }, [refresh])
 
-  // Poll only while something is loading, so a parked tab is quiet.
-  // The Voice tab stays mounted when you switch away, so stop playing into a hidden tab.
-  const stopSpeech = speech.stop
-  useEffect(() => {
-    if (!active) stopSpeech()
-  }, [active, stopSpeech])
-
+  // Switching engine clears the saved voice, because voices do not carry across engines; adopt
+  // whichever one the newly loaded engine picked for itself.
   useEffect(() => {
     if (!voice && tts?.engine === engine && tts.voice) setVoice(tts.voice)
   }, [voice, engine, tts?.engine, tts?.voice])
 
+  // Poll only while something is loading, so a parked tab is quiet.
   useEffect(() => {
     if (!active || tts?.status !== 'loading') return
     const timer = setInterval(() => void refresh(), 1500)
     return () => clearInterval(timer)
   }, [active, tts?.status, refresh])
+
+  // The Voice tab stays mounted when you switch away, so stop playing into a hidden tab.
+  const stopSpeech = speech.stop
+  useEffect(() => {
+    if (!active) stopSpeech()
+  }, [active, stopSpeech])
 
   useEffect(
     () => () => {
@@ -125,17 +128,25 @@ export function TtsLab({ active = true }: { active?: boolean }) {
 
   // The knobs belong to the loaded engine, so re-seed when they arrive or the engine changes.
   const knobs = useMemo<TtsKnob[]>(() => (tts?.engine === engine ? tts.knobs : []), [tts, engine])
+  const savedVoice = tts?.configured_voice || tts?.voice || ''
+  // Only some options are ever saved, so the rest of the saved default is the engine's own.
+  const savedOpts = useMemo<TtsOpts>(() => {
+    const out: TtsOpts = {}
+    for (const knob of knobs) out[knob.name] = tts?.configured_opts?.[knob.name] ?? knob.default
+    return out
+  }, [knobs, tts?.configured_opts])
+
   useEffect(() => {
     if (!knobs.length) return
     setOpts((before) => {
       const seed: TtsOpts = {}
-      for (const knob of knobs) {
-        const savedValue = tts?.configured_engine === engine ? tts?.configured_opts?.[knob.name] : undefined
-        seed[knob.name] = before[knob.name] ?? savedValue ?? knob.default
-      }
+      for (const knob of knobs) seed[knob.name] = before[knob.name] ?? savedOpts[knob.name]
       return seed
     })
-  }, [knobs, engine, tts?.configured_engine, tts?.configured_opts])
+  }, [knobs, savedOpts])
+
+  const dirty =
+    (!!savedVoice && voice !== savedVoice) || knobs.some((k) => opts[k.name] !== savedOpts[k.name])
 
   const guard = useCallback(async (key: string, fn: () => Promise<void>) => {
     setBusy(key)
@@ -181,13 +192,13 @@ export function TtsLab({ active = true }: { active?: boolean }) {
 
   const changeEngine = (next: string) =>
     guard('engine', async () => {
-      // The engine is fixed when the process starts, so the server is replaced here.
+      // The engine is fixed when the process starts, so the server is replaced here. Saving it
+      // right away is deliberate: an engine you cannot hear is not a choice worth holding back.
       await api.saveTtsSettings(next, '')
       setEngine(next)
       setOpts({})
       const live = await refresh()
       setVoice(live.configured_voice || live.voice)
-      setSaved(false)
     })
 
   const voiceList = tts?.engine === engine && tts.voices?.length ? tts.voices : []
@@ -197,173 +208,191 @@ export function TtsLab({ active = true }: { active?: boolean }) {
   const sweepable = knobs.filter((k) => (SWEEPS[k.name]?.length ?? 0) > 0 || k.kind === 'choice')
 
   return (
-    <div className={`${CARD} space-y-4`}>
-      <div>
-        <h2 className="text-sm font-semibold text-slate-100">Voice lab</h2>
-        <p className="text-xs text-slate-400">
-          {tts ? STATUS_TEXT[tts.status] : 'Speech status unavailable'}
-          {tts?.error && tts.status === 'error' ? `: ${tts.error}` : ''}
-          {tts?.device ? ` · ${tts.device}` : ''}
-        </p>
-        <p className="mt-1 text-xs text-slate-500">
-          Audition a voice on one line of text, then save what you pick as the read-aloud default.
-        </p>
-      </div>
-
-      {error && (
-        <p className="rounded-lg border border-rose-900/70 bg-rose-950/40 px-3 py-2 text-xs text-rose-200">{error}</p>
-      )}
-
-      <div className="grid gap-3 sm:grid-cols-2">
-        <label className="block text-xs text-slate-400">
-          Engine
-          <select
-            value={engine}
-            disabled={busy !== null || speech.state !== 'idle'}
-            onChange={(e) => void changeEngine(e.target.value)}
-            className={`${FIELD} mt-1`}
-          >
-            {ENGINES.map((o) => (
-              <option key={o.id} value={o.id}>
-                {o.label}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="block text-xs text-slate-400">
-          Voice
-          <select
-            value={voice}
-            disabled={busy !== null || !voiceList.length}
-            onChange={(e) => {
-              setVoice(e.target.value)
-              setSaved(false)
-            }}
-            className={`${FIELD} mt-1`}
-          >
-            {!voiceList.length && <option value={voice}>{voice || 'Play once to list voices'}</option>}
-            {recommended.length > 0 && (
-              <optgroup label="Neutral readers">
-                {recommended.map((v) => (
-                  <option key={v} value={v}>
-                    {v}
-                    {note(v) ? ` — ${note(v)}` : ''}
-                  </option>
-                ))}
-              </optgroup>
-            )}
-            {others.length > 0 && (
-              <optgroup label="Everything else">
-                {others.map((v) => (
-                  <option key={v} value={v}>
-                    {v}
-                    {note(v) ? ` — ${note(v)}` : ''}
-                  </option>
-                ))}
-              </optgroup>
-            )}
-          </select>
-        </label>
-      </div>
-      <p className="text-xs text-slate-500">{ENGINES.find((o) => o.id === engine)?.note}</p>
-
-      {knobs.length > 0 && (
-        <div className="grid gap-3 sm:grid-cols-2">
-          {knobs.map((knob) => (
-            <Knob
-              key={knob.name}
-              knob={knob}
-              value={opts[knob.name] ?? knob.default}
-              disabled={busy !== null}
-              onChange={(v) => {
-                setOpts((before) => ({ ...before, [knob.name]: v }))
-                setSaved(false)
-              }}
-            />
-          ))}
+    <div className="space-y-4">
+      <div className={`${CARD} space-y-3`}>
+        <div>
+          <h2 className="text-sm font-semibold text-slate-100">Default voice</h2>
+          <p className="text-xs text-slate-400">
+            Used by the Listen button on every assistant message.{' '}
+            {tts ? STATUS_TEXT[tts.status] : 'Speech status unavailable'}
+            {tts?.error && tts.status === 'error' ? `: ${tts.error}` : ''}
+            {tts?.device ? ` · ${tts.device}` : ''}
+          </p>
         </div>
-      )}
 
-      <div className="space-y-2">
-        <div className="flex flex-wrap gap-1.5">
-          {PRESETS.map((p) => (
-            <button
-              key={p.name}
-              onClick={() => setText(p.text)}
-              className="rounded-md border border-slate-700 px-2 py-1 text-[11px] text-slate-300 hover:bg-slate-800"
+        {error && (
+          <p className="rounded-lg border border-rose-900/70 bg-rose-950/40 px-3 py-2 text-xs text-rose-200">
+            {error}
+          </p>
+        )}
+
+        <div className="grid gap-3 sm:grid-cols-2">
+          <label className="block text-xs text-slate-400">
+            Engine
+            <select
+              value={engine}
+              disabled={busy !== null || speech.state !== 'idle'}
+              onChange={(e) => void changeEngine(e.target.value)}
+              className={`${FIELD} mt-1`}
             >
-              {p.name}
+              {ENGINES.map((o) => (
+                <option key={o.id} value={o.id}>
+                  {o.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="block text-xs text-slate-400">
+            Voice
+            <select
+              value={voice}
+              disabled={busy !== null || !voiceList.length}
+              onChange={(e) => setVoice(e.target.value)}
+              className={`${FIELD} mt-1`}
+            >
+              {!voiceList.length && <option value={voice}>{voice || 'Play once to list voices'}</option>}
+              {recommended.length > 0 && (
+                <optgroup label="Neutral readers">
+                  {recommended.map((v) => (
+                    <option key={v} value={v}>
+                      {v}
+                      {note(v) ? ` — ${note(v)}` : ''}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+              {others.length > 0 && (
+                <optgroup label="Everything else">
+                  {others.map((v) => (
+                    <option key={v} value={v}>
+                      {v}
+                      {note(v) ? ` — ${note(v)}` : ''}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+            </select>
+          </label>
+        </div>
+        <p className="text-xs text-slate-500">{ENGINES.find((o) => o.id === engine)?.note}</p>
+
+        {knobs.length > 0 && (
+          <div className="grid gap-3 sm:grid-cols-2">
+            {knobs.map((knob) => (
+              <Knob
+                key={knob.name}
+                knob={knob}
+                value={opts[knob.name] ?? savedOpts[knob.name] ?? knob.default}
+                disabled={busy !== null}
+                onChange={(v) => setOpts((before) => ({ ...before, [knob.name]: v }))}
+              />
+            ))}
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center gap-2 border-t border-slate-800 pt-3">
+          <button
+            onClick={() =>
+              void guard('save', async () => {
+                await api.saveTtsSettings(engine, voice, opts)
+                await refresh()
+              })
+            }
+            disabled={busy !== null || !voice || !dirty}
+            className={dirty ? PRIMARY : BUTTON}
+          >
+            {busy === 'save' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
+            {dirty ? 'Save as default' : 'Saved'}
+          </button>
+          {dirty && (
+            <button
+              onClick={() => {
+                setVoice(savedVoice)
+                setOpts(savedOpts)
+              }}
+              disabled={busy !== null}
+              className={BUTTON}
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              Revert
+            </button>
+          )}
+          <span className="text-xs text-slate-500">
+            {dirty ? `Saved: ${savedVoice || '—'} · ${describe(savedOpts) || 'no settings'}` : 'Chat is using these.'}
+          </span>
+        </div>
+      </div>
+
+      <div className={`${CARD} space-y-3`}>
+        <div>
+          <h2 className="text-sm font-semibold text-slate-100">Try it out</h2>
+          <p className="text-xs text-slate-400">
+            Audition the settings above on a line of text. Nothing here changes the default until you save it.
+          </p>
+        </div>
+
+        <div className="space-y-2">
+          <div className="flex flex-wrap gap-1.5">
+            {PRESETS.map((p) => (
+              <button
+                key={p.name}
+                onClick={() => setText(p.text)}
+                className="rounded-md border border-slate-700 px-2 py-1 text-[11px] text-slate-300 hover:bg-slate-800"
+              >
+                {p.name}
+              </button>
+            ))}
+          </div>
+          <textarea rows={3} value={text} onChange={(e) => setText(e.target.value)} className={FIELD} />
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            onClick={() => void guard('say', () => addTrial(voice, opts))}
+            disabled={!text.trim() || busy !== null}
+            className={BUTTON}
+          >
+            {busy === 'say' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Speaker className="h-3.5 w-3.5" />}
+            Say it
+          </button>
+          <button
+            onClick={() =>
+              void guard('voices', async () => {
+                for (const v of recommended.length ? recommended : voiceList.slice(0, 5)) await addTrial(v, opts)
+              })
+            }
+            disabled={!text.trim() || busy !== null || !voiceList.length}
+            className={BUTTON}
+            title="Synthesise the same line in each neutral voice"
+          >
+            {busy === 'voices' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Wand2 className="h-3.5 w-3.5" />}
+            Try every voice
+          </button>
+          {sweepable.map((knob) => (
+            <button
+              key={knob.name}
+              onClick={() =>
+                void guard(knob.name, async () => {
+                  const values = knob.kind === 'choice' ? knob.options : SWEEPS[knob.name]
+                  for (const value of values) await addTrial(voice, { ...opts, [knob.name]: value })
+                })
+              }
+              disabled={!text.trim() || busy !== null}
+              className={BUTTON}
+              title={`Synthesise the same line at each ${knob.label.toLowerCase()}`}
+            >
+              {busy === knob.name ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
+              Sweep {knob.label.toLowerCase()}
             </button>
           ))}
         </div>
-        <textarea rows={3} value={text} onChange={(e) => setText(e.target.value)} className={FIELD} />
-      </div>
 
-      <div className="flex flex-wrap items-center gap-2">
-        <button
-          onClick={() => void guard('say', () => addTrial(voice, opts))}
-          disabled={!text.trim() || busy !== null}
-          className={BUTTON}
-        >
-          {busy === 'say' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Speaker className="h-3.5 w-3.5" />}
-          Say it
-        </button>
-        <button
-          onClick={() =>
-            void guard('voices', async () => {
-              for (const v of recommended.length ? recommended : voiceList.slice(0, 5)) await addTrial(v, opts)
-            })
-          }
-          disabled={!text.trim() || busy !== null || !voiceList.length}
-          className={BUTTON}
-          title="Synthesise the same line in each neutral voice"
-        >
-          {busy === 'voices' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Wand2 className="h-3.5 w-3.5" />}
-          Try every voice
-        </button>
-        {sweepable.map((knob) => (
-          <button
-            key={knob.name}
-            onClick={() =>
-              void guard(knob.name, async () => {
-                const values = knob.kind === 'choice' ? knob.options : SWEEPS[knob.name]
-                for (const value of values) await addTrial(voice, { ...opts, [knob.name]: value })
-              })
-            }
-            disabled={!text.trim() || busy !== null}
-            className={BUTTON}
-            title={`Synthesise the same line at each ${knob.label.toLowerCase()}`}
-          >
-            {busy === knob.name ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
-            Sweep {knob.label.toLowerCase()}
-          </button>
-        ))}
-        <button
-          onClick={() =>
-            void guard('save', async () => {
-              await api.saveTtsSettings(engine, voice, opts)
-              await refresh()
-              setSaved(true)
-            })
-          }
-          disabled={busy !== null || !voice}
-          className={BUTTON}
-          title="Read-aloud in chat will use this engine, voice and these settings"
-        >
-          <Save className="h-3.5 w-3.5" />
-          {saved ? 'Saved' : 'Use for read-aloud'}
-        </button>
-      </div>
-
-      <div className="space-y-2 border-t border-slate-800 pt-3">
-        <p className="text-xs text-slate-400">
-          Hear it the way chat does: the text is split into chunks and the first one starts as soon as it is ready.
-        </p>
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3 border-t border-slate-800 pt-3">
           <button
             onClick={() => void speech.speak('lab-passage', text, { voice, opts })}
             disabled={!text.trim() || busy !== null}
             className={BUTTON}
+            title="Read it in chunks, the way the Listen button does"
           >
             {speech.state === 'loading' ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -383,51 +412,52 @@ export function TtsLab({ active = true }: { active?: boolean }) {
                   : '')}
           </span>
         </div>
-      </div>
 
-      {trials.length > 0 && (
-        <div className="space-y-2 border-t border-slate-800 pt-3">
-          <div className="flex items-center justify-between">
-            <h3 className="text-xs font-semibold text-slate-300">Takes (newest first)</h3>
-            <button
-              onClick={() => {
-                for (const t of trials) URL.revokeObjectURL(t.url)
-                urls.current = []
-                setTrials([])
-              }}
-              className="text-[11px] text-slate-400 hover:text-slate-200"
-            >
-              Clear
-            </button>
+        {trials.length > 0 && (
+          <div className="space-y-2 border-t border-slate-800 pt-3">
+            <div className="flex items-center justify-between">
+              <h3 className="text-xs font-semibold text-slate-300">Takes (newest first)</h3>
+              <button
+                onClick={() => {
+                  for (const t of trials) URL.revokeObjectURL(t.url)
+                  urls.current = []
+                  setTrials([])
+                }}
+                className="text-[11px] text-slate-400 hover:text-slate-200"
+              >
+                Clear
+              </button>
+            </div>
+            <ul className="space-y-2">
+              {trials.map((t) => (
+                <li key={t.id} className="rounded-lg border border-slate-800 bg-slate-950/60 p-2">
+                  <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-400">
+                    <span className="font-semibold text-slate-200">{t.voice}</span>
+                    <span>{t.engine}</span>
+                    <span>
+                      {t.synthSeconds.toFixed(2)} s for {t.audioSeconds.toFixed(2)} s of audio (RTF {t.rtf.toFixed(2)}
+                      )
+                    </span>
+                    <button
+                      onClick={() => {
+                        setVoice(t.voice)
+                        setOpts(t.opts)
+                      }}
+                      className="rounded border border-slate-700 px-1.5 py-0.5 hover:bg-slate-800"
+                      title="Put this take's voice and settings back in the controls above"
+                    >
+                      Load settings
+                    </button>
+                  </div>
+                  <div className="mt-1 text-[11px] text-slate-500">{describe(t.opts)}</div>
+                  {/* eslint-disable-next-line jsx-a11y/media-has-caption -- the caption is the text above */}
+                  <audio controls src={t.url} className="mt-1 h-8 w-full" />
+                </li>
+              ))}
+            </ul>
           </div>
-          <ul className="space-y-2">
-            {trials.map((t) => (
-              <li key={t.id} className="rounded-lg border border-slate-800 bg-slate-950/60 p-2">
-                <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-400">
-                  <span className="font-semibold text-slate-200">{t.voice}</span>
-                  <span>{t.engine}</span>
-                  <span>
-                    {t.synthSeconds.toFixed(2)} s for {t.audioSeconds.toFixed(2)} s of audio (RTF {t.rtf.toFixed(2)})
-                  </span>
-                  <button
-                    onClick={() => {
-                      setVoice(t.voice)
-                      setOpts(t.opts)
-                      setSaved(false)
-                    }}
-                    className="rounded border border-slate-700 px-1.5 py-0.5 hover:bg-slate-800"
-                  >
-                    Load settings
-                  </button>
-                </div>
-                <div className="mt-1 text-[11px] text-slate-500">{describe(t.opts)}</div>
-                {/* eslint-disable-next-line jsx-a11y/media-has-caption -- the caption is the text above */}
-                <audio controls src={t.url} className="mt-1 h-8 w-full" />
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
+        )}
+      </div>
     </div>
   )
 }
@@ -498,6 +528,7 @@ function Knob({
         onChange={(e) => onChange(Number(e.target.value))}
         className="mt-1 w-full accent-cyan-500"
       />
+      {knob.hint && <span className="mt-0.5 block text-[11px] text-slate-500">{knob.hint}</span>}
     </label>
   )
 }

@@ -45,6 +45,14 @@ class Pcm16k extends AudioWorkletProcessor {
 registerProcessor('pcm16k', Pcm16k)
 `
 
+/** Stop by itself after this long with nothing being said. */
+const SILENCE_STOP_MS = 10_000
+/**
+ * Peak level that counts as speech, as a fraction of full scale. The browser's automatic gain
+ * control lifts room noise, so this sits well above it; quiet speech still clears it easily.
+ */
+const SPEECH_PEAK = 0.02
+
 function micError(err: unknown): string {
   const name = err instanceof DOMException ? err.name : ''
   if (name === 'NotAllowedError') return 'Microphone access is blocked for this site in the browser.'
@@ -127,6 +135,7 @@ export function useDictation() {
       let stopped = false
       let partial = ''
       let context = ''
+      let lastVoice = performance.now()
       const flush = () => {
         if (ws?.readyState !== WebSocket.OPEN) return
         while (sent < blocks.length) ws.send(blocks[sent++] as Uint8Array<ArrayBuffer>)
@@ -152,7 +161,9 @@ export function useDictation() {
         const pcm = new Int16Array(buf)
         let peak = 0
         for (const v of pcm) peak = Math.max(peak, Math.abs(v))
-        setLevel(peak / 32768)
+        const level = peak / 32768
+        if (level > SPEECH_PEAK) lastVoice = performance.now()
+        setLevel(level)
         flush()
       }
       audio.createMediaStreamSource(stream).connect(node)
@@ -162,6 +173,20 @@ export function useDictation() {
         setState('finishing')
         setLevel(0)
         node.port.postMessage('flush')
+      }
+
+      // Nothing said for SILENCE_STOP_MS: finish the dictation rather than hold the microphone
+      // and the speech model open. Both the level and the transcript count as being said
+      // something, so a model that is still loading cannot cut a sentence short.
+      const watchdog = setInterval(() => {
+        if (!live() || stopped) return
+        if (performance.now() - lastVoice > SILENCE_STOP_MS) requestStop.current?.()
+      }, 1000)
+      const stopWatchdog = () => clearInterval(watchdog)
+      const releaseAudio = teardown.current
+      teardown.current = () => {
+        stopWatchdog()
+        releaseAudio?.()
       }
 
       ws = new WebSocket(wsUrl('/ws/voice'))
@@ -175,6 +200,7 @@ export function useDictation() {
         if (msg.type === 'context') context = msg.text
         else if (msg.type === 'ready') setModelReady(true)
         else if (msg.type === 'partial') {
+          if (msg.text !== partial) lastVoice = performance.now()
           partial = msg.text
           opts.onText?.(partial)
         } else if (msg.type === 'error') fail(msg.message)
@@ -185,6 +211,7 @@ export function useDictation() {
             pcm.set(b, at)
             at += b.length
           }
+          stopWatchdog()
           cancel()
           opts.onText?.(msg.text)
           opts.onDone?.({ text: msg.text, partial, context, pcm })
