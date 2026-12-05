@@ -139,11 +139,15 @@ async def compare(clip_id: str) -> dict[str, Any]:
 class TtsSettings(BaseModel):
     engine: str | None = None
     voice: str | None = None
+    # Sampling options for the engine being saved. The speech server owns their names and ranges.
+    opts: dict[str, Any] | None = None
 
 
 class SpeakRequest(BaseModel):
     text: str
     voice: str | None = None
+    # None means "use the saved tuning"; a dict is a one-off trial from the tuning lab.
+    opts: dict[str, Any] | None = None
 
 
 @router.get("/api/voice/tts/status")
@@ -160,7 +164,7 @@ async def tts_start() -> dict[str, Any]:
 async def tts_settings(body: TtsSettings) -> dict[str, Any]:
     before = voice_svc.read_tts_settings()
     try:
-        saved = voice_svc.write_tts_settings(body.engine, body.voice)
+        saved = voice_svc.write_tts_settings(body.engine, body.voice, body.opts)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     # The engine is fixed when the process starts, so changing it means replacing the process.
@@ -192,10 +196,15 @@ async def tts_speak(body: SpeakRequest) -> Response:
     else:
         raise HTTPException(504, "the speech model is still loading")
     try:
-        audio = await voice_svc.speak(text, body.voice)
+        audio, timing = await voice_svc.speak(text, body.voice, body.opts)
     except (httpx.HTTPError, RuntimeError) as exc:
         raise HTTPException(503, str(exc)) from exc
-    return Response(audio, media_type="audio/wav", headers={"Cache-Control": "no-store"})
+    # The timings travel with the audio so the tuning lab can rank trials on speed as well as
+    # on how they sound. Exposed to the page because fetch() hides non-standard headers.
+    return Response(audio, media_type="audio/wav", headers={
+        **timing, "Cache-Control": "no-store",
+        "Access-Control-Expose-Headers": ", ".join(timing) or "Cache-Control",
+    })
 
 
 @router.websocket("/ws/voice")

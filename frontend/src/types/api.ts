@@ -593,6 +593,21 @@ export interface VoiceClip {
   }>
 }
 
+/** One tunable setting, described by the speech server so the page need not know the engine. */
+export interface TtsKnob {
+  name: string
+  label: string
+  kind: 'float' | 'int' | 'bool' | 'choice'
+  default: number | boolean | string
+  min: number | null
+  max: number | null
+  step: number | null
+  options: string[]
+  hint: string
+}
+
+export type TtsOpts = Record<string, number | boolean | string>
+
 export interface TtsStatus {
   status: 'ready' | 'loading' | 'stopped' | 'not_installed' | 'error'
   error: string | null
@@ -600,8 +615,25 @@ export interface TtsStatus {
   device: string
   voice: string
   voices: string[]
+  /** Voice name -> one-line description. Empty until the engine has loaded. */
+  notes: Record<string, string>
+  /** The voices worth starting from: neutral readers rather than characters. */
+  recommended: string[]
+  languages: string[]
+  knobs: TtsKnob[]
+  defaults: TtsOpts
   configured_engine: string
   configured_voice: string
+  /** The sampling options saved for the configured engine; read-aloud uses these. */
+  configured_opts: TtsOpts
+}
+
+/** One synthesis, with how long it took, for comparing settings. */
+export interface SpokenClip {
+  blob: Blob
+  synthSeconds: number
+  audioSeconds: number
+  rtf: number
 }
 
 export interface SpeechSegments {

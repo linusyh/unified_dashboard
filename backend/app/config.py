@@ -17,11 +17,13 @@ class Settings(BaseSettings):
     voice_model: str = "Qwen/Qwen3-ASR-1.7B"
     # ROCm GPU index for the speech server (see rocminfo); it never sees NVIDIA GPUs.
     voice_rocm_device: str = "0"
-    # Read-aloud server. Qwen3-TTS needs CUDA (its vocoder is ~60x slower under ROCm); Kokoro
-    # runs on the CPU. voice_tts_cuda_device is an index into the NVIDIA GPUs.
+    # Read-aloud server. Kokoro is the default: it reads text in a neutral register, is
+    # deterministic, and runs on the CPU. Qwen3-TTS is more expressive but its presets are acted
+    # voices and it needs CUDA (its vocoder is ~60x slower under ROCm).
+    # voice_tts_cuda_device is an index into the NVIDIA GPUs.
     voice_tts_port: int = 8431
-    voice_tts_engine: str = "qwen"
-    voice_tts_voice: str = "Ryan"
+    voice_tts_engine: str = "kokoro"
+    voice_tts_voice: str = "af_heart"
     voice_tts_cuda_device: str = "0"
     voice_tts_idle_minutes: float = 20
     voice_idle_minutes: float = 20
