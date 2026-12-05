@@ -1,4 +1,4 @@
-import { ChevronDown, MessageSquarePlus, PanelLeftOpen, X } from 'lucide-react'
+import { ChevronDown, MessageSquare, PanelLeftOpen, Plus, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { NavTab } from '../types/api'
 import { NAV_ITEMS, NAV_SECTIONS } from './Sidebar'
@@ -19,7 +19,6 @@ interface DesktopCollapsedBarProps {
   onToggleCommentMode: () => void
   commentsDrawerOpen: boolean
   onToggleCommentsDrawer: () => void
-  activeCommentSetName: string
   openCommentCount: number
 }
 
@@ -45,7 +44,6 @@ export function DesktopCollapsedBar({
   onToggleCommentMode,
   commentsDrawerOpen,
   onToggleCommentsDrawer,
-  activeCommentSetName,
   openCommentCount,
 }: DesktopCollapsedBarProps) {
   const [menuOpen, setMenuOpen] = useState(false)
@@ -263,31 +261,30 @@ export function DesktopCollapsedBar({
         <div className="inline-flex h-7 items-stretch overflow-hidden rounded-md border border-slate-800 bg-slate-900 divide-x divide-slate-800">
           <button
             type="button"
-            onClick={onToggleCommentMode}
-            className={`inline-flex items-center gap-1.5 px-2.5 text-xs font-medium transition-colors ${
-              commentMode
-                ? 'bg-cyan-400 text-slate-950 font-semibold'
-                : 'text-slate-200 hover:bg-slate-800'
-            }`}
-          >
-            <MessageSquarePlus className="h-3.5 w-3.5" />
-            <span>{commentMode ? 'Commenting' : 'Comment'}</span>
-          </button>
-          <button
-            type="button"
             onClick={onToggleCommentsDrawer}
             aria-expanded={commentsDrawerOpen}
-            title={`Open comments drawer (${activeCommentSetName}.json)`}
-            className={`inline-flex items-center gap-1.5 px-2 text-xs transition-colors ${
+            title={`Open comments drawer (${openCommentCount} open)`}
+            aria-label={`UI comments (${openCommentCount} open)`}
+            className={`inline-flex items-center gap-1.5 px-2 text-xs font-medium tabular-nums transition-colors ${
               commentsDrawerOpen
                 ? 'bg-slate-800 text-white'
                 : 'text-slate-200 hover:bg-slate-800'
             }`}
           >
-            <span className="font-mono text-[11px]">{activeCommentSetName}</span>
-            <span className="rounded-full bg-cyan-400 px-1.5 py-px text-[10px] font-bold leading-none text-slate-950 tabular-nums">
-              {openCommentCount}
-            </span>
+            <MessageSquare className="h-3.5 w-3.5" />
+            {openCommentCount}
+          </button>
+          <button
+            type="button"
+            onClick={onToggleCommentMode}
+            aria-pressed={commentMode}
+            aria-label="Add comment"
+            title={commentMode ? 'Stop commenting' : 'Add comment'}
+            className={`inline-flex w-7 items-center justify-center transition-colors ${
+              commentMode ? 'bg-cyan-400 text-slate-950' : 'text-slate-200 hover:bg-slate-800'
+            }`}
+          >
+            <Plus className={`h-3.5 w-3.5 transition-transform ${commentMode ? 'rotate-45' : ''}`} />
           </button>
         </div>
       </div>

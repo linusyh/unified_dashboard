@@ -591,7 +591,6 @@ export default function App() {
             onToggleCommentMode={() => setCommentMode((v) => !v)}
             commentsDrawerOpen={commentsDrawerOpen}
             onToggleCommentsDrawer={() => setCommentsDrawerOpen((v) => !v)}
-            activeCommentSetName={activeCommentSet?.name ?? 'default'}
             openCommentCount={openCommentCount}
           />
         )}
