@@ -192,7 +192,7 @@ export function Sidebar({
         <div className="flex items-center justify-between">
           <div className="flex items-center">
             <div>
-              <div className="text-sm font-semibold tracking-tight text-slate-100">Agent Ops</div>
+              <div className="text-sm font-semibold tracking-tight text-slate-100">Dashy</div>
               <div className="text-[11px] text-slate-400">CachyOS · v{__APP_VERSION__}</div>
             </div>
           </div>
