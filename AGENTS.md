@@ -11,10 +11,11 @@ Personal CachyOS management dashboard (`backend/`: Python 3.13 + FastAPI + `uv`;
 Follow these branch naming conventions strictly:
 
 - **Mainline**: `master`
+- **Release staging**: `staging/v<version>` (e.g., `staging/v0.3.10`) — integration/deploy branch where feature work is rebased, merged, and tested live before merging into `master`
 - **Long-term feature building**: `trunk/<feature_name>` (e.g., `trunk/unified-chat`, `trunk/shared-brain`)
 - **Short-term fixes / patches**: `tmp/<name>` (e.g., `tmp/docker-log-fix`)
 - **Gradual feature merges**: `merge/<src_branch>/<target_branch>`
-- **Major releases**: Mark with Git tags (e.g., `v0.1.0`, `v1.0.0`)
+- **Releases**: Mark with Git tags (e.g., `v0.3.9`, `v0.3.10`, `v1.0.0`)
 
 Do not commit directly to `master` for feature work or patches; develop on the appropriate branch above and merge into `master`.
 
