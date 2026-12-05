@@ -196,12 +196,11 @@ export function Sidebar({
                     onPinDesktop()
                     onCloseDesktopOverlay()
                   }}
-                  className="hidden md:inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-cyan-300 bg-cyan-500/10 border border-cyan-500/30 hover:bg-cyan-500/20 transition-colors"
+                  className="hidden md:inline-flex items-center justify-center rounded-md p-1.5 text-cyan-300 bg-cyan-500/10 border border-cyan-500/30 hover:bg-cyan-500/20 transition-colors"
                   title="Pin sidebar persistently"
                   aria-label="Pin sidebar persistently"
                 >
-                  <Pin className="h-3.5 w-3.5" />
-                  <span>Pin</span>
+                  <Pin className="h-4 w-4" />
                 </button>
                 <button
                   onClick={closeDrawer}

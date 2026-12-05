@@ -89,12 +89,11 @@ export function DesktopCollapsedBar({
       <div className="flex shrink-0 items-center gap-1.5 pb-1.5">
         <button
           onClick={onOpenOverlay}
-          className="inline-flex items-center gap-1.5 rounded-md bg-slate-900 hover:bg-slate-800 border border-slate-800 px-2.5 py-1 text-xs font-medium text-slate-200 transition-colors"
+          className="inline-flex items-center justify-center rounded-md bg-slate-900 hover:bg-slate-800 border border-slate-800 p-1.5 text-slate-200 transition-colors"
           title="Open sidebar temporarily (without pinning)"
           aria-label="Open sidebar temporarily"
         >
           <PanelLeftOpen className="h-3.5 w-3.5 text-cyan-400" />
-          <span>Sidebar</span>
         </button>
 
         {/* Quick Page & Section Switcher */}
