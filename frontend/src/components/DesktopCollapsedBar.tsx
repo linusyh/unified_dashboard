@@ -212,7 +212,7 @@ export function DesktopCollapsedBar({
               className={`group relative inline-flex shrink-0 items-center rounded-t-lg border-x border-t transition-colors ${
                 active
                   ? '-mb-px border-slate-700/90 bg-slate-900 text-slate-100 shadow-xs'
-                  : 'border-transparent text-slate-400 hover:bg-slate-900/50 hover:text-slate-200'
+                  : 'border-slate-800/80 bg-slate-900/30 text-slate-400 hover:border-slate-700/80 hover:bg-slate-900/70 hover:text-slate-200'
               }`}
             >
               {active && <span className="absolute inset-x-1.5 top-0 h-0.5 rounded-full bg-cyan-400" aria-hidden />}
@@ -246,12 +246,12 @@ export function DesktopCollapsedBar({
                 }}
                 title={`Close ${item.label} tab`}
                 aria-label={`Close ${item.label} tab`}
-                className={`mr-1 rounded p-0.5 transition-opacity ${
+                className={`mr-1 rounded p-0.5 transition-colors ${
                   recentTabs.length <= 1
                     ? 'invisible pointer-events-none'
                     : active
-                      ? 'text-slate-400 opacity-60 hover:opacity-100 hover:bg-slate-800 hover:text-slate-100'
-                      : 'text-slate-500 opacity-0 group-hover:opacity-100 hover:bg-slate-800 hover:text-slate-200'
+                      ? 'text-slate-400 hover:bg-slate-800 hover:text-slate-100'
+                      : 'text-slate-500 hover:bg-slate-800 hover:text-slate-200'
                 }`}
               >
                 <X className="h-3 w-3" />
