@@ -157,7 +157,7 @@ export function Sidebar({
       setDrawerMounted(true)
       return
     }
-    const timer = window.setTimeout(() => setDrawerMounted(false), 240)
+    const timer = window.setTimeout(() => setDrawerMounted(false), 360)
     return () => window.clearTimeout(timer)
   }, [drawerOpen])
 
