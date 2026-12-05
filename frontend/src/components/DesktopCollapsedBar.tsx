@@ -86,10 +86,10 @@ export function DesktopCollapsedBar({
   return (
     <div className="hidden md:flex items-end justify-between gap-2 px-3 pt-1.5 border-b border-slate-800/80 bg-slate-950/95">
       {/* Left: temporary slide-over trigger + quick page/section dropdown */}
-      <div className="flex shrink-0 items-center gap-1.5 pb-1.5">
+      <div className="flex shrink-0 items-center gap-1.5 pb-0.5">
         <button
           onClick={onOpenOverlay}
-          className="inline-flex items-center justify-center rounded-md bg-slate-900 hover:bg-slate-800 border border-slate-800 p-1.5 text-slate-200 transition-colors"
+          className="inline-flex h-7 w-7 items-center justify-center rounded-md bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-200 transition-colors"
           title="Open sidebar temporarily (without pinning)"
           aria-label="Open sidebar temporarily"
         >
@@ -103,7 +103,7 @@ export function DesktopCollapsedBar({
             onClick={() => setMenuOpen((v) => !v)}
             aria-expanded={menuOpen}
             aria-haspopup="menu"
-            className={`inline-flex w-40 items-center justify-between gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
+            className={`inline-flex h-7 w-40 items-center justify-between gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-colors ${
               menuOpen
                 ? 'border-cyan-500/50 bg-cyan-500/15 text-cyan-200'
                 : 'border-slate-800 bg-slate-900 text-slate-200 hover:bg-slate-800'
@@ -211,8 +211,8 @@ export function DesktopCollapsedBar({
               key={item.id}
               className={`group relative inline-flex shrink-0 items-center rounded-t-lg border-x border-t transition-colors ${
                 active
-                  ? '-mb-px border-slate-700/90 bg-slate-900 text-slate-100 shadow-xs'
-                  : 'border-slate-800/80 bg-slate-900/30 text-slate-400 hover:border-slate-700/80 hover:bg-slate-900/70 hover:text-slate-200'
+                  ? '-mb-px h-[33px] pb-px border-slate-700/90 bg-slate-900 text-slate-100 shadow-xs'
+                  : 'h-8 border-slate-800/80 bg-slate-900/30 text-slate-400 hover:border-slate-700/80 hover:bg-slate-900/70 hover:text-slate-200'
               }`}
             >
               <button
@@ -220,9 +220,7 @@ export function DesktopCollapsedBar({
                 aria-current={active ? 'page' : undefined}
                 onClick={() => onSelect(item.id)}
                 title={item.label}
-                className={`inline-flex items-center gap-1.5 pl-2.5 pr-1 py-1.5 text-xs font-medium whitespace-nowrap ${
-                  active ? 'pb-[7px]' : ''
-                }`}
+                className="inline-flex h-full items-center gap-1.5 pl-2.5 pr-1 text-xs font-medium whitespace-nowrap"
               >
                 <Icon className={`h-3.5 w-3.5 shrink-0 ${active ? 'text-cyan-400' : ''}`} />
                 <span>{SHORT_LABELS[item.id] ?? item.label}</span>
@@ -260,33 +258,38 @@ export function DesktopCollapsedBar({
         })}
       </nav>
 
-      {/* Right: comment controls */}
-      <div data-comment-ui="true" className="flex shrink-0 items-center gap-1.5 pb-1.5">
-        <button
-          onClick={onToggleCommentMode}
-          className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
-            commentMode
-              ? 'bg-cyan-400 text-slate-950 font-semibold'
-              : 'bg-slate-900 text-slate-200 border border-slate-800 hover:bg-slate-800'
-          }`}
-        >
-          <MessageSquarePlus className="h-3.5 w-3.5" />
-          <span>{commentMode ? 'Commenting' : 'Comment'}</span>
-        </button>
-        <button
-          onClick={onToggleCommentsDrawer}
-          aria-expanded={commentsDrawerOpen}
-          className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs transition-colors ${
-            commentsDrawerOpen
-              ? 'border-cyan-500/40 bg-slate-800 text-white'
-              : 'border-slate-800 bg-slate-900 text-slate-200 hover:bg-slate-800'
-          }`}
-        >
-          <span className="font-mono text-[11px]">{activeCommentSetName}</span>
-          <span className="rounded-full bg-cyan-400 px-1.5 text-[10px] font-bold text-slate-950 tabular-nums">
-            {openCommentCount}
-          </span>
-        </button>
+      {/* Right: grouped comment controls */}
+      <div data-comment-ui="true" className="flex shrink-0 items-center pb-0.5">
+        <div className="inline-flex h-7 items-stretch overflow-hidden rounded-md border border-slate-800 bg-slate-900 divide-x divide-slate-800">
+          <button
+            type="button"
+            onClick={onToggleCommentMode}
+            className={`inline-flex items-center gap-1.5 px-2.5 text-xs font-medium transition-colors ${
+              commentMode
+                ? 'bg-cyan-400 text-slate-950 font-semibold'
+                : 'text-slate-200 hover:bg-slate-800'
+            }`}
+          >
+            <MessageSquarePlus className="h-3.5 w-3.5" />
+            <span>{commentMode ? 'Commenting' : 'Comment'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={onToggleCommentsDrawer}
+            aria-expanded={commentsDrawerOpen}
+            title={`Open comments drawer (${activeCommentSetName}.json)`}
+            className={`inline-flex items-center gap-1.5 px-2 text-xs transition-colors ${
+              commentsDrawerOpen
+                ? 'bg-slate-800 text-white'
+                : 'text-slate-200 hover:bg-slate-800'
+            }`}
+          >
+            <span className="font-mono text-[11px]">{activeCommentSetName}</span>
+            <span className="rounded-full bg-cyan-400 px-1.5 py-px text-[10px] font-bold leading-none text-slate-950 tabular-nums">
+              {openCommentCount}
+            </span>
+          </button>
+        </div>
       </div>
     </div>
   )
