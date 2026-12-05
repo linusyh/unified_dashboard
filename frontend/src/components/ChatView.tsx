@@ -1917,7 +1917,10 @@ const ChatPanel = memo(function ChatPanel({
   /** Send the composer. Mid-turn sends never interrupt: the harness queues them (or the
    * backend holds them until the current turn ends, for harnesses without a queue). */
   const sendPrompt = () => {
-    if (dictating) return // the final pass would overwrite the cleared composer
+    // Sending while dictating ends the recording immediately and keeps what is already in the
+    // composer. Cancelling rather than stopping is deliberate: a stop runs a final pass whose
+    // text would arrive after the composer had been cleared and reappear in the next message.
+    if (dictating) cancelDictation()
     const trimmed = prompt.trim()
     if (!canSend || !activeThreadId) return
     const images = pendingImages.flatMap((p) => (p.path ? [p.path] : []))
@@ -3334,6 +3337,9 @@ const ChatPanel = memo(function ChatPanel({
                 data-form-type="other"
                 ref={composerRef}
                 value={prompt}
+                // Read-only while dictating, because each partial transcript rewrites the
+                // dictated run and would overwrite anything typed into it. Sending is not
+                // blocked: Enter and the Send button both end the recording and send.
                 readOnly={dictating}
                 onChange={(e) => {
                   setPrompt(e.target.value)
@@ -3397,12 +3403,14 @@ const ChatPanel = memo(function ChatPanel({
                 title={
                   dictation.error ??
                   (dictation.state === 'recording'
-                    ? dictation.modelReady ? 'Stop dictation' : 'Recording; text appears once the speech model has loaded'
+                    ? dictation.modelReady
+                      ? 'Recording. Click to finish, or Send to finish and send. Stops itself after 10 s of silence'
+                      : 'Recording; text appears once the speech model has loaded'
                     : dictating ? 'Finishing (click to cancel)' : 'Dictate')
                 }
                 className={`inline-flex h-[44px] w-11 shrink-0 items-center justify-center rounded-xl border disabled:opacity-40 ${
                   dictation.state === 'recording'
-                    ? 'border-rose-500/50 bg-rose-500/20 text-rose-200'
+                    ? 'border-rose-400 bg-rose-600/40 text-rose-50 shadow-[0_0_0_3px_rgba(244,63,94,0.18)]'
                     : dictation.error
                       ? 'border-amber-500/50 bg-slate-950 text-amber-300'
                       : 'border-slate-800 bg-slate-950 text-slate-300'
@@ -3410,10 +3418,10 @@ const ChatPanel = memo(function ChatPanel({
               >
                 {dictating && !(dictation.state === 'recording' && dictation.modelReady) ? (
                   <Loader2 className="h-4 w-4 animate-spin" />
-                ) : dictation.state === 'recording' ? (
-                  <Square className="h-4 w-4" />
                 ) : (
-                  <Mic className="h-4 w-4" />
+                  // Always a microphone, never a stop square: the button next to it stops the
+                  // agent, and two identical squares side by side is what caused the confusion.
+                  <Mic className={`h-4 w-4 ${dictation.state === 'recording' ? 'animate-pulse' : ''}`} />
                 )}
               </button>
               {running && (
@@ -3430,7 +3438,7 @@ const ChatPanel = memo(function ChatPanel({
               {(!running || prompt.trim() || pendingImages.length > 0) && (
                 <button
                   aria-label="Send"
-                  disabled={!canSend || dictating}
+                  disabled={!canSend}
                   onClick={sendPrompt}
                   title={
                     imagesUploading
