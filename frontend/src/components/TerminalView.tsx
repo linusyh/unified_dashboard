@@ -13,6 +13,7 @@ import {
   Plus,
   RefreshCw,
   Search,
+  ShieldAlert,
   Terminal as TerminalIcon,
   X,
 } from 'lucide-react'
@@ -39,12 +40,12 @@ const PRESET_HARNESS: Record<string, string> = {
 }
 
 /** "New session" buttons for agent CLIs, shown only when that CLI is installed. */
-const CLI_PRESETS: Array<{ prefix: string; command: string; label: string; color: string }> = [
-  { prefix: 'claude', command: 'claude', label: 'Claude CLI', color: 'text-amber-300' },
-  { prefix: 'codex', command: 'codex', label: 'Codex CLI', color: 'text-emerald-300' },
-  { prefix: 'agy', command: 'agy', label: 'Antigravity CLI', color: 'text-sky-300' },
+const CLI_PRESETS: Array<{ prefix: string; command: string; label: string; color: string; bypassFlag?: string }> = [
+  { prefix: 'claude', command: 'claude', label: 'Claude CLI', color: 'text-amber-300', bypassFlag: '--dangerously-skip-permissions' },
+  { prefix: 'codex', command: 'codex', label: 'Codex CLI', color: 'text-emerald-300', bypassFlag: '--dangerously-bypass-approvals-and-sandbox' },
+  { prefix: 'agy', command: 'agy', label: 'Antigravity CLI', color: 'text-sky-300', bypassFlag: '--dangerously-skip-permissions' },
   { prefix: 'opencode', command: 'opencode', label: 'OpenCode', color: 'text-violet-400' },
-  { prefix: 'hermes', command: 'hermes chat --cli', label: 'Hermes', color: 'text-rose-400' },
+  { prefix: 'hermes', command: 'hermes chat --cli', label: 'Hermes', color: 'text-rose-400', bypassFlag: '--yolo' },
 ]
 
 function cliInstalled(h: HarnessStatus): boolean {
@@ -164,6 +165,7 @@ export function TerminalView({
   const wsRef = useRef<WebSocket | null>(null)
   const [newName, setNewName] = useState('')
   const [creating, setCreating] = useState(false)
+  const [skipPermissions, setSkipPermissions] = useState(false)
   const [reconnectSeq, setReconnectSeq] = useState(0)
   const [status, setStatus] = useState<'idle' | 'connecting' | 'connected' | 'closed'>('idle')
   const [error, setError] = useState<string | null>(null)
@@ -688,17 +690,37 @@ export function TerminalView({
             {creating ? 'Creating...' : 'New Shell'}
           </button>
           {presets.length > 0 && <span className="hidden sm:block h-5 w-px bg-slate-800" aria-hidden="true" />}
-          {presets.map((p) => (
+          {presets.map((p) => {
+            const cmd = skipPermissions && p.bypassFlag ? `${p.command} ${p.bypassFlag}` : p.command
+            return (
+              <button
+                key={p.prefix}
+                disabled={creating}
+                onClick={() => createPreset(p.prefix, cmd)}
+                title={skipPermissions && p.bypassFlag ? `Launch ${p.label} with ${p.bypassFlag}` : `Launch ${p.label}`}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 px-2.5 py-1.5 text-xs font-medium text-slate-100 disabled:opacity-50"
+              >
+                <Plus className={`h-3.5 w-3.5 ${p.color}`} />
+                {p.label}
+              </button>
+            )
+          })}
+          {presets.some((p) => p.bypassFlag) && (
             <button
-              key={p.prefix}
-              disabled={creating}
-              onClick={() => createPreset(p.prefix, p.command)}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 px-2.5 py-1.5 text-xs font-medium text-slate-100 disabled:opacity-50"
+              type="button"
+              onClick={() => setSkipPermissions((v) => !v)}
+              aria-pressed={skipPermissions}
+              title="When enabled, launches new agent CLIs with permission prompts skipped (--dangerously-skip-permissions / --dangerously-bypass-approvals-and-sandbox / --yolo)"
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                skipPermissions
+                  ? 'bg-amber-500/15 border-amber-500/40 text-amber-200 hover:bg-amber-500/25'
+                  : 'bg-slate-900 border-slate-800 text-slate-400 hover:bg-slate-800 hover:text-slate-200'
+              }`}
             >
-              <Plus className={`h-3.5 w-3.5 ${p.color}`} />
-              {p.label}
+              <ShieldAlert className={`h-3.5 w-3.5 ${skipPermissions ? 'text-amber-300' : 'text-slate-500'}`} />
+              Skip permissions
             </button>
-          ))}
+          )}
         </div>
 
         <div className="flex items-center gap-2">

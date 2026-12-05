@@ -169,6 +169,7 @@ class UpdateThreadRequest(BaseModel):
     archived: bool | None = None
     engine: str | None = None
     accept_agent_messages: bool | None = None
+    can_spawn_agents: bool | None = None
 
 
 class ForkThreadRequest(BaseModel):
@@ -243,17 +244,10 @@ def _with_fork_prefix(thread: dict[str, Any], native: list[dict[str, Any]]) -> l
 
 
 def _apply_native_history(thread: dict[str, Any], native: list[dict[str, Any]]) -> dict[str, Any]:
-    thread_id = thread["id"]
+    """Native transcript is the source of truth whenever available."""
     if not native:
         return thread
-    existing = thread.get("messages") or []
-    existing_nonempty = sum(1 for m in existing if m.get("role") == "assistant" and (m.get("content") or "").strip())
-    native_nonempty = sum(1 for m in native if m.get("role") == "assistant" and (m.get("content") or "").strip())
-
-    # Sync whenever native transcript has more messages or recovers previously empty assistant messages
-    if len(native) > len(existing) or native_nonempty > existing_nonempty:
-        synced = chat_store.replace_messages(thread_id, native)
-        thread["messages"] = synced
+    thread["messages"] = chat_store.replace_messages(thread["id"], native)
     return thread
 
 
@@ -778,10 +772,26 @@ async def patch_thread(thread_id: str, req: UpdateThreadRequest) -> dict:
         kwargs["engine"] = req.engine
     if "accept_agent_messages" in req.model_fields_set and req.accept_agent_messages is not None:
         kwargs["accept_agent_messages"] = req.accept_agent_messages
+    if "can_spawn_agents" in req.model_fields_set and req.can_spawn_agents is not None:
+        kwargs["can_spawn_agents"] = req.can_spawn_agents
 
     updated = chat_store.update_thread(thread_id, **kwargs)
     if updated is None:
         raise HTTPException(status_code=404, detail="Thread not found")
+    if (
+        thread_id not in _active_runs
+        and any(k in kwargs for k in ("model", "effort", "permission_mode"))
+        and _hosted(engine := _live_engine(updated))
+    ):
+        try:
+            changed = await engine.sync_settings_if_running(  # type: ignore[union-attr]
+                _engine_session(updated),
+                allow_waiting_bypass="permission_mode" in kwargs,
+            )
+            if changed and _set_awaiting(thread_id, {"active": False, "summary": ""}):
+                _broadcast_to_thread(thread_id, {"type": "awaiting_terminal", "active": False, "summary": ""})
+        except Exception as exc:
+            logger.debug("Live settings sync skipped for %s: %s", thread_id, exc)
     return {"thread": updated}
 
 
@@ -1112,7 +1122,6 @@ async def chat_ws(websocket: WebSocket, thread_id: str) -> None:
         idle_thread is not None
         and thread_id not in _active_runs
         and idle_thread.get("provider_session_id")
-        and (_live_engine(idle_thread) is not None or await _terminal_session_exists(idle_thread))
     ):
         try:
             await _sync_thread_history(idle_thread)

@@ -119,6 +119,28 @@ function writeListCollapsed(collapsed: boolean) {
   }
 }
 
+// Per-thread unsubmitted composer draft, private to each thread and persisted across reloads/restarts.
+const DRAFT_KEY_PREFIX = 'aod.chat.draft.'
+
+function readChatDraft(threadId: string | null): string {
+  if (!threadId) return ''
+  try {
+    return window.localStorage.getItem(DRAFT_KEY_PREFIX + threadId) ?? ''
+  } catch {
+    return ''
+  }
+}
+
+function writeChatDraft(threadId: string | null, text: string) {
+  if (!threadId) return
+  try {
+    if (text) window.localStorage.setItem(DRAFT_KEY_PREFIX + threadId, text)
+    else window.localStorage.removeItem(DRAFT_KEY_PREFIX + threadId)
+  } catch {
+    // storage unavailable (private mode, quota): the draft just won't persist
+  }
+}
+
 const FOCUS_RING = 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500/60'
 
 /** Space above one of the user's messages when stepping to it. */
@@ -612,6 +634,8 @@ const MessageItem = memo(function MessageItem({
   const answerPermission = useCallback((id: string, d: string) => actions.current.answerPermission(id, d), [actions])
   const openThread = useCallback((id: string) => actions.current.openThread(id), [actions])
   if (m.role === 'system') return <SystemNote m={m} />
+  const agentEnvelope = m.role === 'user' ? parseAgentEnvelope(m.content) : null
+  if (agentEnvelope) return <AgentEnvelopeView envelope={agentEnvelope} onOpenThread={openThread} />
   return (
     <div
             data-msg-role={m.role}
@@ -911,6 +935,7 @@ const ChatPanel = memo(function ChatPanel({
   const newHarness = harnessIds.includes(pickedHarness) ? pickedHarness : (harnessIds[0] ?? '')
   // Prefilled from the backend's default working directory (AOD_DEFAULT_CWD, else home).
   const [newWorkspace, setNewWorkspace] = useState<string>('')
+  const [newSkipPermissions, setNewSkipPermissions] = useState(false)
   useEffect(() => {
     let cancelled = false
     api
@@ -963,7 +988,17 @@ const ChatPanel = memo(function ChatPanel({
     }
   }, [mobileActionsOpen])
   const [messages, setMessages] = useState<ChatMessage[]>([])
-  const [prompt, setPrompt] = useState('')
+  const activeThreadIdRef = useRef(activeThreadId)
+  activeThreadIdRef.current = activeThreadId
+  const [prompt, setPromptState] = useState(() => readChatDraft(activeThreadId))
+  const setPrompt = useCallback((next: string) => {
+    setPromptState(next)
+    writeChatDraft(activeThreadIdRef.current, next)
+  }, [])
+  useEffect(() => {
+    setPromptState(readChatDraft(activeThreadId))
+    setMention(null)
+  }, [activeThreadId])
   const dictation = useDictation()
   const dictating = dictation.state !== 'idle'
   const cancelDictation = dictation.cancel
@@ -997,6 +1032,22 @@ const ChatPanel = memo(function ChatPanel({
   const [mention, setMention] = useState<{ start: number; query: string } | null>(null)
   const [mentionIndex, setMentionIndex] = useState(0)
   const composerRef = useRef<HTMLTextAreaElement>(null)
+  const syncComposerHeight = useCallback(() => {
+    const el = composerRef.current
+    if (!el) return
+    el.style.height = 'auto'
+    const cs = window.getComputedStyle(el)
+    const lineHeight = parseFloat(cs.lineHeight) || parseFloat(cs.fontSize) * 1.4 || 22
+    const padY = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0)
+    const borderY = (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.borderBottomWidth) || 0)
+    const maxHeight = Math.ceil(lineHeight * 8 + padY + borderY)
+    const next = Math.min(el.scrollHeight, maxHeight)
+    el.style.height = `${next}px`
+    el.style.overflowY = el.scrollHeight > maxHeight ? 'auto' : 'hidden'
+  }, [])
+  useLayoutEffect(() => {
+    syncComposerHeight()
+  }, [prompt, activeThreadId, syncComposerHeight])
   const [copiedAction, setCopiedAction] = useState<string | null>(null)
   const [openMenu, setOpenMenu] = useState<{ msgId: string; kind: 'copy' | 'fork' } | null>(null)
   const [forkingMsgId, setForkingMsgId] = useState<string | null>(null)
@@ -1760,6 +1811,7 @@ const ChatPanel = memo(function ChatPanel({
         harness_id: newHarness,
         workspace_path: newWorkspace.trim() || undefined,
         model: newModel.trim() || undefined,
+        permission_mode: newSkipPermissions ? 'bypass' : undefined,
         engine: 'live',
       })
       await onRefreshThreads()
@@ -1775,6 +1827,7 @@ const ChatPanel = memo(function ChatPanel({
   const handleDeleteThread = async (id: string) => {
     try {
       await api.deleteChatThread(id)
+      writeChatDraft(id, '')
       if (activeThreadId === id) {
         onSelectThread(null)
       }
@@ -2207,6 +2260,17 @@ const ChatPanel = memo(function ChatPanel({
               />
             </div>
 
+            <label className="flex items-center gap-2 rounded-md border border-slate-800 bg-slate-900/70 px-2.5 py-1.5 text-[11px] text-slate-300 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={newSkipPermissions}
+                onChange={(e) => setNewSkipPermissions(e.target.checked)}
+                className="rounded border-slate-700 bg-slate-950 text-amber-400 focus:ring-amber-500/40"
+              />
+              <span>Skip permissions</span>
+              <span className="text-[10px] text-slate-500">(bypass / --dangerously-skip-permissions)</span>
+            </label>
+
             <button
               disabled={creating || !newHarness}
               onClick={handleCreateThread}
@@ -2547,6 +2611,33 @@ const ChatPanel = memo(function ChatPanel({
         threadTitle={(id) => threads.find((t) => t.id === id)?.title}
       />
       <button
+        type="button"
+        aria-pressed={Boolean(thread.can_spawn_agents)}
+        onClick={async () => {
+          const next = !thread.can_spawn_agents
+          try {
+            const res = await api.updateChatThread(thread.id, { can_spawn_agents: next })
+            setThread((prev) => (prev?.id === res.thread.id ? { ...prev, can_spawn_agents: res.thread.can_spawn_agents } : prev))
+            await onRefreshThreads()
+          } catch (err) {
+            setError(errorText(err))
+          }
+        }}
+        className={`${HEADER_BTN} ${
+          thread.can_spawn_agents
+            ? 'border-violet-500/40 bg-violet-500/15 text-violet-200 hover:bg-violet-500/25'
+            : ''
+        }`}
+        title={
+          thread.can_spawn_agents
+            ? 'IAM: This agent can spawn other tmux/live agents via Shared Brain (click to revoke)'
+            : 'IAM: Grant this agent permission to spawn other tmux/live agents via Shared Brain'
+        }
+      >
+        <Bot className={`h-3.5 w-3.5 ${thread.can_spawn_agents ? 'text-violet-300' : 'text-slate-400'}`} />
+        <span className="@chat:@max-chatwide:hidden">{thread.can_spawn_agents ? 'Spawn: On' : 'Spawn: Off'}</span>
+      </button>
+      <button
         onClick={() => handleToggleArchive(thread)}
         className={HEADER_BTN}
         title={thread.archived ? 'Restore thread from archive' : 'Archive this thread'}
@@ -2626,16 +2717,30 @@ const ChatPanel = memo(function ChatPanel({
       {/* Thread list: full page below lg (alternating with the conversation), a sidebar on
           desktop that collapses to a slim rail. */}
       {mode !== 'pane' && (
-        <>
+        <div
+          className={`${showMobileList ? 'flex' : 'hidden'} w-full min-w-0 lg:relative lg:flex lg:shrink-0 lg:overflow-hidden ${
+            listCollapsed ? 'lg:w-12' : 'lg:w-72'
+          }`}
+        >
+          {/* Slim rail underneath when collapsed */}
           <div
-            className={`${showMobileList ? 'flex' : 'hidden'} w-full min-w-0 lg:w-auto ${
-              listCollapsed ? 'lg:hidden' : 'lg:flex'
+            aria-hidden={!listCollapsed || undefined}
+            className={`hidden lg:flex w-12 shrink-0 transition-opacity duration-[330ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
+              listCollapsed ? 'opacity-100' : 'opacity-0 pointer-events-none'
+            }`}
+          >
+            {threadRail}
+          </div>
+          {/* GPU-composited slide for threadSidebar so the chat pane only lays out once */}
+          <div
+            aria-hidden={listCollapsed || undefined}
+            className={`w-full lg:absolute lg:inset-y-0 lg:left-0 lg:z-20 lg:w-72 lg:will-change-transform lg:transition-[transform,opacity] lg:duration-[330ms] lg:ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
+              listCollapsed ? 'lg:-translate-x-full lg:opacity-0 lg:pointer-events-none' : 'lg:translate-x-0 lg:opacity-100'
             }`}
           >
             {threadSidebar}
           </div>
-          {listCollapsed && <div className="hidden lg:flex">{threadRail}</div>}
-        </>
+        </div>
       )}
 
       {mode !== 'list' && (
@@ -3208,19 +3313,25 @@ const ChatPanel = memo(function ChatPanel({
                   </select>
                 </label>
 
-                <label className="inline-flex items-center gap-1 rounded-md bg-slate-950 border border-slate-800 px-1.5 py-0.5 text-[11px] text-slate-300">
-                  <Shield className="h-3 w-3 text-cyan-400 shrink-0" />
+                <label
+                  className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[11px] ${
+                    thread.permission_mode === 'bypass'
+                      ? 'bg-amber-500/10 border-amber-500/40 text-amber-200'
+                      : 'bg-slate-950 border-slate-800 text-slate-300'
+                  }`}
+                >
+                  <Shield className={`h-3 w-3 shrink-0 ${thread.permission_mode === 'bypass' ? 'text-amber-300' : 'text-cyan-400'}`} />
                   <select
                     aria-label="Permission mode selector"
                     value={thread.permission_mode || 'auto'}
                     onChange={(e) => updateActiveThreadSettings({ permission_mode: e.target.value })}
-                    title="Permission mode applied to both the chat and the terminal"
-                    className="bg-transparent text-[11px] font-medium text-slate-200 focus:outline-none cursor-pointer"
+                    title="Permission mode applied to both the chat and the terminal (Bypass = --dangerously-skip-permissions / --yolo)"
+                    className="bg-transparent text-[11px] font-medium text-inherit focus:outline-none cursor-pointer"
                   >
                     <option value="auto">Perm: Auto</option>
                     <option value="acceptEdits">Perm: Accept Edits</option>
                     <option value="plan">Perm: Plan (RO)</option>
-                    <option value="bypass">Perm: Bypass</option>
+                    <option value="bypass">Perm: Bypass (Skip Perms)</option>
                   </select>
                 </label>
               </div>

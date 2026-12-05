@@ -842,3 +842,26 @@ def test_model_change_waits_for_the_running_turn(sandbox) -> None:
         assert st.pid != pid1 and proc_argv(st.pid)[proc_argv(st.pid).index("--model") + 1] == "haiku"
 
     asyncio.run(go())
+
+
+def test_sync_settings_if_running_applies_bypass_immediately(sandbox) -> None:
+    """Switching permission_mode to bypass restarts an idle hosted TUI immediately."""
+    from app.engines.tmux_host import proc_argv
+
+    engine = _claude(sandbox)
+    sess = _session(sandbox)
+
+    async def go():
+        await _collect(engine.send_turn(sess, "hello"))
+        pid1 = (await engine.hosted_status(sess)).pid
+        assert "--allow-dangerously-skip-permissions" not in proc_argv(pid1)
+        sess.permission_mode = "bypass"
+        changed = await engine.sync_settings_if_running(sess, allow_waiting_bypass=True)
+        assert changed is True
+        st = await engine.hosted_status(sess)
+        assert st.pid != pid1
+        argv = proc_argv(st.pid)
+        assert "--permission-mode" in argv and argv[argv.index("--permission-mode") + 1] == "bypassPermissions"
+        assert "--allow-dangerously-skip-permissions" in argv
+
+    asyncio.run(go())

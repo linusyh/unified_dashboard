@@ -287,6 +287,8 @@ export interface ChatThread {
   engine?: ChatEngine
   /** Other agents may message this thread (agent-to-agent messaging opt-in). */
   accept_agent_messages?: boolean
+  /** IAM permission: allow this agent thread to spawn new agent threads via Shared Brain. */
+  can_spawn_agents?: boolean
   /** Present on WebSocket `sync` snapshots while a live turn waits on a permission answer. */
   pending_permissions?: PendingPermission[]
   total_cost_usd: number

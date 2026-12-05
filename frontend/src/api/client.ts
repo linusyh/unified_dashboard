@@ -286,6 +286,7 @@ export const api = {
       archived?: boolean
       engine?: ChatEngine
       accept_agent_messages?: boolean
+      can_spawn_agents?: boolean
     },
   ) =>
     fetchJson<{ thread: ChatThread }>(`/api/chat/threads/${encodeURIComponent(threadId)}`, {
